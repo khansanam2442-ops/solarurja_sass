@@ -91,6 +91,12 @@ This creates:
 - **Entry File / Startup Command**: `dist/server.cjs` (`npm start`)
 - **Build Command**: `npm run build`
 - Note: Do **not** point `cloud.klyiatechnology.com` DocumentRoot solely at static Apache files without the Node.js Web App active, otherwise `/api/*` will return static `404` or HTML instead of reaching Express.
+- **Troubleshooting Hostinger `503 Service Unavailable — The server is temporarily busy, try again later!`:**
+  1. Ensure **Application Startup File** is `dist/server.cjs` (never `server.ts`, which fails under Node ESM `"type": "module"` without `tsx`). `dist/server.cjs` auto-starts under Hostinger `lsnode` / Phusion Passenger even when loaded via `require()` (`require.main !== module`).
+  2. Ensure `npm run build` has already generated `dist/server.cjs` and `dist/index.html`, and runtime dependencies (`mysql2`, `express`, `bcryptjs`, `dotenv`, `cookie-parser`, `pusher`, `nodemailer`) are installed (`npm ci` or `npm install`).
+  3. Do **not** set `PORT` to a hardcoded value that conflicts with Hostinger's assigned `PORT` / Unix socket in hPanel; leave `PORT` managed by Hostinger if hPanel injects it.
+  4. Keep `DB_POOL_LIMIT=10` (or lower if your Hostinger MySQL plan limits `max_user_connections`) so worker restarts do not exhaust DB connections.
+  5. Check **hPanel → Websites → Manage → Node.js / Error Logs** (or `stderr.log` / `passenger.log`) and **Resource Usage** (CPU, RAM, Entry Processes) if LiteSpeed returns `503`, then **Restart** the Node.js application in hPanel.
 
 ### Option B: Hostinger VPS (PM2 + Nginx or Apache VirtualHost)
 Start Express persistently with PM2:

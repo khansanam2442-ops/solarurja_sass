@@ -797,7 +797,7 @@ async function createServerApp(httpServer?: http.Server) {
   }
 
   // Periodic stale presence check (every 15 seconds)
-  setInterval(() => {
+  const presenceTimer = setInterval(() => {
     syncWorkforceState();
     let changed = false;
     const now = Date.now();
@@ -859,6 +859,7 @@ async function createServerApp(httpServer?: http.Server) {
       persistWorkforceState();
     }
   }, 15000);
+  if (typeof presenceTimer.unref === 'function') presenceTimer.unref();
 
   // Pusher Client Configuration (Authenticated Staff Only)
   app.get('/api/pusher/config', async (req, res) => {
@@ -1933,23 +1934,68 @@ function registerProcessHandlers(httpServer?: http.Server) {
   process.once('SIGINT', () => { void gracefulShutdown('SIGINT'); });
 }
 
-async function startServer() {
-  const httpServer = http.createServer();
-  registerProcessHandlers(httpServer);
-  const app = await createServerApp(httpServer);
-  httpServer.on('request', app);
-  const rawPort = process.env.PORT || process.env.APP_PORT || '3000';
-  const parsedPort = parseInt(rawPort, 10);
-  const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);
-  });
-  return httpServer;
+let activeServerPromise: Promise<http.Server> | null = null;
+
+async function startServer(): Promise<http.Server> {
+  if (activeServerPromise) {
+    return activeServerPromise;
+  }
+  activeServerPromise = (async () => {
+    const httpServer = http.createServer();
+    registerProcessHandlers(httpServer);
+    const app = await createServerApp(httpServer);
+    httpServer.on('request', app);
+
+    httpServer.on('error', (err: any) => {
+      console.error('[Server Listen Error]', err?.code || '', err?.message || err);
+      activeServerPromise = null;
+      process.exit(1);
+    });
+
+    const rawPort = String(process.env.PORT || process.env.APP_PORT || '3000').trim();
+    const isSocketOrSpecial =
+      rawPort.startsWith('/') ||
+      rawPort.startsWith('\\\\') ||
+      rawPort.toLowerCase() === 'passenger';
+    const parsedPort = parseInt(rawPort, 10);
+    const listenTarget: string | number = isSocketOrSpecial
+      ? rawPort
+      : (Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000);
+
+    const isProdRuntime =
+      process.env.NODE_ENV === 'production' ||
+      (typeof __filename !== 'undefined' && __filename.endsWith('server.cjs'));
+
+    const onListening = () => {
+      console.log(`Server running on ${isSocketOrSpecial ? rawPort : `port ${listenTarget}`} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);
+    };
+
+    if (isSocketOrSpecial || isProdRuntime) {
+      // Single-argument listen supports Hostinger LiteSpeed lsnode, Phusion Passenger, and Unix sockets while still binding all interfaces in Linux standalone mode
+      httpServer.listen(listenTarget as any, onListening);
+    } else {
+      httpServer.listen(listenTarget as number, '0.0.0.0', onListening);
+    }
+    return httpServer;
+  })();
+  return activeServerPromise;
 }
 
 export { createServerApp, startServer };
 
-// If executed directly as a standalone script (e.g., node dist/server.cjs)
-if (typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module) {
-  startServer();
+// Start automatically when executed directly (`node dist/server.cjs`) OR loaded by Hostinger lsnode / Phusion Passenger / PM2 via require('.../dist/server.cjs')
+const mainEntryFile = (typeof require !== 'undefined' && require.main?.filename) ? String(require.main.filename) : '';
+const currentBundleFile = typeof __filename !== 'undefined' ? String(__filename) : '';
+const shouldAutoStart =
+  typeof require !== 'undefined' &&
+  typeof module !== 'undefined' &&
+  (require.main === module ||
+    (currentBundleFile.endsWith('server.cjs') &&
+      process.env.SOLAR_DISABLE_AUTO_START !== '1' &&
+      !/server\.ts$/i.test(mainEntryFile) &&
+      !/scripts[\\/]/i.test(mainEntryFile)));
+
+if (shouldAutoStart) {
+  void startServer();
 }
+

@@ -332,6 +332,59 @@ class MySqlDatabaseManager {
         } finally {
           schemaConn.destroy();
         }
+      } else if (baselineExists && process.env.FORCE_SCHEMA_MIGRATION !== 'true') {
+        try {
+          const schemaPoolFast = this.rawPool || this.pool;
+          const markerTables = [
+            'solar_users',
+            'solar_employee',
+            'solar_work_sessions',
+            'solar_expense_attachments',
+            'solar_employee_documents',
+            'solar_email_settings',
+            'solar_service_ticket_history',
+            'solar_leave_requests',
+            'solar_leave_balances',
+            'solar_vendor_sales_invoices',
+            'solar_product_packages',
+            'solar_workforce_location_history',
+            'solar_auth_credentials',
+            'solar_auth_sessions',
+            'saas_owners',
+            'saas_owner_sessions',
+            'saas_subscription_plans',
+            'saas_tenants',
+            'saas_tenant_subscriptions',
+            'saas_subscription_invoices',
+            'saas_subscription_payments',
+            'saas_tenant_audit_logs',
+            'saas_notifications',
+            'saas_support_tickets'
+          ];
+          const [tblMarkerRows]: any = await schemaPoolFast.query(
+            `SELECT COUNT(DISTINCT TABLE_NAME) AS cnt FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?)`,
+            [this.config.database, markerTables]
+          );
+          if (Number(tblMarkerRows?.[0]?.cnt || 0) >= markerTables.length) {
+            const [colMarkerRows]: any = await schemaPoolFast.query(
+              `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.COLUMNS
+               WHERE TABLE_SCHEMA = ? AND (
+                 (TABLE_NAME = 'solar_users' AND COLUMN_NAME = 'tenant_id') OR
+                 (TABLE_NAME = 'solar_acc_suspense_transfers' AND COLUMN_NAME = 'tenant_id') OR
+                 (TABLE_NAME = 'solar_vendor_sales_invoices' AND COLUMN_NAME = 'stock_deductions_json') OR
+                 (TABLE_NAME = 'solar_expenses' AND COLUMN_NAME = 'approval_journal_entry_id') OR
+                 (TABLE_NAME = 'solar_employee' AND COLUMN_NAME = 'documents_json')
+               )`,
+              [this.config.database]
+            );
+            if (Number(colMarkerRows?.[0]?.cnt || 0) >= 5) {
+              console.log('[MySQL] Fast-path verified: production schema and multi-tenant columns already up to date.');
+              return;
+            }
+          }
+        } catch {
+          // Fall through to full idempotent schema verification
+        }
       }
 
       // Check and migrate columns on solar_customers if table already existed with older schema
