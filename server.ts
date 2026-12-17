@@ -4,11 +4,13 @@ import { pathToFileURL } from 'url';
 import { execSync } from 'child_process';
 import { ensureLocalMySqlRunning } from './server/mysqlDaemon';
 
-// Ensure local MySQL / MariaDB daemon is active before server starts
-try {
-  await ensureLocalMySqlRunning();
-} catch (daemonErr) {
-  console.warn('[Server Runner] MySQL daemon startup notice:', daemonErr);
+// Ensure local MySQL / MariaDB daemon is active before server starts in dev/preview environments
+if (process.env.NODE_ENV !== 'production') {
+  try {
+    await ensureLocalMySqlRunning();
+  } catch (daemonErr) {
+    console.warn('[Server Runner] MySQL daemon startup notice:', daemonErr);
+  }
 }
 
 // Resolve the pre-bundled production server path

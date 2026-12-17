@@ -106,7 +106,8 @@ export async function ensureLocalMySqlRunning(host: string = process.env.DB_HOST
       console.log(`[MySQL Supervisor] MySQL daemon successfully started and accepting connections on port ${port}!`);
 
       const envDbUser = (process.env.DB_USER || '').trim();
-      const envDbPass = process.env.DB_PASS ?? process.env.DB_PASSWORD ?? '';
+      const rawPass = (process.env.DB_PASS || '').trim() ? process.env.DB_PASS! : (process.env.DB_PASSWORD || '');
+      const envDbPass = rawPass;
       const envDbName = (process.env.DB_NAME || '').trim();
       const validIdent = (s: string) => /^[a-zA-Z0-9_]+$/.test(s);
       const escapeSqlStr = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");

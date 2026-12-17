@@ -17,7 +17,7 @@ This guide details production deployment for **Solar Urja ERP**, a multi-tenant 
    - Install a **Wildcard SSL Certificate** covering `solarurja.com` and `*.solarurja.com` (Hostinger AutoSSL / Let's Encrypt DNS-01 challenge).
 3. Ensure reverse-proxy preserves the incoming host header:
    - **Nginx**: `proxy_set_header Host $host;` and `proxy_set_header X-Forwarded-Host $host;` and `proxy_set_header X-Forwarded-Proto $scheme;`
-   - **Apache / LiteSpeed**: `.htaccess` sets `X-Forwarded-Host` and `ProxyPreserveHost On` when proxying.
+   - **Apache / LiteSpeed VirtualHost**: Set `ProxyPreserveHost On` inside the `<VirtualHost>` config (never inside `.htaccess`, where Apache disallows it). `.htaccess` forwards `X-Forwarded-Host` safely via `mod_rewrite` + `mod_headers`.
 
 ---
 
@@ -47,13 +47,14 @@ DB_PORT=3306
 DB_NAME=<YOUR_MYSQL_DATABASE_NAME>
 DB_USER=<YOUR_MYSQL_USERNAME>
 DB_PASS=<YOUR_STRONG_MYSQL_PASSWORD>
+# Note: DB_PASSWORD is also accepted automatically if DB_PASS is omitted or empty.
 
 SESSION_SECRET=<64_CHAR_RANDOM_HEX_SECRET>
 EMAIL_ENCRYPTION_KEY=<64_CHAR_RANDOM_HEX_KEY>
 ALLOWED_ORIGINS=https://solarurja.com,https://www.solarurja.com,https://*.solarurja.com
 ```
 
-> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/serverApp.ts` as well as same-domain subdomain origins.
+> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/serverApp.ts` as well as same-domain subdomain and `X-Forwarded-Host` reverse-proxy origins. `server/serverApp.ts` honors any `PORT` provided by Hostinger/Passenger/PM2 (default `3000`).
 
 ---
 
@@ -98,8 +99,8 @@ pm2 save
    - Enforces user seat caps, storage quotas, enabled module routes, grace periods, and non-destructive suspension.
 4. **Reverse Proxy & API Routing Check (Apache / LiteSpeed / Nginx)**:
    - `/api/*` requests MUST reach the Node.js Express server and return `application/json` (never `public/api/index.php` and never `index.html`).
-   - Verify with `curl -i https://solarurja.com/api/saas/init-status` and `curl -i https://solarurja.com/api/health`.
-   - When Apache/LiteSpeed sits in front of Node on port `3000`, `public/.htaccess` enables `mod_proxy` forwarding (`ProxyPreserveHost On`) and blocks `.php` / SPA rewrites on `/api/*`.
+   - Verify with `curl -i https://solarurja.com/api/health`, `curl -i https://solarurja.com/api/health/db` (live MySQL `SELECT 1` check), and `curl -i https://solarurja.com/api/saas/init-status`.
+   - `public/.htaccess` forwards `/api/*` when `mod_proxy` is enabled, avoids invalid `ProxyPreserveHost On` directives in `.htaccess` context, handles Cloudflare/Hostinger SSL headers without HTTPS redirect loops or `OPTIONS` CORS breaks, and blocks `.php` / SPA rewrites on `/api/*`.
 5. **Automated Security & Isolation Audit**:
    Run the end-to-end verification suite against the running server:
    ```bash

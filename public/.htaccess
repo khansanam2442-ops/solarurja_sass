@@ -3,23 +3,28 @@
   RewriteEngine On
   RewriteBase /
 
-  # Enforce HTTPS in production (skip localhost/loopback)
+  # Enforce HTTPS in production without looping behind Cloudflare/Hostinger SSL termination or breaking CORS preflight
+  RewriteCond %{REQUEST_METHOD} !^OPTIONS$
   RewriteCond %{HTTPS} !=on
   RewriteCond %{HTTP:X-Forwarded-Proto} !https [NC]
+  RewriteCond %{HTTP:X-Forwarded-SSL} !on [NC]
+  RewriteCond %{HTTP:CF-Visitor} !"scheme":"https" [NC]
   RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
-  # Preserve original Host and Authorization/Cookie headers cleanly for wildcard tenant resolution
+  # Preserve Authorization & original Host headers cleanly for wildcard tenant resolution
   SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+  RewriteCond %{HTTP:X-Forwarded-Host} ^$
+  RewriteCond %{HTTP_HOST} !^$
+  RewriteRule .* - [E=SOLAR_ORIG_HOST:%{HTTP_HOST}]
   <IfModule mod_headers.c>
-    RequestHeader set X-Forwarded-Host "%{HTTP_HOST}s"
+    RequestHeader set X-Forwarded-Host "%{SOLAR_ORIG_HOST}e" env=SOLAR_ORIG_HOST
   </IfModule>
 
   # 1. Node.js Reverse Proxy Routing (Apache / LiteSpeed in front of Solar Urja Express Server)
-  # Ensure API, auth, accounting, and protected uploads reach Node.js instead of PHP or SPA HTML.
+  # Note: ProxyPreserveHost is VirtualHost-only in Apache; Hostinger/X-Forwarded-Host handles host resolution safely.
   <IfModule mod_proxy.c>
-    ProxyPreserveHost On
     RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
     RewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L]
   </IfModule>
@@ -28,7 +33,7 @@
   RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
   RewriteRule ^ - [L]
 
-  # 3. Block direct execution of legacy PHP files under /api in Node.js SaaS mode
+  # 3. Block direct execution of legacy PHP files in Node.js SaaS mode
   RewriteCond %{REQUEST_URI} \.php$ [NC]
   RewriteRule ^ - [R=404,L]
 

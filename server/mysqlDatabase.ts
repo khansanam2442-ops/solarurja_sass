@@ -52,11 +52,14 @@ export interface DbConfig {
 }
 
 export function getDbConfigFromEnv(): DbConfig {
+  const dbPass = (process.env.DB_PASS && process.env.DB_PASS.trim() !== '')
+    ? process.env.DB_PASS
+    : (process.env.DB_PASSWORD || '');
   return {
     host: (process.env.DB_HOST || '').trim(),
     port: Number(process.env.DB_PORT) || 3306,
     user: (process.env.DB_USER || '').trim(),
-    password: process.env.DB_PASS ?? process.env.DB_PASSWORD ?? '',
+    password: dbPass,
     database: (process.env.DB_NAME || '').trim()
   };
 }
@@ -68,7 +71,7 @@ export function validateDbConfig(cfg: Partial<DbConfig>): { valid: boolean; miss
   if (!cfg.database || !String(cfg.database).trim()) missing.push('DB_NAME');
   const allowEmptyPass = String(process.env.DB_ALLOW_EMPTY_PASSWORD || '').toLowerCase() === 'true';
   if (!allowEmptyPass && (!cfg.password || String(cfg.password) === '')) {
-    missing.push('DB_PASS');
+    missing.push('DB_PASS/DB_PASSWORD');
   }
   return { valid: missing.length === 0, missing };
 }
@@ -87,10 +90,32 @@ class MySqlDatabaseManager {
   private pool: mysql.Pool | null = null;
   private isConnected: boolean = false;
   private reconnectPromise: Promise<boolean> | null = null;
+  private lastErrorCode: string | null = null;
+  private lastErrorMessage: string | null = null;
   private employeeTableName: 'solar_employee' | 'solar_employees' | null = null;
   private collections: Map<string, any[]> = new Map();
   private settingsStore: Record<string, any> = {};
   private config: DbConfig;
+
+  private sanitizeDbDiagnostic(err: any): { code: string; message: string } {
+    const code = String(err?.code || 'DB_UNAVAILABLE').toUpperCase();
+    if (code === 'ER_ACCESS_DENIED_ERROR' || code === 'ER_DBACCESS_DENIED_ERROR') {
+      return { code, message: 'MySQL authentication or database permission denied. Verify DB_USER, DB_PASS/DB_PASSWORD, and database grants.' };
+    }
+    if (code === 'ER_BAD_DB_ERROR') {
+      return { code, message: 'Target MySQL database does not exist or user lacks access. Verify DB_NAME.' };
+    }
+    if (code === 'ECONNREFUSED') {
+      return { code, message: 'MySQL server refused connection. Verify DB_HOST, DB_PORT, and that the MySQL service is running.' };
+    }
+    if (code === 'ETIMEDOUT' || code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+      return { code, message: 'Connection to MySQL server timed out or host is unreachable. Verify DB_HOST, DB_PORT, and firewall rules.' };
+    }
+    if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
+      return { code, message: 'MySQL hostname could not be resolved. Verify DB_HOST.' };
+    }
+    return { code, message: 'MySQL database connection is unavailable.' };
+  }
 
   private loadDiskSnapshot(): void {
     // Disabled: MySQL is the sole authoritative store. Never seed runtime state from JSON snapshots.
@@ -116,7 +141,7 @@ class MySqlDatabaseManager {
     this.pool = null;
   }
 
-  public async init(): Promise<{ connected: boolean; error?: string }> {
+  public async init(): Promise<{ connected: boolean; error?: string; errorCode?: string }> {
     this.config = getDbConfigFromEnv();
 
     const cfgCheck = validateDbConfig(this.config);
@@ -124,24 +149,19 @@ class MySqlDatabaseManager {
       this.isConnected = false;
       this.rawPool = null;
       this.pool = null;
+      this.lastErrorCode = 'MISSING_DB_ENV';
+      this.lastErrorMessage = `Missing required database environment variables: ${cfgCheck.missing.join(', ')}`;
       console.error(`[MySQL] Database environment variables are unset (${cfgCheck.missing.join(', ')}). MySQL is required.`);
       return {
         connected: false,
-        error: `Missing required database environment variables: ${cfgCheck.missing.join(', ')}`
+        errorCode: this.lastErrorCode,
+        error: this.lastErrorMessage
       };
     }
 
     const isLocalHost = this.config.host === '127.0.0.1' || this.config.host === 'localhost' || this.config.host === '::1';
-    if (isLocalHost) {
-      console.log('[MySQL] Target host is local. Ensuring local MySQL/MariaDB daemon is running...');
-      const isRunning = await ensureLocalMySqlRunning(this.config.host || '127.0.0.1', this.config.port);
-      if (!isRunning) {
-        this.isConnected = false;
-        this.rawPool = null;
-        this.pool = null;
-        console.error(`[MySQL] Unavailable (${this.config.host}:${this.config.port} unreachable). Failing closed until MySQL is online.`);
-        return { connected: false, error: 'Local MySQL daemon is not running' };
-      }
+    if (isLocalHost && process.env.NODE_ENV !== 'production') {
+      await ensureLocalMySqlRunning(this.config.host || '127.0.0.1', this.config.port).catch(() => false);
     }
 
     try {
@@ -204,6 +224,8 @@ class MySqlDatabaseManager {
       connection.release();
 
       this.isConnected = true;
+      this.lastErrorCode = null;
+      this.lastErrorMessage = null;
       console.log(`[MySQL] Successfully connected to MySQL database "${this.config.database}" on ${this.config.host}:${this.config.port}`);
 
       // Ensure all tables, baseline schema, and multi-tenant SaaS schema exist using rawPool
@@ -215,10 +237,16 @@ class MySqlDatabaseManager {
       return { connected: true };
     } catch (err: any) {
       this.isConnected = false;
+      if (this.rawPool) {
+        try { await this.rawPool.end(); } catch {}
+      }
       this.rawPool = null;
       this.pool = null;
-      console.error(`[MySQL] Connection unavailable (${this.config.host}:${this.config.port}) — failing closed:`, err?.message || err);
-      return { connected: false, error: err.message };
+      const diag = this.sanitizeDbDiagnostic(err);
+      this.lastErrorCode = diag.code;
+      this.lastErrorMessage = diag.message;
+      console.error(`[MySQL] Connection unavailable (${diag.code}) — failing closed:`, err?.message || err);
+      return { connected: false, errorCode: diag.code, error: diag.message };
     }
   }
 
@@ -1457,9 +1485,61 @@ class MySqlDatabaseManager {
       port: this.config.port,
       user: this.config.user,
       mode: this.isConnected ? 'LIVE_MYSQL_POOL' : 'DISCONNECTED',
+      errorCode: this.lastErrorCode,
+      errorMessage: this.lastErrorMessage,
       dumpAvailable: fs.existsSync(path.join(process.cwd(), 'database.sql')),
       dumpPath: '/database.sql'
     };
+  }
+
+  public async ping(timeoutMs: number = 3000): Promise<{ ok: boolean; latencyMs: number; code?: string; message?: string }> {
+    const startedAt = Date.now();
+    try {
+      const okConn = await this.ensureConnected();
+      if (!okConn || !this.rawPool) {
+        return {
+          ok: false,
+          latencyMs: Date.now() - startedAt,
+          code: this.lastErrorCode || 'DB_UNAVAILABLE',
+          message: this.lastErrorMessage || 'MySQL database connection is unavailable.'
+        };
+      }
+      await Promise.race([
+        this.rawPool.query('SELECT 1 AS ok'),
+        new Promise((_, reject) => {
+          const t = setTimeout(() => reject(Object.assign(new Error('Database ping timed out'), { code: 'ETIMEDOUT' })), timeoutMs);
+          if (typeof t.unref === 'function') t.unref();
+        })
+      ]);
+      return {
+        ok: true,
+        latencyMs: Date.now() - startedAt
+      };
+    } catch (err: any) {
+      const diag = this.sanitizeDbDiagnostic(err);
+      if (this.isFatalPoolError(err)) {
+        this.isConnected = false;
+      }
+      this.lastErrorCode = diag.code;
+      this.lastErrorMessage = diag.message;
+      return {
+        ok: false,
+        latencyMs: Date.now() - startedAt,
+        code: diag.code,
+        message: diag.message
+      };
+    }
+  }
+
+  public async close(): Promise<void> {
+    this.isConnected = false;
+    if (this.rawPool) {
+      try {
+        await this.rawPool.end();
+      } catch {}
+    }
+    this.rawPool = null;
+    this.pool = null;
   }
 
   public getPool(): mysql.Pool | null {
@@ -1568,7 +1648,7 @@ class MySqlDatabaseManager {
     }
     if (!this.isConnected || !this.pool) {
       throw new DbConnectionError(
-        `MySQL database "${this.config.database}" at ${this.config.host}:${this.config.port} is disconnected. Cannot read or mutate business records without a live MySQL connection.`
+        this.lastErrorMessage || 'MySQL database is disconnected. Cannot read or mutate business records without a live MySQL connection.'
       );
     }
   }

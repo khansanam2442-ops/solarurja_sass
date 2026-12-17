@@ -182,9 +182,15 @@ async function createServerApp(httpServer?: http.Server) {
         }
 
         const reqHosts = [
-          String(req.headers.host || '').split(',')[0].trim().toLowerCase()
+          String(req.headers.host || '').split(',')[0].trim().toLowerCase(),
+          String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase()
         ].filter(Boolean);
-        if (reqHosts.includes(parsed.host.toLowerCase())) {
+        const parsedHostLower = parsed.host.toLowerCase();
+        const parsedHostnameLower = hostname;
+        if (
+          reqHosts.includes(parsedHostLower) ||
+          reqHosts.some((h) => h.replace(/:\d+$/, '') === parsedHostnameLower)
+        ) {
           return true;
         }
         if (
@@ -502,15 +508,19 @@ async function createServerApp(httpServer?: http.Server) {
     apiRouter(req, res, next);
   });
 
-  // API Health & Status Check
-  app.get(['/api/health', '/api/status', '/api/status.php'], (req, res) => {
+  // API Health & Live Database Ping Check
+  app.get(['/api/health', '/api/status', '/api/status.php'], async (req, res) => {
     const portalCtx = (req as RequestWithTenant).portalContext;
-    const dbStatus = dbManager.getStatus();
+    const ping = await dbManager.ping(2500);
     res.json({
+      success: true,
       status: 'ONLINE',
       app: 'Solar Urja ERP SaaS Platform',
       version: '2.0.0',
-      dbConnected: dbStatus.connected,
+      dbConnected: ping.ok,
+      dbStatus: ping.ok ? 'UP' : 'DOWN',
+      dbLatencyMs: ping.latencyMs,
+      ...(ping.ok ? {} : { dbErrorCode: ping.code || 'DB_UNAVAILABLE', dbMessage: ping.message }),
       portalMode: portalCtx?.portalMode || 'SAAS_MAIN',
       environment: process.env.NODE_ENV || 'development',
       server_time: new Date().toISOString(),
@@ -521,6 +531,36 @@ async function createServerApp(httpServer?: http.Server) {
         gemini_proxy: Boolean(process.env.GEMINI_API_KEY),
         database_helper: true
       }
+    });
+  });
+
+  // Authoritative MySQL Connectivity Health Endpoint (runs real SELECT 1 against MySQL pool)
+  app.get('/api/health/db', async (req, res) => {
+    const requestId = (req as any).requestId || String(res.getHeader('X-Request-Id') || '');
+    const ping = await dbManager.ping(3000);
+    if (!ping.ok) {
+      res.status(503).json({
+        success: false,
+        status: 'DOWN',
+        dbConnected: false,
+        code: 'DB_UNAVAILABLE',
+        errorCode: ping.code || 'DB_UNAVAILABLE',
+        latencyMs: ping.latencyMs,
+        ...(requestId ? { requestId } : {}),
+        error: ping.message || 'MySQL database connection is unavailable.',
+        message: ping.message || 'MySQL database connection is unavailable.',
+        serverTime: new Date().toISOString()
+      });
+      return;
+    }
+    res.json({
+      success: true,
+      status: 'UP',
+      dbConnected: true,
+      mode: 'LIVE_MYSQL_POOL',
+      latencyMs: ping.latencyMs,
+      ...(requestId ? { requestId } : {}),
+      serverTime: new Date().toISOString()
     });
   });
 
@@ -1839,15 +1879,45 @@ async function createServerApp(httpServer?: http.Server) {
   return app;
 }
 
+let processHandlersRegistered = false;
+function registerProcessHandlers(httpServer?: http.Server) {
+  if (processHandlersRegistered) return;
+  processHandlersRegistered = true;
+
+  process.on('unhandledRejection', (reason: any) => {
+    console.error('[Process UnhandledRejection]', reason?.code || '', reason?.message || reason);
+  });
+
+  process.on('uncaughtException', (err: any) => {
+    console.error('[Process UncaughtException]', err?.code || '', err?.message || err);
+  });
+
+  const gracefulShutdown = async (signal: string) => {
+    console.log(`[Server] Received ${signal}, shutting down cleanly...`);
+    try {
+      if (httpServer) {
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      }
+    } catch {}
+    await dbManager.close().catch(() => {});
+    process.exit(0);
+  };
+
+  process.once('SIGTERM', () => { void gracefulShutdown('SIGTERM'); });
+  process.once('SIGINT', () => { void gracefulShutdown('SIGINT'); });
+}
+
 async function startServer() {
   const httpServer = http.createServer();
+  registerProcessHandlers(httpServer);
   const app = await createServerApp(httpServer);
   httpServer.on('request', app);
-  const rawPort = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
-  const PORT = rawPort === 8080 ? 3000 : (rawPort || 3000);
+  const parsedPort = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Server running on http://0.0.0.0:${PORT} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);
   });
+  return httpServer;
 }
 
 export { createServerApp, startServer };

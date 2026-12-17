@@ -2,6 +2,7 @@ import { NextFunction, Request, Response } from 'express';
 
 const PUBLIC_API_ROUTES = new Set([
   'GET /health',
+  'GET /health/db',
   'GET /status',
   'GET /status.php',
   'GET /public/portal-context',

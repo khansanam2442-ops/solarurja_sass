@@ -198,6 +198,8 @@ export interface PortalErrorInfo {
   message: string;
   code?: string;
   status?: number;
+  url?: string;
+  diagnostics?: import('../services/apiClient').ConnectivityDiagnostics | null;
 }
 
 export interface AuthContextType {
@@ -279,14 +281,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         ctx = await apiClient.getPublicPortalContext();
       } catch (err: any) {
+        const diagnostics = await apiClient.diagnoseConnectivity();
         if (!cancelled()) {
           setPortalContext(null);
           setSaasOwner(null);
           setCurrentUser(null);
           setPortalError({
-            message: err?.message || 'Unable to connect to Solar Urja backend / MySQL database.',
-            code: err?.code || 'PORTAL_INIT_FAILED',
-            status: err?.status
+            message: err?.message || diagnostics.dbMessage || 'Unable to connect to Solar Urja backend / MySQL database.',
+            code: err?.code || diagnostics.dbErrorCode || 'PORTAL_INIT_FAILED',
+            status: typeof err?.status === 'number' ? err.status : diagnostics.backendStatus,
+            url: err?.url || diagnostics.testedUrl,
+            diagnostics
           });
         }
         return;
@@ -304,10 +309,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Branch 1: Main SaaS Owner Control Plane
       if (ctx.portalMode === 'SAAS_MAIN') {
         if (!ctx.saasAuth || ctx.saasAuth.dbConnected === false) {
+          const diagnostics = await apiClient.diagnoseConnectivity();
+          if (cancelled()) return;
           setPortalError({
-            message: 'MySQL database is unavailable. Cannot determine Platform Super Administrator setup status.',
-            code: 'DB_UNAVAILABLE',
-            status: 503
+            message: diagnostics.dbMessage || 'MySQL database is unavailable. Cannot determine Platform Super Administrator setup status.',
+            code: diagnostics.dbErrorCode || 'DB_UNAVAILABLE',
+            status: 503,
+            url: diagnostics.testedUrl,
+            diagnostics
           });
           setSaasOwner(null);
           setCurrentUser(null);
@@ -319,15 +328,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const isBackendFailure =
           !saasRes.success &&
           (saasRes.status === 503 ||
+            saasRes.status === 504 ||
             saasRes.status === 0 ||
             saasRes.code === 'DB_UNAVAILABLE' ||
             saasRes.code === 'NON_JSON_API_RESPONSE' ||
-            saasRes.code === 'NETWORK_ERROR');
+            saasRes.code === 'NETWORK_ERROR' ||
+            saasRes.code === 'BACKEND_UNREACHABLE' ||
+            saasRes.code === 'TIMEOUT');
         if (isBackendFailure) {
+          const diagnostics = await apiClient.diagnoseConnectivity();
+          if (cancelled()) return;
           setPortalError({
-            message: saasRes.message || 'Unable to verify SaaS session against MySQL.',
-            code: saasRes.code || 'SESSION_VERIFY_FAILED',
-            status: saasRes.status
+            message: saasRes.message || diagnostics.dbMessage || 'Unable to verify SaaS session against MySQL.',
+            code: saasRes.code || diagnostics.dbErrorCode || 'SESSION_VERIFY_FAILED',
+            status: saasRes.status,
+            url: diagnostics.testedUrl,
+            diagnostics
           });
           setSaasOwner(null);
           setCurrentUser(null);
@@ -358,8 +374,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           verifyRes.status === 401 ||
           verifyRes.status === 403 ||
           verifyRes.status === 503 ||
+          verifyRes.status === 504 ||
+          verifyRes.status === 0 ||
           verifyRes.code === 'DB_UNAVAILABLE' ||
           verifyRes.code === 'NON_JSON_API_RESPONSE' ||
+          verifyRes.code === 'NETWORK_ERROR' ||
+          verifyRes.code === 'BACKEND_UNREACHABLE' ||
+          verifyRes.code === 'TIMEOUT' ||
           verifyRes.message?.includes('401') ||
           verifyRes.message?.includes('403') ||
           verifyRes.message?.includes('No session token') ||
@@ -375,16 +396,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isTenantBackendFailure =
         !verifyRes.success &&
         (verifyRes.status === 503 ||
+          verifyRes.status === 504 ||
           verifyRes.status === 0 ||
           verifyRes.code === 'DB_UNAVAILABLE' ||
           verifyRes.code === 'NON_JSON_API_RESPONSE' ||
-          verifyRes.code === 'NETWORK_ERROR');
+          verifyRes.code === 'NETWORK_ERROR' ||
+          verifyRes.code === 'BACKEND_UNREACHABLE' ||
+          verifyRes.code === 'TIMEOUT');
 
       if (isTenantBackendFailure) {
+        const diagnostics = await apiClient.diagnoseConnectivity();
+        if (cancelled()) return;
         setPortalError({
-          message: verifyRes.message || 'Unable to verify tenant session against MySQL.',
-          code: verifyRes.code || 'SESSION_VERIFY_FAILED',
-          status: verifyRes.status
+          message: verifyRes.message || diagnostics.dbMessage || 'Unable to verify tenant session against MySQL.',
+          code: verifyRes.code || diagnostics.dbErrorCode || 'SESSION_VERIFY_FAILED',
+          status: verifyRes.status,
+          url: diagnostics.testedUrl,
+          diagnostics
         });
         setCurrentUser(null);
         return;
@@ -418,7 +446,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setPortalError({
           message: err?.message || 'Unexpected portal initialization error.',
           code: err?.code || 'PORTAL_INIT_FAILED',
-          status: err?.status
+          status: err?.status,
+          url: err?.url
         });
       }
     } finally {

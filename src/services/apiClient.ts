@@ -32,6 +32,18 @@ import type {
 
 export type ApiErrorCategory = 'AUTH' | 'DB' | 'NETWORK' | 'TIMEOUT' | 'SERVER';
 
+export interface ConnectivityDiagnostics {
+  testedUrl: string;
+  backendReachable: boolean;
+  backendStatus?: number;
+  dbConnected: boolean;
+  dbErrorCode?: string;
+  dbMessage?: string;
+  nonJsonRoutingError?: boolean;
+  failingEndpoint?: string;
+  checkedAt: string;
+}
+
 export interface DbStatusResponse {
   success: boolean;
   connected: boolean;
@@ -57,10 +69,47 @@ export interface BatchImportResult {
   errors?: string[];
 }
 
+function resolveApiBaseUrl(): string {
+  const raw =
+    typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL
+      ? String(import.meta.env.VITE_API_URL).trim()
+      : '';
+  if (!raw) return '/api';
+
+  const normalized = raw.replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    const isHttpsPage = window.location.protocol === 'https:';
+    const currentHost = window.location.hostname.toLowerCase();
+    const isLocalBrowser =
+      currentHost === 'localhost' || currentHost === '127.0.0.1' || currentHost === '::1';
+
+    if (/^https?:\/\//i.test(normalized)) {
+      try {
+        const parsed = new URL(normalized);
+        const targetHost = parsed.hostname.toLowerCase();
+        const isLocalTarget =
+          targetHost === 'localhost' || targetHost === '127.0.0.1' || targetHost === '::1';
+
+        // Never allow an accidental localhost or insecure http:// VITE_API_URL on HTTPS production domains
+        if ((isHttpsPage && parsed.protocol === 'http:') || (!isLocalBrowser && isLocalTarget)) {
+          console.warn(
+            `[ApiClient] Ignoring incompatible VITE_API_URL ("${normalized}") on ${window.location.origin}; falling back to same-origin /api.`
+          );
+          return '/api';
+        }
+        if (parsed.pathname === '/' || parsed.pathname === '') {
+          return `${normalized}/api`;
+        }
+      } catch {
+        return '/api';
+      }
+    }
+  }
+  return normalized || '/api';
+}
+
 class ApiClient {
-  private baseUrl: string = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL)
-    ? String(import.meta.env.VITE_API_URL).replace(/\/$/, '')
-    : '/api';
+  private baseUrl: string = resolveApiBaseUrl();
   private token: string | null = null;
   private saasToken: string | null = null;
   private overrideTenantSlug: string | null = null;
@@ -144,52 +193,195 @@ class ApiClient {
 
   private buildApiError(
     message: string,
-    opts: { status?: number; code?: string; requestId?: string; category?: ApiErrorCategory } = {}
+    opts: { status?: number; code?: string; requestId?: string; category?: ApiErrorCategory; url?: string; method?: string } = {}
   ): Error {
     const err = new Error(message);
     (err as any).status = opts.status;
     (err as any).code = opts.code;
     (err as any).requestId = opts.requestId;
+    (err as any).url = opts.url;
+    (err as any).method = opts.method;
     (err as any).category = opts.category || (
       opts.status === 401 || opts.status === 403
         ? 'AUTH'
         : (opts.status === 503 || opts.code === 'DB_UNAVAILABLE')
           ? 'DB'
-          : 'SERVER'
+          : opts.status === 504 || opts.code === 'TIMEOUT'
+            ? 'TIMEOUT'
+            : 'SERVER'
     );
     return err;
   }
 
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit = {},
+    headers: Record<string, string> = {},
+    timeoutMs = 15000
+  ): Promise<Response> {
+    const method = (init.method || 'GET').toUpperCase();
+    const requestId = headers['X-Request-Id'] || headers['x-request-id'] || this.generateRequestId();
+    const hasCallerSignal = Boolean(init.signal);
+    const controller = hasCallerSignal ? null : new AbortController();
+    const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+    try {
+      return await fetch(url, {
+        ...init,
+        cache: init.cache || 'no-store',
+        headers,
+        credentials: init.credentials || 'include',
+        signal: init.signal || controller?.signal
+      });
+    } catch (err: any) {
+      if (err?.name === 'AbortError') {
+        throw this.buildApiError(
+          `Request timed out after ${Math.round(timeoutMs / 1000)}s while calling ${method} ${url}.`,
+          {
+            status: 504,
+            code: 'TIMEOUT',
+            requestId,
+            category: 'TIMEOUT',
+            url,
+            method
+          }
+        );
+      }
+      throw this.buildApiError(
+        `Unable to reach Solar Urja backend API (${method} ${url}). Confirm the Node.js server is running, /api/* routes proxy to Node.js, and HTTPS/CORS is allowed.`,
+        {
+          status: 0,
+          code: 'BACKEND_UNREACHABLE',
+          requestId,
+          category: 'NETWORK',
+          url,
+          method
+        }
+      );
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
   /**
    * Unified fetch wrapper ensuring HttpOnly cookies, tenant slug context, anti-cache mode,
-   * and request correlation IDs are sent across all environments
+   * timeouts, and request correlation IDs are sent across all environments
    */
-  public async request(url: string, init: RequestInit = {}): Promise<Response> {
+  public async request(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
     const customHeaders = (init.headers as Record<string, string>) || {};
     const headers = this.getAuthHeaders(customHeaders);
     if (!headers['X-Request-Id'] && !headers['x-request-id']) {
       headers['X-Request-Id'] = this.generateRequestId();
     }
-    return fetch(url, {
-      ...init,
-      cache: init.cache || 'no-store',
-      headers,
-      credentials: 'include'
-    });
+    return this.fetchWithTimeout(url, init, headers, timeoutMs);
   }
 
-  public async saasRequest(path: string, init: RequestInit = {}): Promise<Response> {
+  public async saasRequest(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
     const customHeaders = (init.headers as Record<string, string>) || {};
     const headers = this.getSaasAuthHeaders(customHeaders);
     if (!headers['X-Request-Id'] && !headers['x-request-id']) {
       headers['X-Request-Id'] = this.generateRequestId();
     }
-    return fetch(`${this.baseUrl}/saas${path}`, {
-      ...init,
-      cache: init.cache || 'no-store',
-      headers,
-      credentials: 'include'
-    });
+    return this.fetchWithTimeout(`${this.baseUrl}/saas${path}`, init, headers, timeoutMs);
+  }
+
+  /**
+   * Performs a single, non-looping live diagnostic check of `/api/health` and `/api/health/db`
+   * so UI error states distinguish Node.js unavailability, proxy HTML/PHP leaks, and MySQL failure.
+   */
+  public async diagnoseConnectivity(): Promise<ConnectivityDiagnostics> {
+    const healthUrl = `${this.baseUrl}/health`;
+    const dbHealthUrl = `${this.baseUrl}/health/db`;
+    const checkedAt = new Date().toISOString();
+
+    let backendReachable = false;
+    let backendStatus: number | undefined;
+    let dbConnected = false;
+    let dbErrorCode: string | undefined;
+    let dbMessage: string | undefined;
+    let nonJsonRoutingError = false;
+    let failingEndpoint = healthUrl;
+
+    try {
+      const healthRes = await this.request(healthUrl, { method: 'GET' }, 5000);
+      backendStatus = healthRes.status;
+      const parsed = await this.parseAuthJsonSafe(healthRes);
+      if (!parsed.okJson) {
+        nonJsonRoutingError = Boolean(parsed.isHtmlOrPhp) || healthRes.ok;
+        dbMessage = parsed.isHtmlOrPhp
+          ? `Server returned HTML/PHP instead of JSON at ${healthUrl}. Check .htaccess / reverse proxy for /api/*.`
+          : `Unexpected non-JSON response at ${healthUrl} (HTTP ${healthRes.status}).`;
+        return {
+          testedUrl: healthUrl,
+          backendReachable: false,
+          backendStatus,
+          dbConnected: false,
+          dbErrorCode: 'NON_JSON_API_RESPONSE',
+          dbMessage,
+          nonJsonRoutingError,
+          failingEndpoint: healthUrl,
+          checkedAt
+        };
+      }
+
+      backendReachable = Boolean(parsed.data?.success || parsed.data?.status === 'ok' || healthRes.ok);
+      dbConnected = Boolean(parsed.data?.dbConnected);
+      dbErrorCode = parsed.data?.dbErrorCode;
+      dbMessage = parsed.data?.dbMessage;
+    } catch (err: any) {
+      return {
+        testedUrl: healthUrl,
+        backendReachable: false,
+        backendStatus: err?.status || 0,
+        dbConnected: false,
+        dbErrorCode: err?.code || 'BACKEND_UNREACHABLE',
+        dbMessage: err?.message || `Failed to connect to ${healthUrl}`,
+        nonJsonRoutingError: false,
+        failingEndpoint: healthUrl,
+        checkedAt
+      };
+    }
+
+    // Probe dedicated live MySQL ping endpoint (/api/health/db)
+    try {
+      failingEndpoint = dbHealthUrl;
+      const dbRes = await this.request(dbHealthUrl, { method: 'GET' }, 5000);
+      const parsedDb = await this.parseAuthJsonSafe(dbRes);
+      if (!parsedDb.okJson) {
+        return {
+          testedUrl: dbHealthUrl,
+          backendReachable,
+          backendStatus: dbRes.status,
+          dbConnected: false,
+          dbErrorCode: 'NON_JSON_API_RESPONSE',
+          dbMessage: parsedDb.isHtmlOrPhp
+            ? `Server returned HTML/PHP instead of JSON at ${dbHealthUrl}.`
+            : `Unexpected non-JSON response at ${dbHealthUrl} (HTTP ${dbRes.status}).`,
+          nonJsonRoutingError: Boolean(parsedDb.isHtmlOrPhp),
+          failingEndpoint: dbHealthUrl,
+          checkedAt
+        };
+      }
+      dbConnected = Boolean(dbRes.ok && parsedDb.data?.dbConnected);
+      dbErrorCode = parsedDb.data?.errorCode || parsedDb.data?.code || dbErrorCode;
+      dbMessage = parsedDb.data?.message || dbMessage;
+    } catch (err: any) {
+      dbConnected = false;
+      dbErrorCode = err?.code || dbErrorCode || 'DB_UNAVAILABLE';
+      dbMessage = err?.message || dbMessage;
+    }
+
+    return {
+      testedUrl: dbConnected ? healthUrl : failingEndpoint,
+      backendReachable,
+      backendStatus,
+      dbConnected,
+      dbErrorCode,
+      dbMessage,
+      nonJsonRoutingError,
+      failingEndpoint: dbConnected ? undefined : failingEndpoint,
+      checkedAt
+    };
   }
 
   // --- Database Management & Migration ---
@@ -273,13 +465,14 @@ class ApiClient {
     const { okJson, data, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
     if (!okJson) {
       const msg = isHtmlOrPhp
-        ? `API routing error: Backend returned HTML/PHP instead of JSON (HTTP ${res.status}). Ensure /api/* routes proxy to the Node.js server.`
-        : `API returned invalid or non-JSON response (HTTP ${res.status}).`;
+        ? `API routing error: ${res.url || this.baseUrl} returned HTML/PHP instead of JSON (HTTP ${res.status}). Ensure /api/* routes proxy to the Node.js server.`
+        : `API returned invalid or non-JSON response from ${res.url || this.baseUrl} (HTTP ${res.status}).`;
       throw this.buildApiError(msg, {
         status: res.status || 502,
         code: 'NON_JSON_API_RESPONSE',
         requestId: respReqId,
-        category: 'SERVER'
+        category: 'SERVER',
+        url: res.url || undefined
       });
     }
     if (!res.ok || data.success === false) {
@@ -287,7 +480,8 @@ class ApiClient {
       throw this.buildApiError(msg, {
         status: res.status,
         code: data?.code,
-        requestId: data?.requestId || respReqId
+        requestId: data?.requestId || respReqId,
+        url: res.url || undefined
       });
     }
     return data;
@@ -476,7 +670,12 @@ class ApiClient {
       }
       return data;
     } catch (e: any) {
-      return { success: false, status: 0, code: 'NETWORK_ERROR', message: e?.message || 'Unable to reach authentication server.' };
+      return {
+        success: false,
+        status: typeof e?.status === 'number' ? e.status : 0,
+        code: e?.code || 'BACKEND_UNREACHABLE',
+        message: e?.message || 'Unable to reach authentication server.'
+      };
     }
   }
 
@@ -529,7 +728,13 @@ class ApiClient {
         message: data.message || data.error || `HTTP ${res.status}`
       };
     } catch (e: any) {
-      return { success: false, status: 0, code: 'NETWORK_ERROR', requestId, message: e.message || 'Session verification network error' };
+      return {
+        success: false,
+        status: typeof e?.status === 'number' ? e.status : 0,
+        code: e?.code || 'BACKEND_UNREACHABLE',
+        requestId: e?.requestId || requestId,
+        message: e?.message || 'Session verification network error'
+      };
     }
   }
 
@@ -3381,13 +3586,15 @@ class ApiClient {
   async getPublicPortalContext(): Promise<PortalContextResponse> {
     const tenantSlug = this.getActiveTenantSlug();
     const qs = tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : '';
-    const res = await this.request(`${this.baseUrl}/public/portal-context${qs}`);
+    const url = `${this.baseUrl}/public/portal-context${qs}`;
+    const res = await this.request(url);
     const data = await this.parseJsonStrict(res, 'Failed to resolve portal context');
     if (data.dbConnected === false) {
-      throw this.buildApiError('MySQL database connection is unavailable.', {
+      throw this.buildApiError(data.dbMessage || 'MySQL database connection is unavailable.', {
         status: 503,
         code: 'DB_UNAVAILABLE',
-        category: 'DB'
+        category: 'DB',
+        url
       });
     }
     return data as PortalContextResponse;
@@ -3519,7 +3726,12 @@ class ApiClient {
         message: json.message || json.error
       };
     } catch (e: any) {
-      return { success: false, status: 0, code: 'NETWORK_ERROR', message: e?.message || 'Unable to verify SaaS session.' };
+      return {
+        success: false,
+        status: typeof e?.status === 'number' ? e.status : 0,
+        code: e?.code || 'BACKEND_UNREACHABLE',
+        message: e?.message || 'Unable to verify SaaS session.'
+      };
     }
   }
 

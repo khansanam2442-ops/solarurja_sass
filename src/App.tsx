@@ -280,6 +280,37 @@ const ProtectedApp: React.FC = () => {
 
   // 0. Backend API or MySQL Initialization Failure (Never silently fall back to Login screen)
   if (portalError) {
+    const diag = portalError.diagnostics;
+    const isRoutingError =
+      Boolean(diag?.nonJsonRoutingError) || portalError.code === 'NON_JSON_API_RESPONSE';
+    const isBackendDown =
+      !isRoutingError &&
+      (diag?.backendReachable === false ||
+        portalError.code === 'BACKEND_UNREACHABLE' ||
+        portalError.code === 'TIMEOUT' ||
+        portalError.status === 0 ||
+        portalError.status === 504);
+
+    const heading = isRoutingError
+      ? 'API Proxy Routing Error (HTML/PHP Returned)'
+      : isBackendDown
+        ? 'Backend API Server Unreachable'
+        : 'MySQL Database Connection Unavailable';
+
+    const nodeLabel = isRoutingError
+      ? 'Misrouted (HTML/PHP)'
+      : diag?.backendReachable
+        ? `Online (HTTP ${diag.backendStatus || 200})`
+        : isBackendDown
+          ? 'Unreachable'
+          : 'Unknown';
+
+    const dbLabel = diag?.dbConnected
+      ? 'Connected'
+      : diag?.dbErrorCode
+        ? `Unavailable (${diag.dbErrorCode})`
+        : 'Unavailable';
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-5 shadow-2xl">
@@ -289,15 +320,39 @@ const ProtectedApp: React.FC = () => {
           <span className="inline-block px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold uppercase tracking-wider">
             {portalError.code || 'SERVICE_UNAVAILABLE'}
           </span>
-          <h1 className="text-xl font-black">Backend or Database Connection Unavailable</h1>
+          <h1 className="text-xl font-black">{heading}</h1>
           <p className="text-xs text-slate-300 leading-relaxed break-words">
             {portalError.message}
           </p>
+
+          <div className="grid grid-cols-2 gap-2.5 text-left text-[11px]">
+            <div className="bg-slate-950/70 rounded-xl p-3 border border-slate-800">
+              <p className="text-slate-500 uppercase tracking-wider text-[10px] font-semibold">Node.js API (/api/health)</p>
+              <p className={`mt-1 font-bold ${diag?.backendReachable ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {nodeLabel}
+              </p>
+            </div>
+            <div className="bg-slate-950/70 rounded-xl p-3 border border-slate-800">
+              <p className="text-slate-500 uppercase tracking-wider text-[10px] font-semibold">MySQL (/api/health/db)</p>
+              <p className={`mt-1 font-bold ${diag?.dbConnected ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {dbLabel}
+              </p>
+            </div>
+          </div>
+
+          {(portalError.url || diag?.failingEndpoint) && (
+            <p className="text-[11px] text-slate-400 font-mono break-all bg-slate-950/60 px-3 py-2 rounded-xl border border-slate-800/80">
+              Endpoint: {portalError.url || diag?.failingEndpoint}
+            </p>
+          )}
+
           <div className="bg-slate-950/70 rounded-2xl p-4 border border-slate-800 text-left text-[11px] text-slate-400 space-y-1.5">
             <p className="font-semibold text-slate-200">Production Checklist:</p>
-            <p>1. Verify MySQL credentials in your server .env configuration and confirm the MySQL service is running.</p>
-            <p>2. Verify /api/* requests route to the Node.js application rather than returning HTML or PHP responses.</p>
+            <p>1. Verify <span className="font-mono text-slate-300">DB_HOST</span>, <span className="font-mono text-slate-300">DB_PORT</span>, <span className="font-mono text-slate-300">DB_NAME</span>, <span className="font-mono text-slate-300">DB_USER</span>, and <span className="font-mono text-slate-300">DB_PASS</span> / <span className="font-mono text-slate-300">DB_PASSWORD</span> in server <span className="font-mono text-slate-300">.env</span>.</p>
+            <p>2. Confirm the Node.js backend (<span className="font-mono text-slate-300">npm run build && npm start</span>) is running and listening on <span className="font-mono text-slate-300">PORT</span>.</p>
+            <p>3. Confirm Apache/LiteSpeed/Nginx routes <span className="font-mono text-slate-300">/api/*</span> to Node.js rather than <span className="font-mono text-slate-300">index.html</span> or PHP.</p>
           </div>
+
           <button
             type="button"
             onClick={() => void retryPortalInit()}
