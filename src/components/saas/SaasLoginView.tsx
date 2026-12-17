@@ -61,14 +61,6 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
     setStatusError(null);
     try {
       const status = await apiClient.getSaasInitStatus();
-      if (!status.dbConnected) {
-        setInitState('error');
-        setStatusError({
-          code: 'DB_UNAVAILABLE',
-          message: 'MySQL database connection is unavailable. Cannot determine platform initialization state.'
-        });
-        return;
-      }
       if (!status.initialized || status.allowPublicRegistration) {
         setInitState('setup_required');
       } else {

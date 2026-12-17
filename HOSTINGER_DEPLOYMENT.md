@@ -54,11 +54,11 @@ EMAIL_ENCRYPTION_KEY=<64_CHAR_RANDOM_HEX_KEY>
 ALLOWED_ORIGINS=https://solarurja.com,https://www.solarurja.com,https://*.solarurja.com
 ```
 
-> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/serverApp.ts` as well as same-domain subdomain and `X-Forwarded-Host` reverse-proxy origins. `server/serverApp.ts` honors any `PORT` provided by Hostinger/Passenger/PM2 (default `3000`).
+> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/serverApp.ts` as well as exact origins and incoming `Host` header origins. `server/serverApp.ts` honors any `PORT` or `APP_PORT` provided by Hostinger/Passenger/PM2 (default `3000`).
 
 ---
 
-## 4. Build & Startup (Hostinger Node.js / VPS)
+## 4. Build & Startup (Hostinger Node.js App / VPS)
 
 ```bash
 npm ci
@@ -66,24 +66,27 @@ npm run build
 ```
 
 This outputs:
-- `dist/` — compiled Vite React SPA (`index.html`, `assets/*`, `.htaccess`)
+- `dist/` — compiled Vite React SPA (`index.html`, `assets/*`, `.htaccess` with legacy `dist/api` stripped)
 - `dist/server.cjs` — compiled Express multi-tenant backend server
 
-Start the application using:
-```bash
-npm start
-# Executes: node server.ts / dist/server.cjs on PORT=3000
-```
+### Option A: Hostinger Node.js Web App (hPanel / CloudLinux Passenger)
+- **Entry File**: `dist/server.cjs`
+- **Build Command**: `npm run build`
+- **Start Command**: `npm start` (`node dist/server.cjs`)
+- Ensure Apache serves `/api/*` through Passenger / Node.js rather than intercepting with static PHP handlers (`dist/api` is automatically removed during build).
 
-For process management on VPS (PM2):
+### Option B: Hostinger VPS (PM2 + Apache/LiteSpeed or Nginx Reverse Proxy)
+Start Node.js with PM2:
 ```bash
-pm2 start dist/server.cjs --name solar-urja-erp
+pm2 start dist/server.cjs --name solar-urja-erp --update-env
 pm2 save
 ```
 
+Ensure Apache has `mod_proxy`, `mod_proxy_http`, `mod_headers`, and `mod_rewrite` enabled (`a2enmod proxy proxy_http headers rewrite && systemctl reload apache2`) with `ProxyPreserveHost On` in your `<VirtualHost *:443>` config, or in Nginx proxy all `/api/*`, `/uploads/*`, `/auth/*`, and `/accounting/*` locations directly to `http://127.0.0.1:3000` with `proxy_set_header Host $host;`, `proxy_set_header X-Forwarded-Proto $scheme;`.
+
 ---
 
-## 5. Multi-Tenant Provisioning & Verification Checklist
+## 5. Multi-Tenant Provisioning & Live Production Verification Checklist
 
 1. **Main Domain (`https://solarurja.com`) — First-Time Super Administrator Initialization**:
    - Opens the **Solar Urja SaaS Owner Portal**.
@@ -97,13 +100,21 @@ pm2 save
 3. **Client Subdomain Access (`https://client1.solarurja.com`)**:
    - Resolves immediately via wildcard DNS + `Host` header to Client 1's branded Solar Urja ERP login.
    - Enforces user seat caps, storage quotas, enabled module routes, grace periods, and non-destructive suspension.
-4. **Reverse Proxy & API Routing Check (Apache / LiteSpeed / Nginx)**:
-   - `/api/*` requests MUST reach the Node.js Express server and return `application/json` (never `public/api/index.php` and never `index.html`).
-   - Verify with `curl -i https://solarurja.com/api/health`, `curl -i https://solarurja.com/api/health/db` (live MySQL `SELECT 1` check), and `curl -i https://solarurja.com/api/saas/init-status`.
-   - `public/.htaccess` forwards `/api/*` when `mod_proxy` is enabled, avoids invalid `ProxyPreserveHost On` directives in `.htaccess` context, handles Cloudflare/Hostinger SSL headers without HTTPS redirect loops or `OPTIONS` CORS breaks, and blocks `.php` / SPA rewrites on `/api/*`.
+4. **Live Reverse Proxy, HTTPS & CORS Verification**:
+   Run against your live Hostinger domain:
+   ```bash
+   curl -i https://solarurja.com/api/public/portal-context
+   curl -i -X OPTIONS https://solarurja.com/api/public/portal-context \
+     -H "Origin: https://solarurja.com" \
+     -H "Access-Control-Request-Method: GET"
+   curl -i https://solarurja.com/api/health/db
+   ```
+   - `/api/public/portal-context` must return `Content-Type: application/json` (never HTML or PHP).
+   - `OPTIONS` preflight must return HTTP `204` with `Access-Control-Allow-Origin: https://solarurja.com` and `Access-Control-Allow-Credentials: true`.
+   - `public/.htaccess` forwards `/api/*` via `mod_proxy` + `mod_proxy_http` with `[P,L,QSA]`, guards `mod_setenvif`, disables `MultiViews`, and blocks `.php` / SPA rewrites on `/api/*`.
 5. **Automated Security & Isolation Audit**:
    Run the end-to-end verification suite against the running server:
    ```bash
-   npx tsx scripts/verify-multi-tenant-isolation.ts
+   VERIFY_BASE_URL=https://solarurja.com npx tsx scripts/verify-multi-tenant-isolation.ts
    ```
 

@@ -182,8 +182,7 @@ async function createServerApp(httpServer?: http.Server) {
         }
 
         const reqHosts = [
-          String(req.headers.host || '').split(',')[0].trim().toLowerCase(),
-          String(req.headers['x-forwarded-host'] || '').split(',')[0].trim().toLowerCase()
+          String(req.headers.host || '').split(',')[0].trim().toLowerCase()
         ].filter(Boolean);
         const parsedHostLower = parsed.host.toLowerCase();
         const parsedHostnameLower = hostname;
@@ -208,16 +207,21 @@ async function createServerApp(httpServer?: http.Server) {
     const origin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
     const originAllowed = origin ? resolveOriginAllowed(origin) : false;
 
+    const allowedMethods = 'GET, POST, PUT, DELETE, PATCH, OPTIONS';
+    const allowedHeaders =
+      'Content-Type, Accept, Authorization, X-Requested-With, X-Request-Id, Cache-Control, Pragma, x-auth-token, x-session-token, x-admin-token, x-admin-key, x-tenant-slug, x-saas-token';
+    const exposedHeaders = 'Set-Cookie, X-Request-Id, X-Response-Time, X-SolarUrja-Portal';
+
     if (origin && originAllowed) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id, x-auth-token, x-session-token, x-admin-token, x-admin-key, x-tenant-slug, x-saas-token');
-      res.setHeader('Access-Control-Expose-Headers', 'Set-Cookie, X-Request-Id, X-Response-Time, X-SolarUrja-Portal');
+      res.setHeader('Access-Control-Allow-Methods', allowedMethods);
+      res.setHeader('Access-Control-Allow-Headers', allowedHeaders);
+      res.setHeader('Access-Control-Expose-Headers', exposedHeaders);
     } else if (!origin) {
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, PATCH, OPTIONS');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id, x-auth-token, x-session-token, x-admin-token, x-admin-key, x-tenant-slug, x-saas-token');
-      res.setHeader('Access-Control-Expose-Headers', 'Set-Cookie, X-Request-Id, X-Response-Time, X-SolarUrja-Portal');
+      res.setHeader('Access-Control-Allow-Methods', allowedMethods);
+      res.setHeader('Access-Control-Allow-Headers', allowedHeaders);
+      res.setHeader('Access-Control-Expose-Headers', exposedHeaders);
     }
     res.setHeader('Vary', 'Origin, Cookie, Authorization, Accept-Encoding, Host, X-Tenant-Slug');
 
@@ -237,6 +241,9 @@ async function createServerApp(httpServer?: http.Server) {
       if (origin && !originAllowed) {
         res.status(403).json({ success: false, error: 'Origin not allowed by CORS policy.' });
         return;
+      }
+      if (origin && originAllowed) {
+        res.setHeader('Access-Control-Max-Age', '86400');
       }
       res.sendStatus(204);
       return;
@@ -280,7 +287,11 @@ async function createServerApp(httpServer?: http.Server) {
   });
 
   try {
-    await dbManager.init();
+    // Allow initial DB connection briefly, but never block HTTP port binding if MySQL is slow/unreachable at boot
+    await Promise.race([
+      dbManager.init(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1500))
+    ]);
   } catch (dbInitErr: any) {
     console.warn('[Server Startup] MySQL database initialization notice:', dbInitErr?.message || dbInitErr);
   }
@@ -520,7 +531,7 @@ async function createServerApp(httpServer?: http.Server) {
       dbConnected: ping.ok,
       dbStatus: ping.ok ? 'UP' : 'DOWN',
       dbLatencyMs: ping.latencyMs,
-      ...(ping.ok ? {} : { dbErrorCode: ping.code || 'DB_UNAVAILABLE', dbMessage: ping.message }),
+      ...(ping.ok ? {} : { dbErrorCode: ping.code || 'DB_UNAVAILABLE', dbMessage: 'MySQL database connection is unavailable.' }),
       portalMode: portalCtx?.portalMode || 'SAAS_MAIN',
       environment: process.env.NODE_ENV || 'development',
       server_time: new Date().toISOString(),
@@ -547,8 +558,8 @@ async function createServerApp(httpServer?: http.Server) {
         errorCode: ping.code || 'DB_UNAVAILABLE',
         latencyMs: ping.latencyMs,
         ...(requestId ? { requestId } : {}),
-        error: ping.message || 'MySQL database connection is unavailable.',
-        message: ping.message || 'MySQL database connection is unavailable.',
+        error: 'MySQL database connection is unavailable.',
+        message: 'MySQL database connection is unavailable.',
         serverTime: new Date().toISOString()
       });
       return;
@@ -557,7 +568,7 @@ async function createServerApp(httpServer?: http.Server) {
       success: true,
       status: 'UP',
       dbConnected: true,
-      mode: dbManager.isMockMode() ? 'IN_MEMORY_TENANT_STORE' : 'LIVE_MYSQL_POOL',
+      mode: 'LIVE_MYSQL_POOL',
       latencyMs: ping.latencyMs,
       ...(requestId ? { requestId } : {}),
       serverTime: new Date().toISOString()
@@ -1912,7 +1923,8 @@ async function startServer() {
   registerProcessHandlers(httpServer);
   const app = await createServerApp(httpServer);
   httpServer.on('request', app);
-  const parsedPort = process.env.PORT ? parseInt(process.env.PORT, 10) : 3000;
+  const rawPort = process.env.PORT || process.env.APP_PORT || '3000';
+  const parsedPort = parseInt(rawPort, 10);
   const PORT = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3000;
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT} (NODE_ENV=${process.env.NODE_ENV || 'development'})`);

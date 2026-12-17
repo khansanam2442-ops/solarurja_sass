@@ -1,4 +1,6 @@
 # Apache / LiteSpeed Wildcard Subdomain & SPA Rewrite Configuration for Solar Urja ERP
+Options -MultiViews
+
 <IfModule mod_rewrite.c>
   RewriteEngine On
   RewriteBase /
@@ -12,21 +14,29 @@
   RewriteCond %{HTTP_HOST} !^(localhost|127\.0\.0\.1)(:[0-9]+)?$ [NC]
   RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 
-  # Preserve Authorization & original Host headers cleanly for wildcard tenant resolution
-  SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
+  # Preserve Authorization & original Host/Proto headers cleanly for wildcard tenant resolution
+  <IfModule mod_setenvif.c>
+    SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
+  </IfModule>
   RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
   RewriteCond %{HTTP:X-Forwarded-Host} ^$
   RewriteCond %{HTTP_HOST} !^$
   RewriteRule .* - [E=SOLAR_ORIG_HOST:%{HTTP_HOST}]
+  RewriteCond %{HTTP:X-Forwarded-Proto} ^$
+  RewriteCond %{HTTPS} =on
+  RewriteRule .* - [E=SOLAR_ORIG_PROTO:https]
   <IfModule mod_headers.c>
     RequestHeader set X-Forwarded-Host "%{SOLAR_ORIG_HOST}e" env=SOLAR_ORIG_HOST
+    RequestHeader set X-Forwarded-Proto "%{SOLAR_ORIG_PROTO}e" env=SOLAR_ORIG_PROTO
   </IfModule>
 
   # 1. Node.js Reverse Proxy Routing (Apache / LiteSpeed in front of Solar Urja Express Server)
-  # Note: ProxyPreserveHost is VirtualHost-only in Apache; Hostinger/X-Forwarded-Host handles host resolution safely.
+  # Requires both mod_proxy and mod_proxy_http; preserves query string via [P,L,QSA].
   <IfModule mod_proxy.c>
-    RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
-    RewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L]
+    <IfModule mod_proxy_http.c>
+      RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
+      RewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L,QSA]
+    </IfModule>
   </IfModule>
 
   # 2. Never rewrite API, uploads, auth, or accounting endpoints to index.html or legacy PHP

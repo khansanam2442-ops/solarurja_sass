@@ -89,10 +89,7 @@ function unlinkTenantUploadFile(req: Request, relativeFilePath: string): void {
   }
 }
 
-// Initialize DB Manager
-dbManager.init().catch(err => {
-  console.warn('[DB Manager] Startup notice connecting to MySQL:', err?.message || err);
-});
+
 
 // Role-based helper functions
 export function isCustomerUser(user: any): boolean {
@@ -330,27 +327,59 @@ apiRouter.use(apiRateLimiter);
 
 apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Response) => {
   try {
-    const dbOk = await dbManager.ensureConnected();
-    if ((!dbOk || !dbManager.getRawPool()) && !dbManager.isMockMode()) {
-      throw new DbConnectionError('MySQL database connection is unavailable. Unable to verify platform initialization status.');
+    const ping = await dbManager.ping(2500);
+    if (!ping.ok || !dbManager.getRawPool()) {
+      throw new DbConnectionError(
+        ping.message || 'MySQL database connection is unavailable. Unable to verify platform portal context.'
+      );
     }
-    const ctx = await saasService.resolvePortalContext(req);
-    const saasAuth = ctx.portalMode === 'SAAS_MAIN' ? await saasService.getInitializationStatus() : undefined;
+
+    const ctx =
+      req.portalContext && req.portalContext.portalMode
+        ? req.portalContext
+        : await saasService.resolvePortalContext(req);
+
+    if (ctx.portalMode === 'SAAS_MAIN') {
+      const [saasAuth, publicPlans] = await Promise.all([
+        saasService.getInitializationStatus(),
+        saasService.listPublicPlans()
+      ]);
+
+      res.json({
+        success: true,
+        portalMode: 'SAAS_MAIN',
+        found: true,
+        mainDomain: ctx.mainDomain,
+        branding: {
+          companyName: ctx.branding?.companyName || 'Solar Urja ERP',
+          logoUrl: ctx.branding?.logoUrl || '/logo-dark.png'
+        },
+        saasAuth,
+        publicPlans
+      });
+      return;
+    }
+
     res.json({
       success: true,
-      dbConnected: true,
-      portalMode: ctx.portalMode,
+      portalMode: 'TENANT',
       found: ctx.found,
       mainDomain: ctx.mainDomain,
-      requestedSubdomain: ctx.requestedSubdomain || null,
-      subdomain: ctx.subdomain || null,
-      tenantId: ctx.tenantId || null,
-      branding: ctx.branding || {
-        companyName: 'Solar Urja ERP',
-        logoUrl: '/logo-dark.png'
+      ...(ctx.found && ctx.subdomain ? { subdomain: ctx.subdomain } : {}),
+      ...(!ctx.found && ctx.requestedSubdomain ? { requestedSubdomain: ctx.requestedSubdomain } : {}),
+      branding: {
+        companyName: ctx.branding?.companyName || 'Solar Urja ERP',
+        logoUrl: ctx.branding?.logoUrl || '/logo-dark.png'
       },
-      subscription: ctx.subscription || null,
-      ...(saasAuth ? { saasAuth } : {})
+      ...(ctx.found && ctx.subscription && !ctx.subscription.accessAllowed
+        ? {
+            accessStatus: {
+              accessAllowed: false,
+              effectiveStatus: ctx.subscription.effectiveStatus,
+              blockMessage: ctx.subscription.blockMessage
+            }
+          }
+        : {})
     });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to resolve portal context');
@@ -479,7 +508,7 @@ function sendApiError(res: Response, err: any, fallbackMessage: string, extra?: 
   const statusCode = isUnavailable ? 503 : (typeof err?.statusCode === 'number' ? err.statusCode : 500);
   const requestId = res.getHeader('X-Request-Id') || undefined;
   const safeMsg = isUnavailable
-    ? (err?.message || 'Database service is temporarily unavailable.')
+    ? 'MySQL database service is temporarily unavailable. Please try again shortly.'
     : scrubClientErrorMessage(err, fallbackMessage, statusCode);
   res.status(statusCode).json({
     success: false,
@@ -1370,7 +1399,7 @@ apiRouter.post(['/auth/login', '/auth/login/'], authRateLimiter, async (req: Req
     const cleanPass = password.trim();
     const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
-    if ((!dbOk && !dbManager.isMockMode()) || !pool) {
+    if (!dbOk || !pool) {
       throw new DbConnectionError('MySQL database connection is unavailable.');
     }
 
@@ -1502,7 +1531,7 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
 
     const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
-    if ((!dbOk && !dbManager.isMockMode()) || !pool) {
+    if (!dbOk || !pool) {
       throw new DbConnectionError('MySQL database connection is unavailable.');
     }
 

@@ -634,7 +634,7 @@ class ApiClient {
   async login(
     email: string,
     pass: string
-  ): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number; code?: string }> {
+  ): Promise<{ success: boolean; user?: any; token?: string; subscription?: EffectiveSubscriptionInfo | null; branding?: { companyName: string; logoUrl: string }; message?: string; status?: number; code?: string }> {
     try {
       const res = await this.request(`${this.baseUrl}/auth/login`, {
         method: 'POST',
@@ -681,7 +681,7 @@ class ApiClient {
 
   async verifySession(
     customToken?: string
-  ): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number; code?: string; requestId?: string }> {
+  ): Promise<{ success: boolean; user?: any; token?: string; subscription?: EffectiveSubscriptionInfo | null; branding?: { companyName: string; logoUrl: string }; message?: string; status?: number; code?: string; requestId?: string }> {
     const t = customToken || this.getToken();
     const requestId = this.generateRequestId();
     const headers: Record<string, string> = {
@@ -718,7 +718,15 @@ class ApiClient {
         if (data.token) {
           this.setToken(data.token);
         }
-        return { success: true, user: data.user, token: data.token || t || '', status: res.status, requestId: data.requestId || respReqId };
+        return {
+          success: true,
+          user: data.user,
+          token: data.token || t || '',
+          subscription: data.subscription || null,
+          branding: data.branding,
+          status: res.status,
+          requestId: data.requestId || respReqId
+        };
       }
       return {
         success: false,
@@ -3589,14 +3597,6 @@ class ApiClient {
     const url = `${this.baseUrl}/public/portal-context${qs}`;
     const res = await this.request(url);
     const data = await this.parseJsonStrict(res, 'Failed to resolve portal context');
-    if (data.dbConnected === false) {
-      throw this.buildApiError(data.dbMessage || 'MySQL database connection is unavailable.', {
-        status: 503,
-        code: 'DB_UNAVAILABLE',
-        category: 'DB',
-        url
-      });
-    }
     return data as PortalContextResponse;
   }
 
@@ -3636,19 +3636,10 @@ class ApiClient {
   async getSaasInitStatus(): Promise<SaasInitStatusResponse> {
     const res = await this.saasRequest('/init-status');
     const json = await this.parseJsonStrict(res, 'Failed to verify platform initialization status');
-    if (json.dbConnected === false) {
-      throw this.buildApiError(json.message || 'MySQL database connection is unavailable.', {
-        status: 503,
-        code: 'DB_UNAVAILABLE',
-        category: 'DB'
-      });
-    }
     return {
       success: true,
-      dbConnected: Boolean(json.dbConnected),
       initialized: Boolean(json.initialized),
-      allowPublicRegistration: Boolean(json.allowPublicRegistration),
-      ownerCount: Number(json.ownerCount || 0)
+      allowPublicRegistration: Boolean(json.allowPublicRegistration)
     };
   }
 

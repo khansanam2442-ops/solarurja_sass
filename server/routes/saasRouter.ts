@@ -25,7 +25,6 @@ function sendSaasError(res: Response, err: any, fallback: string) {
   res.status(status).json({
     success: false,
     code: isDbUnavailable ? 'DB_UNAVAILABLE' : (err?.code || 'SAAS_ERROR'),
-    dbConnected: !isDbUnavailable,
     message: safeMsg,
     error: safeMsg
   });
@@ -52,7 +51,11 @@ saasRouter.use((req: RequestWithTenant, res: Response, next) => {
 saasRouter.get(['/init-status', '/auth/registration-status'], async (_req: Request, res: Response) => {
   try {
     const status = await saasService.getInitializationStatus();
-    res.json({ success: true, ...status });
+    res.json({
+      success: true,
+      initialized: status.initialized,
+      allowPublicRegistration: status.allowPublicRegistration
+    });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to check platform initialization status.');
   }

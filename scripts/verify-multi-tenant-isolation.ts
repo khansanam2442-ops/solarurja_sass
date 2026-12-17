@@ -92,9 +92,13 @@ async function run() {
   record(
     'MT-02',
     'Portal Routing',
-    'Default migrated tenant resolves cleanly in TENANT mode',
-    defaultCtx.status === 200 && defaultCtx.json?.portalMode === 'TENANT' && defaultCtx.json?.found === true && defaultCtx.json?.tenantId === 'tenant-default',
-    `portalMode=${defaultCtx.json?.portalMode}, tenantId=${defaultCtx.json?.tenantId}`
+    'Default migrated tenant resolves cleanly in TENANT mode without leaking private tenantId',
+    defaultCtx.status === 200 &&
+      defaultCtx.json?.portalMode === 'TENANT' &&
+      defaultCtx.json?.found === true &&
+      defaultCtx.json?.subdomain === 'default' &&
+      !('tenantId' in (defaultCtx.json || {})),
+    `portalMode=${defaultCtx.json?.portalMode}, subdomain=${defaultCtx.json?.subdomain}`
   );
 
   const unknownCtx = await reqJson(`/api/public/portal-context?tenant=nonexistent-${ts}`);

@@ -71,32 +71,43 @@ export interface TenantBranding {
   companyPhone?: string;
 }
 
+export interface PublicSubscriptionPlan {
+  code: string;
+  name: string;
+  description: string;
+  billingCycle: BillingCycle;
+  durationDays: number;
+  price: number;
+  currency: string;
+  features: string[];
+}
+
 export interface SaasInitStatusResponse {
   success: boolean;
-  dbConnected: boolean;
   initialized: boolean;
   allowPublicRegistration: boolean;
-  ownerCount: number;
   code?: string;
   message?: string;
 }
 
 export interface PortalContextResponse {
   success: boolean;
-  dbConnected?: boolean;
   portalMode: PortalMode;
   found: boolean;
   mainDomain: string;
   requestedSubdomain?: string | null;
   subdomain?: string | null;
-  tenantId?: string | null;
   branding: TenantBranding;
   subscription?: EffectiveSubscriptionInfo | null;
+  accessStatus?: {
+    accessAllowed: boolean;
+    effectiveStatus: EffectiveSubscriptionInfo['effectiveStatus'];
+    blockMessage?: string;
+  } | null;
+  publicPlans?: PublicSubscriptionPlan[];
   saasAuth?: {
-    dbConnected: boolean;
     initialized: boolean;
     allowPublicRegistration: boolean;
-    ownerCount: number;
   };
 }
 

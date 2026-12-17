@@ -5,7 +5,6 @@ import path from 'path';
 import mysql from 'mysql2/promise';
 import { Request } from 'express';
 import { dbManager, DbConnectionError } from '../mysqlDatabase';
-import { mockStore, MOCK_MYSQL_POOL } from '../mockStore';
 import { authService } from './authService';
 import { accountingService } from './accountingService';
 import {
@@ -197,198 +196,8 @@ const DEFAULT_PLAN_LIMITS = {
   enabledModules: [...ALL_ERP_MODULES]
 };
 
-type MockOwnerEntry = SaasOwnerRecord & {
-  passwordHash: string;
-  failedLoginAttempts: number;
-};
-
-type MockOwnerSessionEntry = {
-  id: string;
-  ownerId: string;
-  email: string;
-  role: string;
-  ipAddress: string | null;
-  userAgent: string | null;
-  expiresAtMs: number;
-  lastActiveAt: string;
-  createdAt: string;
-};
-
-function createSeedMockPlans(): SubscriptionPlanRecord[] {
-  const ts = nowIso();
-  return [
-    {
-      id: 'plan-trial',
-      code: 'FREE_TRIAL',
-      name: 'Free Trial (14 Days)',
-      description: 'Full-featured 14-day evaluation plan for solar EPC evaluation',
-      billingCycle: 'TRIAL',
-      durationDays: 14,
-      price: 0,
-      currency: 'INR',
-      maxUsers: 5,
-      maxStorageMb: 512,
-      gracePeriodDays: 3,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 5 team users', '512 MB document storage', 'All core Solar EPC modules', '3-day grace window'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-monthly',
-      code: 'MONTHLY_PRO',
-      name: 'Monthly Standard',
-      description: 'Monthly SaaS plan for growing solar EPC contractors',
-      billingCycle: 'MONTHLY',
-      durationDays: 30,
-      price: 4999,
-      currency: 'INR',
-      maxUsers: 15,
-      maxStorageMb: 2048,
-      gracePeriodDays: 7,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'live_tracking', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 15 team users', '2 GB document storage', 'Live GPS field tracking', 'Full Accounting & GST'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-quarterly',
-      code: 'QUARTERLY_GROWTH',
-      name: 'Quarterly Growth',
-      description: 'Quarterly billing with 10% savings and expanded capacity',
-      billingCycle: 'QUARTERLY',
-      durationDays: 90,
-      price: 13499,
-      currency: 'INR',
-      maxUsers: 25,
-      maxStorageMb: 5120,
-      gracePeriodDays: 7,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'live_tracking', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 25 team users', '5 GB storage', 'Priority ticket support', 'All ERP modules'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-half-yearly',
-      code: 'HALF_YEARLY_SCALE',
-      name: 'Half-Yearly Scale',
-      description: '6-month subscription for multi-branch EPC organizations',
-      billingCycle: 'HALF_YEARLY',
-      durationDays: 180,
-      price: 24999,
-      currency: 'INR',
-      maxUsers: 50,
-      maxStorageMb: 10240,
-      gracePeriodDays: 10,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'live_tracking', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 50 team users', '10 GB storage', '10-day grace period', 'Dedicated onboarding'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-annual',
-      code: 'ANNUAL_ENTERPRISE',
-      name: 'Annual Enterprise',
-      description: 'Annual plan with maximum savings, highest limits and priority SLA',
-      billingCycle: 'ANNUAL',
-      durationDays: 365,
-      price: 44999,
-      currency: 'INR',
-      maxUsers: 100,
-      maxStorageMb: 25600,
-      gracePeriodDays: 14,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'live_tracking', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 100 team users', '25 GB storage', '14-day grace period', 'Full Enterprise ERP'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-custom',
-      code: 'CUSTOM_ENTERPRISE',
-      name: 'Custom Enterprise',
-      description: 'Tailored pricing, limits, and module entitlement bundle',
-      billingCycle: 'CUSTOM',
-      durationDays: 365,
-      price: 0,
-      currency: 'INR',
-      maxUsers: 250,
-      maxStorageMb: 51200,
-      gracePeriodDays: 15,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'live_tracking', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Custom user & storage quotas', 'Custom contract duration', 'Custom enabled modules'],
-      isActive: true,
-      isCustom: true,
-      createdAt: ts,
-      updatedAt: ts
-    }
-  ];
-}
-
-function createSeedMockTenants(): TenantRecord[] {
-  const startDate = new Date();
-  const endDate = new Date(startDate.getTime() + 365 * 86400 * 1000);
-  const ts = startDate.toISOString();
-  return [
-    {
-      id: DEFAULT_TENANT_ID,
-      tenantCode: 'TEN-0001',
-      companyName: 'Solar Urja ERP',
-      subdomain: DEFAULT_TENANT_SUBDOMAIN,
-      customDomain: null,
-      ownerName: 'Primary Organization Admin',
-      ownerEmail: 'admin@solarurja.com',
-      ownerPhone: '+91 98250 12345',
-      address: 'Primary Operations Center',
-      city: 'Bhilai',
-      state: 'Chhattisgarh',
-      gstNumber: '',
-      logoUrl: '/logo-dark.png',
-      status: 'ACTIVE',
-      suspensionReason: null,
-      currentPlanId: 'plan-annual',
-      subscriptionStatus: 'ACTIVE',
-      subscriptionStartDate: ts,
-      subscriptionEndDate: endDate.toISOString(),
-      gracePeriodDays: 14,
-      userLimitOverride: null,
-      storageLimitMbOverride: null,
-      enabledModulesOverride: null,
-      storageUsedBytes: 0,
-      lastActivityAt: ts,
-      expiryNotifiedAt: null,
-      notes: null,
-      createdAt: ts,
-      updatedAt: ts
-    }
-  ];
-}
-
 class SaasService {
   private static instance: SaasService;
-
-  private mockState = {
-    owners: [] as MockOwnerEntry[],
-    ownerSessions: new Map<string, MockOwnerSessionEntry>(),
-    revokedTokens: new Set<string>(),
-    plans: createSeedMockPlans(),
-    tenants: createSeedMockTenants(),
-    subscriptions: [] as any[],
-    invoices: [] as any[],
-    payments: [] as any[],
-    notifications: [] as any[],
-    supportTickets: [] as any[],
-    auditLogs: [] as any[]
-  };
 
   public static getInstance(): SaasService {
     if (!SaasService.instance) {
@@ -401,28 +210,15 @@ class SaasService {
     return String(process.env.MAIN_DOMAIN || 'solarurja.com').trim().toLowerCase().replace(/:\d+$/, '');
   }
 
-  private async tryGetRawPool(): Promise<mysql.Pool | null> {
+  private async tryGetRawPool(): Promise<mysql.Pool> {
     await dbManager.ensureConnected();
     const pool = dbManager.getRawPool();
-    if (!pool && !dbManager.isMockMode()) {
+    if (!pool) {
       throw new DbConnectionError(
         'MySQL database is unavailable. SaaS platform operations require an active MySQL connection.'
       );
     }
     return pool;
-  }
-
-  private sanitizeMockOwner(entry: MockOwnerEntry): SaasOwnerRecord {
-    return {
-      id: entry.id,
-      name: entry.name,
-      email: entry.email,
-      role: entry.role,
-      phone: entry.phone,
-      status: entry.status,
-      lastLoginAt: entry.lastLoginAt || null,
-      createdAt: entry.createdAt
-    };
   }
 
   private mapPlanRow(row: any): SubscriptionPlanRecord {
@@ -669,21 +465,10 @@ class SaasService {
   // SAAS OWNER AUTHENTICATION & ATOMIC INITIALIZATION
   // ==========================================================
   public async getInitializationStatus(): Promise<{
-    dbConnected: boolean;
     initialized: boolean;
     allowPublicRegistration: boolean;
-    ownerCount: number;
   }> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const count = this.mockState.owners.length;
-      return {
-        dbConnected: true,
-        initialized: count > 0,
-        allowPublicRegistration: count === 0,
-        ownerCount: count
-      };
-    }
     let count = 0;
     try {
       const [rows]: any = await pool.query('SELECT COUNT(*) AS cnt FROM `saas_owners`');
@@ -698,27 +483,20 @@ class SaasService {
       }
     }
     return {
-      dbConnected: true,
       initialized: count > 0,
-      allowPublicRegistration: count === 0,
-      ownerCount: count
+      allowPublicRegistration: count === 0
     };
   }
 
   public async getRegistrationStatus(): Promise<{
-    dbConnected: boolean;
     initialized: boolean;
     allowPublicRegistration: boolean;
-    ownerCount: number;
   }> {
     return this.getInitializationStatus();
   }
 
   public async listOwners(): Promise<SaasOwnerRecord[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      return this.mockState.owners.map((o) => this.sanitizeMockOwner(o));
-    }
     const [rows]: any = await pool.query(
       'SELECT `id`, `name`, `email`, `role`, `phone`, `status`, `last_login_at`, `created_at` FROM `saas_owners` ORDER BY `created_at` ASC'
     );
@@ -785,76 +563,6 @@ class SaasService {
     }
 
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const existingCount = this.mockState.owners.length;
-      if (existingCount > 0) {
-        if (requireInitialSetupOnly) {
-          throw Object.assign(
-            new Error('Platform Super Administrator is already initialized. Public initialization is permanently disabled.'),
-            { statusCode: 403, code: 'PLATFORM_ALREADY_INITIALIZED' }
-          );
-        }
-        if (!callerOwner || callerOwner.role !== 'SUPER_ADMIN' || callerOwner.status !== 'ACTIVE') {
-          throw Object.assign(
-            new Error('SaaS Owner setup is already completed. Only an active Platform Super Administrator can add platform administrators.'),
-            { statusCode: 403, code: 'PLATFORM_ALREADY_INITIALIZED' }
-          );
-        }
-      }
-      if (this.mockState.owners.some((o) => o.email.toLowerCase() === cleanEmail)) {
-        throw Object.assign(
-          new Error('A SaaS Owner account with this email already exists.'),
-          { statusCode: 409, code: 'DUPLICATE_EMAIL' }
-        );
-      }
-
-      const passwordHash = await bcrypt.hash(cleanPass, 12);
-      const id = `saas-own-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-      const assignedRole = existingCount === 0
-        ? 'SUPER_ADMIN'
-        : (String(data.role || 'SUPER_ADMIN').toUpperCase() === 'PLATFORM_ADMIN' ? 'PLATFORM_ADMIN' : 'SUPER_ADMIN');
-      const ts = nowIso();
-      const entry: MockOwnerEntry = {
-        id,
-        name: cleanName,
-        email: cleanEmail,
-        role: assignedRole,
-        phone: cleanPhone,
-        status: 'ACTIVE',
-        lastLoginAt: ts,
-        createdAt: ts,
-        passwordHash,
-        failedLoginAttempts: 0
-      };
-      this.mockState.owners.push(entry);
-
-      const sessionToken = crypto.randomBytes(32).toString('hex');
-      this.mockState.ownerSessions.set(sessionToken, {
-        id: sessionToken,
-        ownerId: entry.id,
-        email: entry.email,
-        role: entry.role,
-        ipAddress: clientInfo?.ip || null,
-        userAgent: clientInfo?.userAgent || null,
-        expiresAtMs: Date.now() + 14 * 86400 * 1000,
-        lastActiveAt: ts,
-        createdAt: ts
-      });
-
-      const owner = this.sanitizeMockOwner(entry);
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: callerOwner?.id || owner.id,
-        actorEmail: callerOwner?.email || owner.email,
-        action: existingCount === 0 ? 'SAAS_SUPER_ADMIN_INITIALIZED' : 'SAAS_OWNER_CREATED',
-        resource: 'saas_owners',
-        ipAddress: clientInfo?.ip,
-        details: { ownerId: owner.id, role: owner.role }
-      }).catch(() => {});
-
-      return { owner, sessionToken };
-    }
-
     const conn = await pool.getConnection();
     const lockName = 'solarurja_saas_owner_init';
     let lockAcquired = false;
@@ -973,43 +681,6 @@ class SaasService {
     if (!cleanEmail || !cleanPass) return null;
 
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const entry = this.mockState.owners.find((o) => o.email.toLowerCase() === cleanEmail);
-      if (!entry) return null;
-      if (String(entry.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-        throw Object.assign(new Error('This SaaS Owner account is disabled.'), { statusCode: 403, code: 'ACCOUNT_DISABLED' });
-      }
-      const match = await bcrypt.compare(cleanPass, entry.passwordHash);
-      if (!match) {
-        entry.failedLoginAttempts += 1;
-        return null;
-      }
-      entry.failedLoginAttempts = 0;
-      entry.lastLoginAt = nowIso();
-      const owner = this.sanitizeMockOwner(entry);
-      const sessionToken = crypto.randomBytes(32).toString('hex');
-      this.mockState.ownerSessions.set(sessionToken, {
-        id: sessionToken,
-        ownerId: owner.id,
-        email: owner.email,
-        role: owner.role,
-        ipAddress: clientInfo?.ip || null,
-        userAgent: clientInfo?.userAgent || null,
-        expiresAtMs: Date.now() + 14 * 86400 * 1000,
-        lastActiveAt: nowIso(),
-        createdAt: nowIso()
-      });
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: owner.id,
-        actorEmail: owner.email,
-        action: 'SAAS_OWNER_LOGIN',
-        resource: 'saas_owner_sessions',
-        ipAddress: clientInfo?.ip
-      }).catch(() => {});
-      return { owner, sessionToken };
-    }
-
     const [rows]: any = await pool.query('SELECT * FROM `saas_owners` WHERE LOWER(`email`) = ? LIMIT 1', [cleanEmail]);
     if (!Array.isArray(rows) || rows.length === 0) return null;
 
@@ -1073,25 +744,6 @@ class SaasService {
     const cleanToken = token.trim();
     const pool = await this.tryGetRawPool();
 
-    if (!pool) {
-      if (this.mockState.revokedTokens.has(cleanToken)) {
-        return { valid: false, reason: 'REVOKED' };
-      }
-      const sess = this.mockState.ownerSessions.get(cleanToken);
-      if (!sess) return { valid: false, reason: 'NOT_FOUND' };
-      if (Date.now() > sess.expiresAtMs) {
-        this.mockState.ownerSessions.delete(cleanToken);
-        return { valid: false, reason: 'EXPIRED' };
-      }
-      const entry = this.mockState.owners.find((o) => o.id === sess.ownerId);
-      if (!entry) return { valid: false, reason: 'NOT_FOUND' };
-      if (String(entry.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-        return { valid: false, reason: 'DISABLED' };
-      }
-      sess.lastActiveAt = nowIso();
-      return { valid: true, owner: this.sanitizeMockOwner(entry) };
-    }
-
     if (await authService.isTokenRevokedInDb(pool, cleanToken).catch(() => false)) {
       return { valid: false, reason: 'REVOKED' };
     }
@@ -1134,11 +786,7 @@ class SaasService {
     revokeToken(token);
     const cleanToken = token.trim();
     const pool = dbManager.getRawPool();
-    if (!pool) {
-      this.mockState.revokedTokens.add(cleanToken);
-      this.mockState.ownerSessions.delete(cleanToken);
-      return;
-    }
+    if (!pool) return;
     await authService.revokeTokenInDb(pool, token).catch(() => {});
     await pool.query('DELETE FROM `saas_owner_sessions` WHERE `id` = ?', [cleanToken]).catch(() => {});
   }
@@ -1146,13 +794,46 @@ class SaasService {
   // ==========================================================
   // SUBSCRIPTION PLANS
   // ==========================================================
+  public async listPublicPlans(): Promise<Array<{
+    code: string;
+    name: string;
+    description: string;
+    billingCycle: BillingCycle;
+    durationDays: number;
+    price: number;
+    currency: string;
+    features: string[];
+  }>> {
+    const pool = await this.tryGetRawPool();
+    let rows: any;
+    try {
+      [rows] = await pool.query(
+        'SELECT `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
+      );
+    } catch (err: any) {
+      if (err?.code === 'ER_NO_SUCH_TABLE') {
+        await ensureMultiTenantSchema(pool);
+        [rows] = await pool.query(
+          'SELECT `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
+        );
+      } else {
+        throw err;
+      }
+    }
+    return (Array.isArray(rows) ? rows : []).map((row: any) => ({
+      code: String(row.code),
+      name: String(row.name),
+      description: String(row.description || ''),
+      billingCycle: (String(row.billing_cycle || 'MONTHLY').toUpperCase() as BillingCycle),
+      durationDays: Number(row.duration_days || 30),
+      price: Number(row.price || 0),
+      currency: String(row.currency || 'INR'),
+      features: safeJsonArray(row.features_json, [])
+    }));
+  }
+
   public async listPlans(): Promise<SubscriptionPlanRecord[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      return [...this.mockState.plans].sort(
-        (a, b) => a.price - b.price || a.durationDays - b.durationDays
-      );
-    }
     const [rows]: any = await pool.query('SELECT * FROM `saas_subscription_plans` ORDER BY `price` ASC, `duration_days` ASC');
     return Array.isArray(rows) ? rows.map((r) => this.mapPlanRow(r)) : [];
   }
@@ -1176,42 +857,6 @@ class SaasService {
     const id = input.id ? String(input.id).trim() : `plan-${code.toLowerCase()}-${Date.now().toString(36)}`;
 
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const idx = this.mockState.plans.findIndex((p) => p.id === id);
-      const saved: SubscriptionPlanRecord = {
-        id,
-        code,
-        name,
-        description: String(input.description || ''),
-        billingCycle,
-        durationDays,
-        price,
-        currency: String(input.currency || 'INR'),
-        maxUsers,
-        maxStorageMb,
-        gracePeriodDays,
-        enabledModules,
-        features,
-        isActive,
-        isCustom,
-        createdAt: idx >= 0 ? this.mockState.plans[idx].createdAt : nowIso(),
-        updatedAt: nowIso()
-      };
-      if (idx >= 0) this.mockState.plans[idx] = saved;
-      else this.mockState.plans.push(saved);
-
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          action: 'PLAN_SAVED',
-          resource: 'saas_subscription_plans',
-          details: { planId: saved.id, code: saved.code, price: saved.price }
-        });
-      }
-      return saved;
-    }
 
     await pool.query(
       `INSERT INTO \`saas_subscription_plans\`
@@ -1258,20 +903,6 @@ class SaasService {
       throw Object.assign(new Error('Cannot delete a plan currently assigned to existing tenants. Deactivate it instead.'), { statusCode: 400 });
     }
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      this.mockState.plans = this.mockState.plans.filter((p) => p.id !== planId);
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          action: 'PLAN_DELETED',
-          resource: 'saas_subscription_plans',
-          details: { planId }
-        });
-      }
-      return true;
-    }
     await pool.query('DELETE FROM `saas_subscription_plans` WHERE `id` = ?', [planId]);
     if (actor) {
       await this.appendAuditLog({
@@ -1293,16 +924,6 @@ class SaasService {
     const clean = String(slugOrId || '').trim().toLowerCase();
     if (!clean) return null;
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      return (
-        this.mockState.tenants.find(
-          (t) =>
-            t.subdomain.toLowerCase() === clean ||
-            t.id.toLowerCase() === clean ||
-            (t.customDomain && t.customDomain.toLowerCase() === clean)
-        ) || null
-      );
-    }
     const [rows]: any = await pool.query(
       'SELECT * FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? OR LOWER(`id`) = ? OR LOWER(`custom_domain`) = ? LIMIT 1',
       [clean, clean, clean]
@@ -1314,15 +935,8 @@ class SaasService {
   public async listTenants(): Promise<Array<TenantRecord & { subscription: EffectiveSubscriptionInfo; usage: { usersCount: number; storageUsedMb: number; customersCount: number; projectsCount: number; invoicesCount: number } }>> {
     const pool = await this.tryGetRawPool();
     const plans = await this.listPlans();
-    let tenants: TenantRecord[];
-    if (!pool) {
-      tenants = [...this.mockState.tenants].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      );
-    } else {
-      const [rows]: any = await pool.query('SELECT * FROM `saas_tenants` ORDER BY `created_at` DESC');
-      tenants = Array.isArray(rows) ? rows.map((r) => this.mapTenantRow(r)) : [];
-    }
+    const [rows]: any = await pool.query('SELECT * FROM `saas_tenants` ORDER BY `created_at` DESC');
+    const tenants: TenantRecord[] = Array.isArray(rows) ? rows.map((r) => this.mapTenantRow(r)) : [];
 
     const enriched = await Promise.all(
       tenants.map(async (t) => {
@@ -1491,103 +1105,6 @@ class SaasService {
       notes: input.notes || 'Initial provisioning',
       createdAt: nowIso()
     };
-
-    if (!pool) {
-      if (this.mockState.tenants.some((t) => t.subdomain.toLowerCase() === subdomain)) {
-        throw Object.assign(new Error(`Subdomain "${subdomain}" is already registered to another tenant.`), { statusCode: 409 });
-      }
-      this.mockState.tenants.unshift(tenant);
-      this.mockState.subscriptions.unshift(subscriptionRow);
-      this.mockState.invoices.unshift(invoice);
-      if (markPaid && totalAmount > 0) {
-        await this.recordInvoicePayment({
-          invoiceId: invId,
-          amount: totalAmount,
-          paymentMode: input.paymentMode || 'UPI',
-          transactionRef: input.transactionRef || `TXN-${Date.now()}`,
-          notes: 'Initial subscription payment'
-        }, actor);
-      }
-
-      mockStore.provisionTenantWorkspace(tenant.id, {
-        companyName: tenant.companyName,
-        companyEmail: tenant.ownerEmail,
-        companyPhone: tenant.ownerPhone,
-        companyAddress: tenant.address,
-        companyGst: tenant.gstNumber,
-        logoUrl: tenant.logoUrl
-      });
-
-      const userId = `usr-admin-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-      const empCode = `EMP-ADM-${Math.floor(100 + Math.random() * 900)}`;
-      const hashedPassword = await bcrypt.hash(adminPassword, 12);
-
-      await runWithTenantContext({ tenantId: tenant.id, subdomain: tenant.subdomain, portalMode: 'TENANT' }, async () => {
-        await mockStore.saveUser({
-          id: userId,
-          name: tenant.ownerName,
-          email: tenant.ownerEmail,
-          password: hashedPassword,
-          role: 'Admin',
-          phone: tenant.ownerPhone || '',
-          department: 'Administration',
-          designation: 'Tenant Administrator',
-          employeeId: empCode,
-          isFieldWorker: false,
-          status: 'ACTIVE'
-        });
-        await mockStore.saveEmployee({
-          id: userId,
-          employeeCode: empCode,
-          name: tenant.ownerName,
-          email: tenant.ownerEmail,
-          phone: tenant.ownerPhone || '',
-          department: 'Administration',
-          designation: 'Tenant Administrator',
-          systemRole: 'Admin',
-          assignedRole: 'Admin',
-          loginEnabled: true,
-          authUid: userId,
-          accountStatus: 'ACTIVE',
-          status: 'ACTIVE'
-        });
-        await authService.setCredential(MOCK_MYSQL_POOL, {
-          tenantId: tenant.id,
-          userId,
-          email: tenant.ownerEmail,
-          password: hashedPassword,
-          role: 'Admin',
-          accountType: 'ADMIN',
-          linkedEntityId: userId,
-          status: 'ACTIVE'
-        });
-        await accountingService.ensureAccountingSchema(MOCK_MYSQL_POOL).catch(() => {});
-      });
-
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: tenant.id,
-        action: 'TENANT_CREATED',
-        resource: 'saas_tenants',
-        details: { subdomain: tenant.subdomain, planId: plan.id, companyName: tenant.companyName }
-      });
-
-      await this.createSaasNotification({
-        tenantId: tenant.id,
-        type: 'TENANT_ONBOARDED',
-        severity: 'INFO',
-        title: `New Tenant Provisioned: ${tenant.companyName}`,
-        message: `Subdomain ${tenant.subdomain}.${this.getMainDomain()} provisioned on ${plan.name}.`
-      });
-
-      return {
-        tenant,
-        subscription: this.evaluateSubscription(tenant, plan),
-        invoice
-      };
-    }
 
     const conn = await pool.getConnection();
     let txStarted = false;
@@ -1798,31 +1315,6 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    if (!pool) {
-      const idx = this.mockState.tenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.mockState.tenants[idx] = updated;
-      mockStore.provisionTenantWorkspace(updated.id, {
-        companyName: updated.companyName,
-        companyEmail: updated.ownerEmail,
-        companyPhone: updated.ownerPhone,
-        companyAddress: updated.address,
-        companyGst: updated.gstNumber,
-        logoUrl: updated.logoUrl
-      });
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          tenantId: updated.id,
-          action: 'TENANT_UPDATED',
-          resource: 'saas_tenants',
-          details: { companyName: updated.companyName, subdomain: updated.subdomain }
-        });
-      }
-      return updated;
-    }
-
     await pool.query(
       `UPDATE \`saas_tenants\`
        SET \`company_name\` = ?, \`subdomain\` = ?, \`custom_domain\` = ?, \`owner_name\` = ?, \`owner_email\` = ?, \`owner_phone\` = ?,
@@ -1901,15 +1393,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    if (!pool) {
-      const idx = this.mockState.tenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.mockState.tenants[idx] = updated;
-    } else {
-      await pool.query(
-        'UPDATE `saas_tenants` SET `status` = ?, `subscription_status` = ?, `suspension_reason` = ? WHERE `id` = ?',
-        [updated.status, updated.subscriptionStatus, updated.suspensionReason, updated.id]
-      );
-    }
+    await pool.query(
+      'UPDATE `saas_tenants` SET `status` = ?, `subscription_status` = ?, `suspension_reason` = ? WHERE `id` = ?',
+      [updated.status, updated.subscriptionStatus, updated.suspensionReason, updated.id]
+    );
 
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
@@ -2028,32 +1515,6 @@ class SaasService {
       createdAt: nowIso()
     };
 
-    if (!pool) {
-      const idx = this.mockState.tenants.findIndex((t) => t.id === tenant.id);
-      if (idx >= 0) this.mockState.tenants[idx] = updatedTenant;
-      this.mockState.subscriptions.unshift(subRecord);
-      this.mockState.invoices.unshift(invoice);
-      if (markPaid && totalAmount > 0) {
-        await this.recordInvoicePayment({
-          invoiceId: invId,
-          amount: totalAmount,
-          paymentMode: params.paymentMode || 'UPI',
-          transactionRef: params.transactionRef || `TXN-${Date.now()}`,
-          notes: `${actionType} payment`
-        }, actor);
-      }
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: tenant.id,
-        action: `SUBSCRIPTION_${actionType}`,
-        resource: 'saas_tenant_subscriptions',
-        details: { planId: plan.id, planName: plan.name, endDate: updatedTenant.subscriptionEndDate, totalAmount }
-      });
-      return { tenant: updatedTenant, subscription: this.evaluateSubscription(updatedTenant, plan), invoice };
-    }
-
     const conn = await pool.getConnection();
     let txStarted = false;
     try {
@@ -2142,15 +1603,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    if (!pool) {
-      const idx = this.mockState.tenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.mockState.tenants[idx] = updated;
-    } else {
-      await pool.query(
-        `UPDATE \`saas_tenants\` SET \`subscription_status\` = 'CANCELLED', \`suspension_reason\` = ? WHERE \`id\` = ?`,
-        [updated.suspensionReason, updated.id]
-      );
-    }
+    await pool.query(
+      `UPDATE \`saas_tenants\` SET \`subscription_status\` = 'CANCELLED', \`suspension_reason\` = ? WHERE \`id\` = ?`,
+      [updated.suspensionReason, updated.id]
+    );
 
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
@@ -2169,21 +1625,6 @@ class SaasService {
   // ==========================================================
   public async listInvoices(tenantId?: string): Promise<any[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const rows = tenantId
-        ? this.mockState.invoices.filter((i) => i.tenantId === tenantId)
-        : this.mockState.invoices;
-      return [...rows]
-        .sort((a, b) => new Date(b.issuedAt).getTime() - new Date(a.issuedAt).getTime())
-        .map((inv) => {
-          const t = this.mockState.tenants.find((tn) => tn.id === inv.tenantId);
-          return {
-            ...inv,
-            companyName: t?.companyName || '',
-            subdomain: t?.subdomain || ''
-          };
-        });
-    }
     const sql = tenantId
       ? `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id WHERE i.tenant_id = ? ORDER BY i.issued_at DESC`
       : `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id ORDER BY i.issued_at DESC`;
@@ -2213,22 +1654,6 @@ class SaasService {
 
   public async listPayments(tenantId?: string): Promise<any[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const rows = tenantId
-        ? this.mockState.payments.filter((p) => p.tenantId === tenantId)
-        : this.mockState.payments;
-      return [...rows]
-        .sort((a, b) => new Date(b.paymentDate).getTime() - new Date(a.paymentDate).getTime())
-        .map((p) => {
-          const t = this.mockState.tenants.find((tn) => tn.id === p.tenantId);
-          const inv = this.mockState.invoices.find((i) => i.id === p.invoiceId);
-          return {
-            ...p,
-            companyName: t?.companyName || '',
-            invoiceNumber: inv?.invoiceNumber || ''
-          };
-        });
-    }
     const sql = tenantId
       ? `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id WHERE p.tenant_id = ? ORDER BY p.payment_date DESC`
       : `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id ORDER BY p.payment_date DESC`;
@@ -2257,42 +1682,7 @@ class SaasService {
     if (!Number.isFinite(amount) || amount <= 0) {
       throw Object.assign(new Error('Valid positive payment amount is required.'), { statusCode: 400 });
     }
-    const pool = existingConn ? null : await this.tryGetRawPool();
-    if (!existingConn && !pool) {
-      const inv = this.mockState.invoices.find((i) => i.id === input.invoiceId);
-      if (!inv) {
-        throw Object.assign(new Error('SaaS invoice not found.'), { statusCode: 404 });
-      }
-      const payment = {
-        id: `spmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-        invoiceId: inv.id,
-        tenantId: inv.tenantId,
-        amount,
-        paymentMode: String(input.paymentMode || 'UPI'),
-        transactionRef: String(input.transactionRef || ''),
-        paymentDate: nowIso(),
-        recordedBy: actor?.email || 'saas-admin',
-        notes: String(input.notes || '')
-      };
-      this.mockState.payments.unshift(payment);
-      const nextPaid = Number((Number(inv.paidAmount || 0) + amount).toFixed(2));
-      const nextStatus = nextPaid >= Number(inv.totalAmount || 0) ? 'PAID' : 'PARTIAL';
-      inv.paidAmount = nextPaid;
-      inv.status = nextStatus;
-      if (nextStatus === 'PAID') inv.paidAt = nowIso();
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: inv.tenantId,
-        action: 'SUBSCRIPTION_PAYMENT_RECORDED',
-        resource: 'saas_subscription_payments',
-        details: { invoiceId: input.invoiceId, amount, paymentMode: payment.paymentMode }
-      });
-      return { invoice: { ...inv }, payment };
-    }
-
-    const activePool = pool || await this.tryGetRawPool();
+    const activePool = existingConn ? null : await this.tryGetRawPool();
     const conn = existingConn || await activePool!.getConnection();
     const ownTx = !existingConn;
     let txStarted = false;
@@ -2401,20 +1791,6 @@ class SaasService {
     } catch {}
 
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const m = mockStore.getTenantUsageMetrics(tenantId);
-      const estimatedBytes = uploadBytes + m.estimatedRecordBytes;
-      return {
-        usersCount: m.usersCount,
-        employeesCount: m.employeesCount,
-        customersCount: m.customersCount,
-        projectsCount: m.projectsCount,
-        leadsCount: m.leadsCount,
-        invoicesCount: m.invoicesCount,
-        storageUsedBytes: estimatedBytes,
-        storageUsedMb: Number((estimatedBytes / (1024 * 1024)).toFixed(2))
-      };
-    }
 
     const countQuery = async (table: string, extraWhere = ''): Promise<number> => {
       try {
@@ -2459,16 +1835,6 @@ class SaasService {
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanId && !cleanEmail) return false;
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      return runWithTenantContext({ tenantId, portalMode: 'TENANT' }, async () => {
-        const users = await mockStore.getUsers();
-        return users.some(
-          (u: any) =>
-            (cleanId && String(u.id || '') === cleanId) ||
-            (cleanEmail && String(u.email || '').trim().toLowerCase() === cleanEmail)
-        );
-      });
-    }
     const [rows]: any = await pool.query(
       'SELECT `id` FROM `solar_users` WHERE `tenant_id` = ? AND (`id` = ? OR LOWER(`email`) = ?) LIMIT 1',
       [tenantId, cleanId || '__none__', cleanEmail || '__none__']
@@ -2511,12 +1877,7 @@ class SaasService {
           });
           seenToday.add(dedupKey);
           notificationsCreated++;
-          if (pool) {
-            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
-          } else {
-            const mt = this.mockState.tenants.find((x) => x.id === t.id);
-            if (mt) mt.expiryNotifiedAt = nowIso();
-          }
+          await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
         }
       } else if (t.subscription.daysUntilExpiry <= 7 && t.subscription.daysUntilExpiry >= 0) {
         expiringSoon++;
@@ -2531,12 +1892,7 @@ class SaasService {
           });
           seenToday.add(dedupKey);
           notificationsCreated++;
-          if (pool) {
-            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
-          } else {
-            const mt = this.mockState.tenants.find((x) => x.id === t.id);
-            if (mt) mt.expiryNotifiedAt = nowIso();
-          }
+          await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
         }
       }
     }
@@ -2551,43 +1907,6 @@ class SaasService {
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) {
       throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
-    }
-
-    if (!pool) {
-      const tables = mockStore.exportWorkspaceBackup(tenant.id);
-      const tableCounts: Record<string, number> = {};
-      let totalRecords = 0;
-      for (const [k, v] of Object.entries(tables)) {
-        if (Array.isArray(v)) {
-          tableCounts[k] = v.length;
-          totalRecords += v.length;
-        }
-      }
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          tenantId: tenant.id,
-          action: 'TENANT_BACKUP_EXPORTED',
-          resource: 'tenant_backups',
-          details: { totalRecords, tablesExported: Object.keys(tables).length }
-        });
-      }
-      return {
-        format: 'solar-urja-tenant-backup-v1',
-        engine: 'in-memory',
-        exportedAt: nowIso(),
-        tenant: {
-          id: tenant.id,
-          tenantCode: tenant.tenantCode,
-          companyName: tenant.companyName,
-          subdomain: tenant.subdomain
-        },
-        tableCounts,
-        totalRecords,
-        tables
-      };
     }
 
     const tables: Record<string, any[]> = {};
@@ -2652,20 +1971,6 @@ class SaasService {
     }
     if (!payload || payload.format !== 'solar-urja-tenant-backup-v1' || !payload.tables || typeof payload.tables !== 'object') {
       throw Object.assign(new Error('Invalid backup format. Expected solar-urja-tenant-backup-v1 JSON with tables map.'), { statusCode: 400 });
-    }
-
-    if (!pool) {
-      const res = mockStore.restoreWorkspaceBackup(tenant.id, payload.tables);
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: tenant.id,
-        action: 'TENANT_BACKUP_RESTORED',
-        resource: 'tenant_backups',
-        details: { restoredTables: res.restoredCollections, totalRecords: res.totalRecords }
-      });
-      return { restoredTables: res.restoredCollections, totalRecords: res.totalRecords };
     }
 
     let restoredTables = 0;
@@ -2809,23 +2114,6 @@ class SaasService {
     const id = `aud-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const pool = dbManager.getRawPool();
     if (!pool) {
-      if (dbManager.isMockMode()) {
-        this.mockState.auditLogs.unshift({
-          id,
-          actorScope: entry.actorScope,
-          actorId: entry.actorId,
-          actorEmail: entry.actorEmail,
-          tenantId: entry.tenantId || null,
-          action: entry.action,
-          resource: entry.resource,
-          details: entry.details ?? null,
-          ipAddress: entry.ipAddress || null,
-          createdAt: nowIso()
-        });
-        if (this.mockState.auditLogs.length > 1000) {
-          this.mockState.auditLogs.length = 1000;
-        }
-      }
       return;
     }
     const detailsJson = entry.details ? JSON.stringify(entry.details) : null;
@@ -2839,12 +2127,6 @@ class SaasService {
   public async listAuditLogs(tenantId?: string, limit = 100): Promise<any[]> {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const list = tenantId
-        ? this.mockState.auditLogs.filter((a) => a.tenantId === tenantId)
-        : this.mockState.auditLogs;
-      return list.slice(0, safeLimit);
-    }
     const sql = tenantId
       ? 'SELECT * FROM `saas_tenant_audit_logs` WHERE `tenant_id` = ? ORDER BY `created_at` DESC LIMIT ?'
       : 'SELECT * FROM `saas_tenant_audit_logs` ORDER BY `created_at` DESC LIMIT ?';
@@ -2875,13 +2157,6 @@ class SaasService {
       isRead: false,
       createdAt: nowIso()
     };
-    if (!pool) {
-      this.mockState.notifications.unshift(notif);
-      if (this.mockState.notifications.length > 500) {
-        this.mockState.notifications.length = 500;
-      }
-      return notif;
-    }
     await pool.query(
       'INSERT INTO `saas_notifications` (`id`, `tenant_id`, `notification_type`, `severity`, `title`, `message`, `is_read`) VALUES (?, ?, ?, ?, ?, ?, 0)',
       [notif.id, notif.tenantId, notif.notificationType, notif.severity, notif.title, notif.message]
@@ -2891,16 +2166,6 @@ class SaasService {
 
   public async listNotifications(): Promise<any[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      return this.mockState.notifications.slice(0, 100).map((n) => {
-        const t = this.mockState.tenants.find((tn) => tn.id === n.tenantId);
-        return {
-          ...n,
-          companyName: t?.companyName || '',
-          subdomain: t?.subdomain || ''
-        };
-      });
-    }
     const [rows]: any = await pool.query(
       'SELECT n.*, t.company_name, t.subdomain FROM `saas_notifications` n LEFT JOIN `saas_tenants` t ON t.id = n.tenant_id ORDER BY n.created_at DESC LIMIT 100'
     );
@@ -2920,11 +2185,6 @@ class SaasService {
 
   public async markNotificationRead(id: string): Promise<void> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const n = this.mockState.notifications.find((item) => item.id === id);
-      if (n) n.isRead = true;
-      return;
-    }
     await pool.query('UPDATE `saas_notifications` SET `is_read` = 1 WHERE `id` = ?', [id]);
   }
 
@@ -2933,12 +2193,6 @@ class SaasService {
   // ==========================================================
   public async listSupportTickets(tenantId?: string): Promise<any[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const rows = tenantId
-        ? this.mockState.supportTickets.filter((tk) => tk.tenantId === tenantId)
-        : this.mockState.supportTickets;
-      return [...rows].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-    }
     const sql = tenantId
       ? 'SELECT * FROM `saas_support_tickets` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
       : 'SELECT * FROM `saas_support_tickets` ORDER BY `created_at` DESC';
@@ -2996,11 +2250,6 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    if (!pool) {
-      this.mockState.supportTickets.unshift(ticket);
-      return ticket;
-    }
-
     await pool.query(
       `INSERT INTO \`saas_support_tickets\` (\`id\`, \`ticket_code\`, \`tenant_id\`, \`company_name\`, \`raised_by_name\`, \`raised_by_email\`, \`subject\`, \`description\`, \`category\`, \`priority\`, \`status\`)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
@@ -3026,15 +2275,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    if (!pool) {
-      const idx = this.mockState.supportTickets.findIndex((t) => t.id === id);
-      if (idx >= 0) this.mockState.supportTickets[idx] = updated;
-    } else {
-      await pool.query(
-        'UPDATE `saas_support_tickets` SET `status` = ?, `priority` = ?, `admin_notes` = ?, `resolved_at` = ? WHERE `id` = ?',
-        [updated.status, updated.priority, updated.adminNotes, updated.resolvedAt ? toMysqlDatetime(updated.resolvedAt) : null, updated.id]
-      );
-    }
+    await pool.query(
+      'UPDATE `saas_support_tickets` SET `status` = ?, `priority` = ?, `admin_notes` = ?, `resolved_at` = ? WHERE `id` = ?',
+      [updated.status, updated.priority, updated.adminNotes, updated.resolvedAt ? toMysqlDatetime(updated.resolvedAt) : null, updated.id]
+    );
 
     if (actor) {
       await this.appendAuditLog({
@@ -3052,14 +2296,6 @@ class SaasService {
 
   public async listSubscriptionsHistory(tenantId?: string): Promise<any[]> {
     const pool = await this.tryGetRawPool();
-    if (!pool) {
-      const rows = tenantId
-        ? this.mockState.subscriptions.filter((s) => s.tenantId === tenantId)
-        : this.mockState.subscriptions;
-      return [...rows]
-        .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
-        .slice(0, 200);
-    }
     const sql = tenantId
       ? 'SELECT * FROM `saas_tenant_subscriptions` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
       : 'SELECT * FROM `saas_tenant_subscriptions` ORDER BY `created_at` DESC LIMIT 200';

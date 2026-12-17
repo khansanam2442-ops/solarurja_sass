@@ -254,6 +254,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [saasOwner, setSaasOwner] = useState<SaasOwner | null>(null);
   const [portalContext, setPortalContext] = useState<PortalContextResponse | null>(null);
+  const [authenticatedSubscription, setAuthenticatedSubscription] = useState<EffectiveSubscriptionInfo | null>(null);
   const [portalError, setPortalError] = useState<PortalErrorInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
@@ -284,6 +285,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const diagnostics = await apiClient.diagnoseConnectivity();
         if (!cancelled()) {
           setPortalContext(null);
+          setAuthenticatedSubscription(null);
           setSaasOwner(null);
           setCurrentUser(null);
           setPortalError({
@@ -308,7 +310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Branch 1: Main SaaS Owner Control Plane
       if (ctx.portalMode === 'SAAS_MAIN') {
-        if (!ctx.saasAuth || ctx.saasAuth.dbConnected === false) {
+        if (!ctx.saasAuth) {
           const diagnostics = await apiClient.diagnoseConnectivity();
           if (cancelled()) return;
           setPortalError({
@@ -360,8 +362,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       // Branch 2: Unknown or Subscription-blocked Tenant Subdomain
-      if (!ctx.found || (ctx.subscription && !ctx.subscription.accessAllowed)) {
+      if (!ctx.found || (ctx.accessStatus && !ctx.accessStatus.accessAllowed) || (ctx.subscription && !ctx.subscription.accessAllowed)) {
         setCurrentUser(null);
+        setAuthenticatedSubscription(null);
         setSaasOwner(null);
         return;
       }
@@ -433,11 +436,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           assignedProjects: []
         };
         saveUserProfile(verifiedProfile, verifyRes.token || undefined);
+        if (verifyRes.subscription) {
+          setAuthenticatedSubscription(verifyRes.subscription);
+        }
         void storageService.hydrateCoreBootstrap().catch((syncErr) => {
           console.error('[Auth] Initial MySQL core bootstrap failed:', syncErr);
         });
       } else {
         setCurrentUser(null);
+        setAuthenticatedSubscription(null);
       }
     } catch (err: any) {
       if (!cancelled()) {
@@ -508,6 +515,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       resetDailyAttendanceSessionCache();
       saveUserProfile(authenticatedProfile, data.token);
+      setAuthenticatedSubscription(data.subscription || null);
       void refreshPortalContext();
       void storageService.hydrateCoreBootstrap({ force: true }).catch((syncErr) => {
         console.error('[Auth] Post-login MySQL core bootstrap failed:', syncErr);
@@ -579,6 +587,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
 
       saveUserProfile(newProfile, data.token);
+      setAuthenticatedSubscription(data.subscription || null);
       void storageService.hydrateCoreBootstrap({ force: true }).catch((syncErr) => {
         console.error('[Auth] Post-registration MySQL core bootstrap failed:', syncErr);
       });
@@ -602,6 +611,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       apiClient.setToken(null);
       setCurrentUser(null);
+      setAuthenticatedSubscription(null);
 
       if (typeof window !== 'undefined') {
         const search = window.location.search || '';
@@ -692,7 +702,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isProjectManager = normalizedRoleLower === 'project manager';
   const isFieldStaff = Boolean(currentUser && !isCustomer && currentUser.isFieldWorker);
 
-  const tenantSubscription = portalContext?.subscription || null;
+  const tenantSubscription = authenticatedSubscription || portalContext?.subscription || null;
   const tenantBranding = portalContext?.branding || DEFAULT_BRANDING;
   const portalMode: PortalMode = portalContext?.portalMode || 'SAAS_MAIN';
 

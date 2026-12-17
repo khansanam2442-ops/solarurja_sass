@@ -3,7 +3,6 @@ import fs from 'fs';
 import path from 'path';
 import type mysql from 'mysql2/promise';
 import { roundQty4 } from '../utils/units';
-import { mockStore } from '../mockStore';
 
 const round2 = (n: number): number => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -10249,22 +10248,4 @@ class AccountingService {
   }
 }
 
-const rawAccountingService = new AccountingService();
-
-export const accountingService: AccountingService = new Proxy(rawAccountingService, {
-  get(target, prop, receiver) {
-    const val = Reflect.get(target, prop, receiver);
-    if (typeof val !== 'function') {
-      return val;
-    }
-    const propName = String(prop);
-    return function (this: any, ...args: any[]) {
-      const poolArg = args[0];
-      const useMock = !poolArg || Boolean((poolArg as any).__isMockPool);
-      if (useMock && typeof (mockStore.accounting as any)[propName] === 'function') {
-        return (mockStore.accounting as any)[propName](...args);
-      }
-      return val.apply(target, args);
-    };
-  }
-});
+export const accountingService: AccountingService = new AccountingService();

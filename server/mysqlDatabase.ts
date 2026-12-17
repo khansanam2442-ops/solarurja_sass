@@ -12,7 +12,6 @@ import { accountingService } from './services/accountingService';
 import { ensureMultiTenantSchema } from './migrations/multiTenantMigration';
 import { wrapPoolWithTenantIsolation } from './utils/tenantSqlProxy';
 import { DEFAULT_TENANT_ID, getCurrentTenantId, runWithTenantContext } from './utils/tenantRequestContext';
-import { mockStore, MOCK_MYSQL_POOL } from './mockStore';
 import {
   filterExpensesForActor,
   filterNotificationsForActor,
@@ -90,6 +89,7 @@ class MySqlDatabaseManager {
   private rawPool: mysql.Pool | null = null;
   private pool: mysql.Pool | null = null;
   private isConnected: boolean = false;
+  private initPromise: Promise<{ connected: boolean; error?: string; errorCode?: string }> | null = null;
   private reconnectPromise: Promise<boolean> | null = null;
   private lastErrorCode: string | null = null;
   private lastErrorMessage: string | null = null;
@@ -143,6 +143,16 @@ class MySqlDatabaseManager {
   }
 
   public async init(): Promise<{ connected: boolean; error?: string; errorCode?: string }> {
+    if (this.initPromise) {
+      return this.initPromise;
+    }
+    this.initPromise = this._performInit().finally(() => {
+      this.initPromise = null;
+    });
+    return this.initPromise;
+  }
+
+  private async _performInit(): Promise<{ connected: boolean; error?: string; errorCode?: string }> {
     this.config = getDbConfigFromEnv();
 
     const cfgCheck = validateDbConfig(this.config);
@@ -1475,13 +1485,10 @@ class MySqlDatabaseManager {
   }
 
   public isMockMode(): boolean {
-    return !this.isConnected;
+    return false;
   }
 
   public getStatus() {
-    if (!this.isConnected) {
-      return mockStore.getStatus();
-    }
     return {
       connected: this.isConnected,
       host: this.config.host || '',
@@ -1501,12 +1508,6 @@ class MySqlDatabaseManager {
     try {
       const okConn = await this.ensureConnected();
       if (!okConn || !this.rawPool) {
-        if (this.isMockMode()) {
-          return {
-            ok: true,
-            latencyMs: Math.max(1, Date.now() - startedAt)
-          };
-        }
         return {
           ok: false,
           latencyMs: Date.now() - startedAt,
@@ -1553,7 +1554,7 @@ class MySqlDatabaseManager {
   }
 
   public getPool(): mysql.Pool | null {
-    return this.isConnected ? this.pool : MOCK_MYSQL_POOL;
+    return this.isConnected ? this.pool : null;
   }
 
   public getRawPool(): mysql.Pool | null {
@@ -17619,39 +17620,4 @@ class MySqlDatabaseManager {
   }
 }
 
-const rawDbManager = new MySqlDatabaseManager();
-
-const MYSQL_DIRECT_METHODS = new Set([
-  'init',
-  'ensureConnected',
-  'testConnection',
-  'close',
-  'getPool',
-  'getRawPool',
-  'isMockMode',
-  'saveDiskSnapshot',
-  'executeWithRetry',
-  'query'
-]);
-
-export const dbManager: MySqlDatabaseManager = new Proxy(rawDbManager, {
-  get(target, prop, receiver) {
-    const val = Reflect.get(target, prop, receiver);
-    if (typeof val !== 'function') {
-      return val;
-    }
-    const propName = String(prop);
-    if (MYSQL_DIRECT_METHODS.has(propName)) {
-      return val.bind(target);
-    }
-    return function (this: any, ...args: any[]) {
-      if (propName === 'runFullMigration' && args[0] && args[0].host) {
-        return val.apply(target, args);
-      }
-      if (target.isMockMode() && typeof (mockStore as any)[propName] === 'function') {
-        return (mockStore as any)[propName](...args);
-      }
-      return val.apply(target, args);
-    };
-  }
-});
+export const dbManager: MySqlDatabaseManager = new MySqlDatabaseManager();

@@ -159,7 +159,7 @@ const MainLayout: React.FC = () => {
                     Subscription Grace Period Active ({tenantSubscription.graceDaysRemaining} day(s) remaining)
                   </p>
                   <p className="text-amber-800 mt-0.5">
-                    Your {tenantSubscription.planName} subscription ended on {tenantSubscription.endDate.slice(0, 10)}. Please renew before the grace window closes to prevent access suspension.
+                    Your {tenantSubscription.planName} subscription ended{tenantSubscription.endDate ? ` on ${tenantSubscription.endDate.slice(0, 10)}` : ''}. Please renew before the grace window closes to prevent access suspension.
                   </p>
                 </div>
               </div>
@@ -248,7 +248,10 @@ const ProtectedApp: React.FC = () => {
     if (typeof window === 'undefined' || loading) return;
     if (portalError) return;
     if (portalMode !== 'TENANT') return;
-    if (portalContext && (!portalContext.found || (tenantSubscription && !tenantSubscription.accessAllowed))) return;
+    const isTenantAccessBlocked =
+      Boolean(portalContext?.accessStatus && !portalContext.accessStatus.accessAllowed) ||
+      Boolean(tenantSubscription && !tenantSubscription.accessAllowed);
+    if (portalContext && (!portalContext.found || isTenantAccessBlocked)) return;
 
     const path = window.location.pathname.toLowerCase();
     const search = window.location.search || '';
@@ -412,7 +415,14 @@ const ProtectedApp: React.FC = () => {
   }
 
   // 3. Suspended / Expired / Deactivated Client Tenant Access Lock (Non-destructive)
-  if (tenantSubscription && !tenantSubscription.accessAllowed) {
+  const blockedStatus =
+    portalContext?.accessStatus && !portalContext.accessStatus.accessAllowed
+      ? portalContext.accessStatus
+      : tenantSubscription && !tenantSubscription.accessAllowed
+        ? tenantSubscription
+        : null;
+
+  if (blockedStatus) {
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
@@ -420,20 +430,24 @@ const ProtectedApp: React.FC = () => {
             <Lock className="w-7 h-7" />
           </div>
           <span className="inline-block px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold uppercase tracking-wider">
-            {tenantSubscription.effectiveStatus}
+            {blockedStatus.effectiveStatus}
           </span>
           <h1 className="text-xl font-black">{tenantBranding.companyName || 'Solar Urja Workspace'}</h1>
           <p className="text-xs text-slate-300 leading-relaxed">
-            {tenantSubscription.blockMessage ||
+            {blockedStatus.blockMessage ||
               'Access to this Solar Urja ERP workspace is currently paused pending subscription renewal or administrator reactivation.'}
           </p>
           <div className="bg-slate-950/70 rounded-2xl p-4 border border-slate-800 text-left text-xs space-y-1 text-slate-400">
-            <p>
-              Plan: <strong className="text-white">{tenantSubscription.planName}</strong>
-            </p>
-            <p>
-              Billing Expiry: <strong className="text-white">{tenantSubscription.endDate.slice(0, 10)}</strong>
-            </p>
+            {tenantSubscription?.planName && (
+              <p>
+                Plan: <strong className="text-white">{tenantSubscription.planName}</strong>
+              </p>
+            )}
+            {tenantSubscription?.endDate && (
+              <p>
+                Billing Expiry: <strong className="text-white">{tenantSubscription.endDate.slice(0, 10)}</strong>
+              </p>
+            )}
             <p className="text-emerald-400 font-semibold pt-1">
               All client customers, projects, invoices, and accounting records are safely preserved.
             </p>
