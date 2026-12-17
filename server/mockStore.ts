@@ -6,6 +6,8 @@ import { DEFAULT_SYSTEM_ACL_CONFIG } from '../src/services/aclDefaults';
 import { buildStandardWorkflowStages } from '../src/services/workflowStages';
 import { DEFAULT_TENANT_ID, getCurrentTenantId } from './utils/tenantRequestContext';
 
+export const MOCK_MYSQL_POOL: any = { __isMockPool: true };
+
 const nowIso = () => new Date().toISOString();
 const todayStr = () => new Date().toISOString().slice(0, 10);
 const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -674,6 +676,14 @@ class MockStore {
     ];
   }
 
+  public isMockMode(): boolean {
+    return true;
+  }
+
+  public async ping(_timeoutMs: number = 3000): Promise<{ ok: boolean; latencyMs: number; code?: string; message?: string }> {
+    return { ok: true, latencyMs: 1 };
+  }
+
   public getStatus() {
     return {
       connected: true,
@@ -951,9 +961,16 @@ class MockStore {
 
   // Generic collection helpers
   public getCustomers = async () => this.customers.map(({ passwordHash: _ph, ...c }) => c);
-  public searchCustomers = async ({ q = '', page = 1, limit = 20 }: any) => {
+  public searchCustomers = async ({ q = '', page = 1, limit = 20, activeOnly, status }: any) => {
     const ql = String(q).trim().toLowerCase();
-    const filtered = ql ? this.customers.filter((c) => `${c.name} ${c.companyName} ${c.phone} ${c.city}`.toLowerCase().includes(ql)) : this.customers;
+    let list = this.customers.map(({ passwordHash: _ph, ...c }) => c);
+    if (activeOnly) {
+      list = list.filter((c) => String(c.status || 'ACTIVE').toUpperCase() !== 'INACTIVE');
+    } else if (status) {
+      const st = String(status).trim().toUpperCase();
+      list = list.filter((c) => String(c.status || 'ACTIVE').toUpperCase() === st);
+    }
+    const filtered = ql ? list.filter((c) => `${c.name} ${c.companyName} ${c.phone} ${c.city}`.toLowerCase().includes(ql)) : list;
     return paginate(filtered, page, limit);
   };
   public getCustomerDependencies = async (id: string) => ({
@@ -963,10 +980,24 @@ class MockStore {
     payments: this.payments.filter((p) => p.customerId === id).length,
     tickets: this.service_tickets.filter((t) => t.customerId === id).length
   });
-  public saveCustomer = async (item: any) => {
-    const saved = upsertById(this.customers, { customerCode: item.customerCode || `CUST-${Math.floor(1000 + Math.random() * 9000)}`, status: 'ACTIVE', ...item }, 'cust');
-    if (item.password) saved.passwordHash = await bcrypt.hash(String(item.password), 10);
-    return saved;
+  public saveCustomer = async (item: any, _actor?: any, options?: { requireExisting?: boolean }) => {
+    if (options?.requireExisting) {
+      const exists = this.customers.some((c) => c.id === item.id);
+      if (!exists) {
+        throw Object.assign(new Error('Customer not found.'), { statusCode: 404 });
+      }
+    }
+    const payload = { ...item };
+    const rawPassword = payload.password;
+    delete payload.password;
+    const saved = upsertById(
+      this.customers,
+      { customerCode: payload.customerCode || `CUST-${Math.floor(1000 + Math.random() * 9000)}`, status: 'ACTIVE', ...payload },
+      'cust'
+    );
+    if (rawPassword) saved.passwordHash = await bcrypt.hash(String(rawPassword), 10);
+    const { passwordHash: _ph, ...safe } = saved;
+    return safe;
   };
   public importCustomers = async (items: any[]) => {
     const importedRecords = [];
@@ -1043,8 +1074,9 @@ class MockStore {
   public deleteEmployee = async (id: string) => removeById(this.employees, id);
   public getEmployeeDocuments = async (id: string) => this.employee_documents.filter((d) => d.employeeId === id);
   public saveEmployeeDocument = async (doc: any) => upsertById(this.employee_documents, doc, 'edoc');
-  public deleteEmployeeDocument = async (id: string) => removeById(this.employee_documents, id);
+  public deleteEmployeeDocument = async (employeeIdOrDocId: string, docId?: string) => removeById(this.employee_documents, docId || employeeIdOrDocId);
   public updateEmployeePhoto = async (id: string, photoUrl: string) => upsertById(this.employees, { id, photoUrl }, 'emp');
+  public buildRestrictedAttendanceSql = () => ({ sql: '', params: [] as any[] });
 
   public getAttendance = async () => this.attendance;
   public getAttendanceById = async (id: string) => this.attendance.find((a) => a.id === id) || null;
@@ -1303,6 +1335,8 @@ class MockStore {
   public saveStockAudit = async (item: any) => upsertById(this.stock_audits, item, 'sa');
   public deleteStockAudit = async (id: string) => removeById(this.stock_audits, id);
 
+  public recordServiceTicketHistory = async (entry: any) => upsertById(this.service_ticket_history, entry, 'sth');
+  public getServiceTicketHistory = async (ticketRecordId: string) => this.service_ticket_history.filter((h) => h.ticketRecordId === ticketRecordId);
   public getServiceTickets = async () => this.service_tickets;
   public getServiceTicketRowByIdOrCode = async (idOrCode: string) => this.service_tickets.find((t) => t.id === idOrCode || t.ticketCode === idOrCode) || null;
   public getServiceTicketDetails = async (idOrCode: string) => {
@@ -1617,7 +1651,20 @@ class MockStore {
     recalculateAccountBalances: async () => {},
     ensureSalesInvoiceJournal: async () => null,
     ensureVendorSalesInvoiceJournal: async () => null,
+    postPayrollJournalTx: async () => null,
     linkAndFinalizePayslipExpensesTx: async () => ({ linkedCount: 0, totalReimbursed: 0 }),
+    resolveEmployeeProfileForClaim: async (_pool: any, actor: any, overrideEmployeeId?: string) => {
+      const target = overrideEmployeeId || actor?.id;
+      const emp = this.employees.find((e) => e.id === target || e.employeeCode === target || e.email === actor?.email);
+      return {
+        employeeId: emp?.id || target || 'emp-self',
+        employeeCode: emp?.employeeCode || actor?.employeeId || '',
+        employeeName: emp?.name || actor?.name || 'Employee',
+        email: emp?.email || actor?.email || '',
+        department: emp?.department || actor?.department || 'Operations',
+        designation: emp?.designation || actor?.designation || ''
+      };
+    },
     getMasterOptions: async (_pool: any, group?: string) => group ? this.accMasterOptions.filter((o) => o.optionGroup === group) : this.accMasterOptions,
     createMasterOption: async (_pool: any, body: any) => upsertById(this.accMasterOptions, { isSystem: false, isActive: true, ...body }, 'mo'),
     saveAccount: async (_pool: any, body: any) => upsertById(this.accAccounts, { isSystem: false, isActive: true, openingBalance: 0, currentBalance: 0, ...body }, 'acc'),

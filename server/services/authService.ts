@@ -3,7 +3,8 @@ import bcrypt from 'bcryptjs';
 import mysql from 'mysql2/promise';
 import { Request, Response } from 'express';
 import { hashTokenForRevocation } from './tokenService';
-import { DEFAULT_TENANT_ID, getCurrentTenantId } from '../utils/tenantRequestContext';
+import { DEFAULT_TENANT_ID, getCurrentTenantId, runWithTenantContext } from '../utils/tenantRequestContext';
+import { mockStore } from '../mockStore';
 
 export type AccountType = 'ADMIN' | 'EMPLOYEE' | 'CUSTOMER';
 
@@ -43,6 +44,28 @@ export interface SanitizedUser {
 export class AuthService {
   private static instance: AuthService;
 
+  private mockSessions = new Map<string, {
+    id: string;
+    tenantId: string;
+    userId: string;
+    email: string;
+    role: string;
+    accountType: AccountType;
+    linkedEntityId?: string | null;
+    ipAddress?: string | null;
+    userAgent?: string | null;
+    expiresAtMs: number;
+    createdAt: string;
+    lastActiveAt: string;
+  }>();
+  private mockRevokedTokens = new Map<string, number>();
+  private mockPasswordChangedAt = new Map<string, number>();
+  private mockCredentials = new Map<string, AuthCredentialRecord>();
+
+  private isMockPool(pool: any): boolean {
+    return !pool || Boolean(pool.__isMockPool);
+  }
+
   public static getInstance(): AuthService {
     if (!AuthService.instance) {
       AuthService.instance = new AuthService();
@@ -81,6 +104,7 @@ export class AuthService {
    * Initializes MySQL tables for centralized auth credentials and server sessions
    */
   public async initAuthSchema(pool: mysql.Pool): Promise<void> {
+    if (this.isMockPool(pool)) return;
     try {
       // 1. Create centralized credentials table (multi-tenant composite keys)
       await pool.query(`
@@ -154,6 +178,7 @@ export class AuthService {
    * Migrate existing solar_users, solar_employee, and solar_customers into solar_auth_credentials
    */
   public async migrateExistingAccounts(pool: mysql.Pool): Promise<void> {
+    if (this.isMockPool(pool)) return;
     try {
       let migratedUsers = 0;
       let migratedEmployees = 0;
@@ -340,6 +365,36 @@ export class AuthService {
     const status = data.status || 'ACTIVE';
     const credId = tenantId === DEFAULT_TENANT_ID ? `cred-${data.userId}` : `cred-${tenantId}-${data.userId}`;
 
+    if (this.isMockPool(pool)) {
+      const nowStr = new Date().toISOString();
+      const key = `${tenantId}:${cleanEmail}`;
+      const existing = this.mockCredentials.get(key);
+      const passwordHash = data.password ? await this.hashPassword(data.password) : (existing?.password_hash || '');
+      const rec: AuthCredentialRecord = {
+        id: existing?.id || credId,
+        tenant_id: tenantId,
+        user_id: data.userId,
+        email: cleanEmail,
+        password_hash: passwordHash,
+        role: data.role,
+        account_type: data.accountType,
+        linked_entity_id: data.linkedEntityId || data.userId,
+        status,
+        failed_login_attempts: 0,
+        last_login_at: existing?.last_login_at || null,
+        password_changed_at: data.password ? nowStr : (existing?.password_changed_at || null),
+        created_at: existing?.created_at || nowStr,
+        updated_at: nowStr
+      };
+      this.mockCredentials.set(key, rec);
+      if (data.password) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        this.mockPasswordChangedAt.set(`${tenantId}:${cleanEmail}`, nowSec);
+        this.mockPasswordChangedAt.set(`${tenantId}:${data.userId}`, nowSec);
+      }
+      return;
+    }
+
     if (data.password) {
       const passwordHash = await this.hashPassword(data.password);
       await pool.query(`
@@ -396,6 +451,53 @@ export class AuthService {
     const tenantId = String(clientInfo?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID).trim();
 
     if (!cleanEmail || !cleanPass) return null;
+
+    if (this.isMockPool(pool)) {
+      return runWithTenantContext({ tenantId }, async () => {
+        let userProfile = await mockStore.authenticateUser(cleanEmail, cleanPass);
+        const mockCred = this.mockCredentials.get(`${tenantId}:${cleanEmail}`);
+        if (!userProfile && mockCred) {
+          if (['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(mockCred.status || 'ACTIVE').toUpperCase())) {
+            throw new Error('This account has been disabled. Please contact system administrator.');
+          }
+          const ok = await this.verifyPassword(cleanPass, mockCred.password_hash);
+          if (!ok) return null;
+          userProfile = (await mockStore.findUserByIdOrEmail(mockCred.user_id || cleanEmail)) || {
+            id: mockCred.user_id,
+            userId: mockCred.user_id,
+            name: cleanEmail.split('@')[0],
+            email: cleanEmail,
+            role: mockCred.role,
+            isFieldWorker: false,
+            accountType: mockCred.account_type,
+            status: mockCred.status
+          };
+        }
+        if (!userProfile) return null;
+        if (['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(userProfile.status || 'ACTIVE').toUpperCase())) {
+          throw new Error('This account has been disabled. Please contact system administrator.');
+        }
+        const upperRole = String(userProfile.role || '').trim().toUpperCase();
+        const accountType: AccountType =
+          upperRole === 'CUSTOMER'
+            ? 'CUSTOMER'
+            : (upperRole === 'ADMIN' || upperRole === 'SUPER ADMIN' ? 'ADMIN' : 'EMPLOYEE');
+        const sessionToken = await this.createSession(pool, {
+          tenantId,
+          userId: userProfile.id || userProfile.userId,
+          email: cleanEmail,
+          role: userProfile.role || 'Admin',
+          accountType,
+          linkedEntityId: userProfile.customerId || userProfile.employeeId || userProfile.id,
+          ipAddress: clientInfo?.ip,
+          userAgent: clientInfo?.userAgent
+        });
+        return {
+          user: { ...userProfile, accountType: userProfile.accountType || accountType, tenantId },
+          sessionToken
+        };
+      });
+    }
 
     const [rows]: any = await pool.query(
       'SELECT * FROM `solar_auth_credentials` WHERE `tenant_id` = ? AND LOWER(`email`) = ? LIMIT 1',
@@ -612,6 +714,25 @@ export class AuthService {
     const tenantId = String(data.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID).trim();
     const sessionToken = crypto.randomBytes(32).toString('hex');
 
+    if (this.isMockPool(pool)) {
+      const nowStr = new Date().toISOString();
+      this.mockSessions.set(sessionToken, {
+        id: sessionToken,
+        tenantId,
+        userId: data.userId,
+        email: data.email.toLowerCase(),
+        role: data.role,
+        accountType: (String(data.accountType || 'ADMIN').toUpperCase() as AccountType),
+        linkedEntityId: data.linkedEntityId || null,
+        ipAddress: data.ipAddress || null,
+        userAgent: data.userAgent || null,
+        expiresAtMs: Date.now() + 14 * 24 * 3600 * 1000,
+        createdAt: nowStr,
+        lastActiveAt: nowStr
+      });
+      return sessionToken;
+    }
+
     await pool.query(`
       INSERT INTO \`solar_auth_sessions\` (
         \`tenant_id\`, \`id\`, \`user_id\`, \`email\`, \`role\`, \`account_type\`,
@@ -645,6 +766,40 @@ export class AuthService {
     }
 
     const cleanToken = sessionToken.trim();
+
+    if (this.isMockPool(pool)) {
+      const sess = this.mockSessions.get(cleanToken);
+      if (!sess) {
+        return { valid: false, reason: 'NOT_FOUND', error: 'Session not found or expired.' };
+      }
+      if (expectedTenantId && sess.tenantId !== expectedTenantId) {
+        return { valid: false, reason: 'TENANT_MISMATCH', error: 'Session does not belong to this tenant workspace.' };
+      }
+      if (Date.now() > sess.expiresAtMs) {
+        this.mockSessions.delete(cleanToken);
+        return { valid: false, reason: 'EXPIRED', error: 'Session has expired.' };
+      }
+      sess.lastActiveAt = new Date().toISOString();
+      const userProfile = await runWithTenantContext({ tenantId: sess.tenantId }, async () => {
+        const found = (await mockStore.findUserByIdOrEmail(sess.userId)) || (await mockStore.findUserByIdOrEmail(sess.email));
+        if (found) return found;
+        return {
+          id: sess.userId,
+          userId: sess.userId,
+          name: sess.email.split('@')[0],
+          email: sess.email,
+          role: sess.role,
+          isFieldWorker: false,
+          accountType: sess.accountType,
+          status: 'ACTIVE'
+        };
+      });
+      if (['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(userProfile.status || 'ACTIVE').toUpperCase())) {
+        return { valid: false, reason: 'DISABLED', error: 'Account has been disabled.' };
+      }
+      return { valid: true, user: { ...userProfile, tenantId: sess.tenantId }, tenantId: sess.tenantId };
+    }
+
     const [rows]: any = await pool.query(
       'SELECT *, UNIX_TIMESTAMP(`expires_at`) AS `expires_unix`, UNIX_TIMESTAMP(NOW()) AS `now_unix` FROM `solar_auth_sessions` WHERE `id` = ? LIMIT 1',
       [cleanToken]
@@ -710,7 +865,7 @@ export class AuthService {
    * Persist token revocation in MySQL so logged-out JWTs stay rejected across restarts.
    */
   public async revokeTokenInDb(pool: mysql.Pool, token: string, ttlSeconds = 7 * 24 * 3600): Promise<void> {
-    if (!pool || !token || typeof token !== 'string') return;
+    if (!token || typeof token !== 'string') return;
     const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
     if (!cleanToken) return;
     let expSec = Math.floor(Date.now() / 1000) + ttlSeconds;
@@ -727,6 +882,10 @@ export class AuthService {
       }
     }
     const tokenHash = hashTokenForRevocation(cleanToken);
+    if (this.isMockPool(pool)) {
+      this.mockRevokedTokens.set(tokenHash, expSec * 1000);
+      return;
+    }
     await pool.query(
       `INSERT INTO \`solar_revoked_tokens\` (\`token_hash\`, \`expires_at\`)
        VALUES (?, FROM_UNIXTIME(?))
@@ -736,11 +895,20 @@ export class AuthService {
   }
 
   public async isTokenRevokedInDb(pool: mysql.Pool, token: string): Promise<boolean> {
-    if (!pool || !token || typeof token !== 'string') return false;
+    if (!token || typeof token !== 'string') return false;
     const cleanToken = token.startsWith('Bearer ') ? token.slice(7).trim() : token.trim();
     if (!cleanToken) return false;
+    const tokenHash = hashTokenForRevocation(cleanToken);
+    if (this.isMockPool(pool)) {
+      const expMs = this.mockRevokedTokens.get(tokenHash);
+      if (!expMs) return false;
+      if (Date.now() > expMs) {
+        this.mockRevokedTokens.delete(tokenHash);
+        return false;
+      }
+      return true;
+    }
     try {
-      const tokenHash = hashTokenForRevocation(cleanToken);
       const [rows]: any = await pool.query(
         'SELECT 1 FROM `solar_revoked_tokens` WHERE `token_hash` = ? AND `expires_at` > NOW() LIMIT 1',
         [tokenHash]
@@ -758,9 +926,19 @@ export class AuthService {
     pool: mysql.Pool,
     payload: { sub?: string; email?: string; iat?: number; tenantId?: string }
   ): Promise<boolean> {
-    if (!pool || !payload) return false;
+    if (!payload) return false;
     const iat = Number(payload.iat || 0);
     if (!iat) return false;
+    if (this.isMockPool(pool)) {
+      const tenantId = String(payload.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID).trim();
+      const sub = String(payload.sub || '').trim();
+      const email = String(payload.email || '').trim().toLowerCase();
+      const changedSec = Math.max(
+        this.mockPasswordChangedAt.get(`${tenantId}:${sub}`) || 0,
+        this.mockPasswordChangedAt.get(`${tenantId}:${email}`) || 0
+      );
+      return changedSec > 0 && iat + 1 < changedSec;
+    }
     try {
       const tenantId = String(payload.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID).trim();
       const sub = String(payload.sub || '').trim();
@@ -788,13 +966,31 @@ export class AuthService {
    * Revoke all active server sessions for a given user ID, linked entity ID, or email within tenant.
    */
   public async revokeAllSessionsForUser(pool: mysql.Pool, userIdOrEmail: string, explicitTenantId?: string): Promise<void> {
-    if (!pool || !userIdOrEmail) return;
+    if (!userIdOrEmail) return;
     const clean = String(userIdOrEmail).trim();
     if (!clean) return;
     const tenantId = String(explicitTenantId || getCurrentTenantId() || DEFAULT_TENANT_ID).trim();
     const lower = clean.toLowerCase();
     const stripped = lower.startsWith('usr-') ? clean.slice(4) : clean;
     const prefixed = lower.startsWith('usr-') ? clean : `usr-${clean}`;
+
+    if (this.isMockPool(pool)) {
+      const targets = new Set([clean, lower, stripped, stripped.toLowerCase(), prefixed, prefixed.toLowerCase()]);
+      for (const [tok, sess] of this.mockSessions.entries()) {
+        if (sess.tenantId !== tenantId) continue;
+        if (
+          targets.has(sess.userId) ||
+          targets.has(sess.userId.toLowerCase()) ||
+          targets.has(sess.email.toLowerCase()) ||
+          (sess.linkedEntityId && targets.has(String(sess.linkedEntityId)))
+        ) {
+          await this.revokeTokenInDb(pool, tok).catch(() => {});
+          this.mockSessions.delete(tok);
+        }
+      }
+      return;
+    }
+
     try {
       const [credRows]: any = await pool.query(
         `SELECT \`user_id\`, \`email\`, \`linked_entity_id\` FROM \`solar_auth_credentials\`
@@ -847,6 +1043,10 @@ export class AuthService {
     if (!sessionToken) return true;
     try {
       await this.revokeTokenInDb(pool, sessionToken);
+      if (this.isMockPool(pool)) {
+        this.mockSessions.delete(sessionToken.trim());
+        return true;
+      }
       await pool.query('DELETE FROM `solar_auth_sessions` WHERE `id` = ?', [sessionToken.trim()]);
       return true;
     } catch {
@@ -868,6 +1068,24 @@ export class AuthService {
     const idOrEmail = String(userIdOrEmail).trim().toLowerCase();
     const strippedId = idOrEmail.startsWith('usr-') ? idOrEmail.slice(4) : idOrEmail;
     const prefixedId = idOrEmail.startsWith('usr-') ? idOrEmail : `usr-${idOrEmail}`;
+
+    if (this.isMockPool(pool)) {
+      await runWithTenantContext({ tenantId }, async () => {
+        await mockStore.updateUserPassword(idOrEmail, cleanPass).catch(() => false);
+        await mockStore.updateCustomerPassword(strippedId, cleanPass).catch(() => false);
+      });
+      const nowSec = Math.floor(Date.now() / 1000);
+      this.mockPasswordChangedAt.set(`${tenantId}:${idOrEmail}`, nowSec);
+      this.mockPasswordChangedAt.set(`${tenantId}:${strippedId}`, nowSec);
+      for (const [, cred] of this.mockCredentials.entries()) {
+        if (cred.tenant_id === tenantId && (cred.email.toLowerCase() === idOrEmail || cred.user_id === idOrEmail || cred.user_id === strippedId || cred.user_id === prefixedId)) {
+          cred.password_hash = passwordHash;
+          cred.password_changed_at = new Date().toISOString();
+        }
+      }
+      await this.revokeAllSessionsForUser(pool, userIdOrEmail, tenantId);
+      return true;
+    }
 
     // 1. Update solar_auth_credentials (handle user_id, usr- prefix, linked_entity_id, or email)
     await pool.query(`

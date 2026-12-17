@@ -331,7 +331,7 @@ apiRouter.use(apiRateLimiter);
 apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Response) => {
   try {
     const dbOk = await dbManager.ensureConnected();
-    if (!dbOk || !dbManager.getRawPool()) {
+    if ((!dbOk || !dbManager.getRawPool()) && !dbManager.isMockMode()) {
       throw new DbConnectionError('MySQL database connection is unavailable. Unable to verify platform initialization status.');
     }
     const ctx = await saasService.resolvePortalContext(req);
@@ -1370,7 +1370,7 @@ apiRouter.post(['/auth/login', '/auth/login/'], authRateLimiter, async (req: Req
     const cleanPass = password.trim();
     const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
-    if (!dbOk || !pool) {
+    if ((!dbOk && !dbManager.isMockMode()) || !pool) {
       throw new DbConnectionError('MySQL database connection is unavailable.');
     }
 
@@ -1502,7 +1502,7 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
 
     const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
-    if (!dbOk || !pool) {
+    if ((!dbOk && !dbManager.isMockMode()) || !pool) {
       throw new DbConnectionError('MySQL database connection is unavailable.');
     }
 

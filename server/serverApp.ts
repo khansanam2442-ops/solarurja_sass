@@ -557,7 +557,7 @@ async function createServerApp(httpServer?: http.Server) {
       success: true,
       status: 'UP',
       dbConnected: true,
-      mode: 'LIVE_MYSQL_POOL',
+      mode: dbManager.isMockMode() ? 'IN_MEMORY_TENANT_STORE' : 'LIVE_MYSQL_POOL',
       latencyMs: ping.latencyMs,
       ...(requestId ? { requestId } : {}),
       serverTime: new Date().toISOString()
