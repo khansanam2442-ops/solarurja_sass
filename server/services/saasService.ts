@@ -207,7 +207,12 @@ class SaasService {
   }
 
   public getMainDomain(): string {
-    return String(process.env.MAIN_DOMAIN || 'cloud.klyiatechnology.com').trim().toLowerCase().replace(/:\d+$/, '');
+    const raw = String(process.env.MAIN_DOMAIN || 'cloud.klyiatechnology.com').trim().toLowerCase();
+    if (!raw) return 'cloud.klyiatechnology.com';
+    const withoutScheme = raw.replace(/^https?:\/\//, '');
+    const hostOnly = withoutScheme.split(/[/?#]/)[0] || '';
+    const cleanHost = hostOnly.replace(/:\d+$/, '').replace(/\.+$/, '');
+    return cleanHost || 'cloud.klyiatechnology.com';
   }
 
   private async tryGetRawPool(): Promise<mysql.Pool> {

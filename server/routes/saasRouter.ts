@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authRateLimiter, scrubClientErrorMessage } from '../middleware/security';
 import { authService } from '../services/authService';
 import { ALL_ERP_MODULES, saasService } from '../services/saasService';
-import { extractSaasOwnerToken, RequestWithTenant, requireSaasOwner } from '../middleware/tenantContext';
+import { extractSaasOwnerToken, extractSaasOwnerTokens, RequestWithTenant, requireSaasOwner } from '../middleware/tenantContext';
 
 export const saasRouter = Router();
 
@@ -146,18 +146,20 @@ saasRouter.post('/auth/login', authRateLimiter, async (req: Request, res: Respon
 
 saasRouter.get('/auth/me', async (req: Request, res: Response) => {
   try {
-    const token = extractSaasOwnerToken(req);
-    if (!token) {
+    const tokens = extractSaasOwnerTokens(req);
+    if (tokens.length === 0) {
       res.status(401).json({ success: false, code: 'SAAS_AUTH_REQUIRED', message: 'SaaS Owner authentication required.' });
       return;
     }
-    const check = await saasService.validateOwnerSession(token);
-    if (!check.valid || !check.owner) {
-      res.status(401).json({ success: false, code: 'SAAS_SESSION_INVALID', message: 'SaaS Owner session expired or invalid.' });
-      return;
+    for (const token of tokens) {
+      const check = await saasService.validateOwnerSession(token);
+      if (check.valid && check.owner) {
+        authService.setSaasSessionCookie(res, req, token);
+        res.json({ success: true, owner: check.owner, token });
+        return;
+      }
     }
-    authService.setSaasSessionCookie(res, req, token);
-    res.json({ success: true, owner: check.owner, token });
+    res.status(401).json({ success: false, code: 'SAAS_SESSION_INVALID', message: 'SaaS Owner session expired or invalid.' });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to verify SaaS Owner session.');
   }
@@ -165,8 +167,8 @@ saasRouter.get('/auth/me', async (req: Request, res: Response) => {
 
 saasRouter.post('/auth/logout', async (req: Request, res: Response) => {
   try {
-    const token = extractSaasOwnerToken(req);
-    if (token) {
+    const tokens = extractSaasOwnerTokens(req);
+    for (const token of tokens) {
       await saasService.logoutOwner(token);
     }
     authService.clearSaasSessionCookie(res, req);

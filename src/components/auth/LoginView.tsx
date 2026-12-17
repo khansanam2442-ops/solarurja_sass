@@ -23,8 +23,14 @@ export const LoginView: React.FC = () => {
   const { login, register, resetPassword, loading, tenantBranding, portalContext } = useAuth();
   const displayCompanyName = tenantBranding?.companyName || 'Solar Urja ERP';
   const displayLogo = tenantBranding?.logoUrl || '/logo-dark.png';
+  const cleanMainDomain = String(portalContext?.mainDomain || 'cloud.klyiatechnology.com')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split(/[/?#]/)[0]
+    .replace(/:\d+$/, '') || 'cloud.klyiatechnology.com';
   const workspaceHost = portalContext?.subdomain
-    ? `${portalContext.subdomain}.${portalContext.mainDomain || 'cloud.klyiatechnology.com'}`
+    ? `${portalContext.subdomain}.${cleanMainDomain}`
     : null;
 
   // Login inputs

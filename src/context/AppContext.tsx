@@ -123,6 +123,18 @@ interface AppContextType {
   retrySync: () => Promise<void>;
 }
 
+const getTenantPathPrefix = (): string => {
+  if (typeof window === 'undefined') return '';
+  const match = window.location.pathname.match(/^(\/t\/[a-z0-9-]+)/i);
+  return match?.[1] ? match[1].toLowerCase() : '';
+};
+
+const withPreservedSearch = (targetPath: string): string => {
+  if (typeof window === 'undefined') return targetPath;
+  const search = window.location.search || '';
+  return search ? `${targetPath}${search}` : targetPath;
+};
+
 const getNormalizedPath = (pathname: string): string => {
   let p = pathname.toLowerCase();
   // Strip import.meta.env.BASE_URL if set (e.g. /erp/)
@@ -130,6 +142,8 @@ const getNormalizedPath = (pathname: string): string => {
   if (baseUrl && baseUrl !== '/' && p.startsWith(baseUrl)) {
     p = p.slice(baseUrl.length) || '/';
   }
+  // Strip path-based tenant prefix (/t/<slug>) if active
+  p = p.replace(/^\/t\/[a-z0-9-]+(?=\/|$)/i, '') || '/';
   return p.replace(/\/+$/, '') || '/';
 };
 
@@ -339,6 +353,8 @@ const getPathForView = (
   hrmsTab?: HrmsTab | null
 ): string => {
   const base = (import.meta.env.BASE_URL || '/').replace(/\/+$/, '');
+  const tenantPrefix = getTenantPathPrefix();
+  const prefix = `${base}${tenantPrefix}`;
   let route = '/dashboard';
 
   switch (view) {
@@ -441,7 +457,7 @@ const getPathForView = (
       route = '/dashboard';
   }
 
-  return base ? `${base}${route}` : route;
+  return prefix ? `${prefix}${route}` : route;
 };
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -464,8 +480,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveSettingsTabState(tab);
     if (typeof window !== 'undefined' && activeView === 'settings') {
       const targetPath = getPathForView('settings', null, tab, activeFinanceTab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'settings', tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'settings', tab }, '', targetUrl);
       }
     }
   };
@@ -475,8 +492,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveViewState('settings');
     if (typeof window !== 'undefined') {
       const targetPath = getPathForView('settings', null, tab, activeFinanceTab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'settings', tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'settings', tab }, '', targetUrl);
       }
     }
   };
@@ -485,8 +503,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveFinanceTabState(tab);
     if (typeof window !== 'undefined' && activeView === 'finance') {
       const targetPath = getPathForView('finance', null, activeSettingsTab, tab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'finance', financeTab: tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'finance', financeTab: tab }, '', targetUrl);
       }
     }
   };
@@ -496,8 +515,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveViewState('finance');
     if (typeof window !== 'undefined') {
       const targetPath = getPathForView('finance', null, activeSettingsTab, tab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'finance', financeTab: tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'finance', financeTab: tab }, '', targetUrl);
       }
     }
   };
@@ -506,8 +526,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveHrmsTabState(tab);
     if (typeof window !== 'undefined' && activeView === 'hrms') {
       const targetPath = getPathForView('hrms', null, activeSettingsTab, activeFinanceTab, tab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'hrms', hrmsTab: tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'hrms', hrmsTab: tab }, '', targetUrl);
       }
     }
   };
@@ -517,8 +538,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveViewState('hrms');
     if (typeof window !== 'undefined') {
       const targetPath = getPathForView('hrms', null, activeSettingsTab, activeFinanceTab, tab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'hrms', hrmsTab: tab }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'hrms', hrmsTab: tab }, '', targetUrl);
       }
     }
   };
@@ -527,8 +549,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveViewState(view);
     if (typeof window !== 'undefined') {
       const targetPath = getPathForView(view, stageFilterKey, activeSettingsTab, activeFinanceTab, activeHrmsTab);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view }, '', targetUrl);
       }
     }
   };
@@ -537,8 +560,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setStageFilterKeyInternal(key);
     if (typeof window !== 'undefined' && activeView === 'projects_stage_filtered') {
       const targetPath = getPathForView('projects_stage_filtered', key);
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ view: 'projects_stage_filtered', filter: key }, '', targetPath);
+      const targetUrl = withPreservedSearch(targetPath);
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.pushState({ view: 'projects_stage_filtered', filter: key }, '', targetUrl);
       }
     }
   };

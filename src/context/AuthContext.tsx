@@ -265,8 +265,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const syncTenantSlugFromPortalContext = (ctx: PortalContextResponse | null) => {
+    if (ctx && ctx.portalMode === 'TENANT' && ctx.found && ctx.subdomain) {
+      apiClient.setOverrideTenantSlug(ctx.subdomain);
+    } else {
+      apiClient.setOverrideTenantSlug(null);
+    }
+  };
+
   const refreshPortalContext = async () => {
     const ctx = await apiClient.getPublicPortalContext();
+    syncTenantSlugFromPortalContext(ctx);
     setPortalContext(ctx);
     setPortalError(null);
   };
@@ -300,6 +309,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (cancelled()) return;
+      syncTenantSlugFromPortalContext(ctx);
       setPortalContext(ctx);
       if (typeof document !== 'undefined') {
         document.title =
@@ -615,7 +625,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (typeof window !== 'undefined') {
         const search = window.location.search || '';
-        window.history.replaceState(null, '', `/login${search}`);
+        const tenantPrefixMatch = window.location.pathname.match(/^(\/t\/[a-z0-9-]+)/i);
+        const tenantPrefix = tenantPrefixMatch?.[1] ? tenantPrefixMatch[1].toLowerCase() : '';
+        window.history.replaceState(null, '', `${tenantPrefix}/login${search}`);
       }
     } finally {
       setLoading(false);

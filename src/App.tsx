@@ -253,16 +253,19 @@ const ProtectedApp: React.FC = () => {
       Boolean(tenantSubscription && !tenantSubscription.accessAllowed);
     if (portalContext && (!portalContext.found || isTenantAccessBlocked)) return;
 
-    const path = window.location.pathname.toLowerCase();
+    const rawPath = window.location.pathname.toLowerCase();
+    const tenantPrefixMatch = rawPath.match(/^(\/t\/[a-z0-9-]+)/i);
+    const tenantPrefix = tenantPrefixMatch?.[1] ? tenantPrefixMatch[1].toLowerCase() : '';
+    const path = (tenantPrefix ? rawPath.slice(tenantPrefix.length) : rawPath) || '/';
     const search = window.location.search || '';
     if (isAuthenticated && currentUser) {
       if (path === '/login' || path.endsWith('/login')) {
         const targetPath = getRoleDefaultPath(currentUser.role);
-        window.history.replaceState(null, '', `${targetPath}${search}`);
+        window.history.replaceState(null, '', `${tenantPrefix}${targetPath}${search}`);
       }
     } else if (!isAuthenticated) {
       if (path !== '/login' && !path.endsWith('/login')) {
-        window.history.replaceState(null, '', `/login${search}`);
+        window.history.replaceState(null, '', `${tenantPrefix}/login${search}`);
       }
     }
   }, [isAuthenticated, currentUser, loading, portalError, portalMode, portalContext, tenantSubscription]);

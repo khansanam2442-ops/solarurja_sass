@@ -40,6 +40,7 @@ import {
   assertValidTenantPortal,
   enforceTenantUserLimit,
   extractTenantToken,
+  extractTenantTokens,
   RequestWithTenant
 } from '../middleware/tenantContext';
 
@@ -248,73 +249,88 @@ function resolveModuleForCollection(collection: string): string | null {
 // Role-based authorization middleware
 export async function authenticateSessionMiddleware(req: Request, _res: Response, next: () => void) {
   try {
-    const token = extractSessionToken(req);
-    if (!token) {
-      return next();
-    }
-    if (isTokenRevoked(token)) {
-      (req as any).authFailureReason = 'REVOKED';
+    const tokens = extractTenantTokens(req);
+    if (tokens.length === 0) {
       return next();
     }
 
     const portalCtx = (req as RequestWithTenant).portalContext;
     const expectedTenantId = portalCtx?.tenantId || DEFAULT_TENANT_ID;
 
-    // Never accept SaaS Owner JWT tokens on Tenant ERP endpoints
-    if (!isOpaqueSessionToken(token)) {
-      const probeJwt = verifyToken(token);
-      if (probeJwt.valid && probeJwt.payload?.scope === 'SAAS_OWNER') {
-        (req as any).authFailureReason = 'SAAS_TOKEN_ON_TENANT';
-        return next();
-      }
-    }
-
     await dbManager.ensureConnected().catch(() => false);
-    const pool = dbManager.getPool();
-    if (!pool) {
+    const authPool = dbManager.getRawPool() || dbManager.getPool();
+    if (!authPool) {
       return next();
     }
 
-    try {
-      if (await authService.isTokenRevokedInDb(pool, token)) {
-        (req as any).authFailureReason = 'REVOKED';
-        return next();
+    let failureReason: string | undefined;
+
+    for (const token of tokens) {
+      if (isTokenRevoked(token)) {
+        failureReason = failureReason || 'REVOKED';
+        continue;
       }
-      const val = await authService.validateSession(pool, token, expectedTenantId);
-      if (val.valid && val.user) {
-        (req as any).user = { ...val.user, tenantId: val.user.tenantId || expectedTenantId };
-        return next();
+
+      // Never accept SaaS Owner JWT tokens on Tenant ERP endpoints
+      if (!isOpaqueSessionToken(token)) {
+        const probeJwt = verifyToken(token);
+        if (probeJwt.valid && probeJwt.payload?.scope === 'SAAS_OWNER') {
+          failureReason = failureReason || 'SAAS_TOKEN_ON_TENANT';
+          continue;
+        }
       }
-      if (val.reason === 'DISABLED' || val.reason === 'EXPIRED' || val.reason === 'TENANT_MISMATCH' || isOpaqueSessionToken(token)) {
-        (req as any).authFailureReason = val.reason || 'NOT_FOUND';
-        return next();
+
+      try {
+        if (await authService.isTokenRevokedInDb(authPool, token)) {
+          failureReason = failureReason || 'REVOKED';
+          continue;
+        }
+        const val = await authService.validateSession(authPool, token, expectedTenantId);
+        if (val.valid && val.user) {
+          (req as any).user = { ...val.user, tenantId: val.user.tenantId || expectedTenantId };
+          (req as any).sessionToken = token;
+          return next();
+        }
+        if (val.reason === 'TENANT_MISMATCH' || val.reason === 'DISABLED' || val.reason === 'EXPIRED') {
+          failureReason = failureReason || val.reason;
+          continue;
+        }
+        if (isOpaqueSessionToken(token)) {
+          failureReason = failureReason || val.reason || 'NOT_FOUND';
+          continue;
+        }
+      } catch (sessErr: any) {
+        console.warn(`[Auth Middleware][reqId=${(req as any).requestId || 'n/a'}] Session lookup error:`, sessErr?.code || sessErr?.message || sessErr);
       }
-    } catch (sessErr: any) {
-      console.warn(`[Auth Middleware][reqId=${(req as any).requestId || 'n/a'}] Session lookup error:`, sessErr?.code || sessErr?.message || sessErr);
+
+      const jwtVal = verifyToken(token);
+      if (jwtVal.valid && jwtVal.payload) {
+        if (jwtVal.payload.scope === 'SAAS_OWNER') {
+          failureReason = failureReason || 'SAAS_TOKEN_ON_TENANT';
+          continue;
+        }
+        if (jwtVal.payload.tenantId && jwtVal.payload.tenantId !== expectedTenantId) {
+          failureReason = failureReason || 'TENANT_MISMATCH';
+          continue;
+        }
+        if (await authService.isJwtIssuedBeforePasswordChange(authPool, jwtVal.payload)) {
+          failureReason = failureReason || 'REVOKED';
+          continue;
+        }
+        const u = await dbManager.findUserByIdOrEmail(jwtVal.payload.sub || jwtVal.payload.email);
+        if (u && !['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(u.status || 'ACTIVE').trim().toUpperCase())) {
+          (req as any).user = { ...u, tenantId: jwtVal.payload.tenantId || expectedTenantId };
+          (req as any).sessionToken = token;
+          return next();
+        }
+        if (u) {
+          failureReason = failureReason || 'DISABLED';
+        }
+      }
     }
 
-    const jwtVal = verifyToken(token);
-    if (jwtVal.valid && jwtVal.payload) {
-      if (jwtVal.payload.scope === 'SAAS_OWNER') {
-        (req as any).authFailureReason = 'SAAS_TOKEN_ON_TENANT';
-        return next();
-      }
-      if (jwtVal.payload.tenantId && jwtVal.payload.tenantId !== expectedTenantId) {
-        (req as any).authFailureReason = 'TENANT_MISMATCH';
-        return next();
-      }
-      if (await authService.isJwtIssuedBeforePasswordChange(pool, jwtVal.payload)) {
-        (req as any).authFailureReason = 'REVOKED';
-        return next();
-      }
-      const u = await dbManager.findUserByIdOrEmail(jwtVal.payload.sub || jwtVal.payload.email);
-      if (u && !['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(u.status || 'ACTIVE').trim().toUpperCase())) {
-        (req as any).user = { ...u, tenantId: jwtVal.payload.tenantId || expectedTenantId };
-        return next();
-      }
-      if (u) {
-        (req as any).authFailureReason = 'DISABLED';
-      }
+    if (failureReason) {
+      (req as any).authFailureReason = failureReason;
     }
   } catch (err: any) {
     console.warn(`[Auth Middleware][reqId=${(req as any).requestId || 'n/a'}] Verification notice:`, err?.message || err);
@@ -1510,100 +1526,140 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
     const portalCtx = (req as RequestWithTenant).portalContext!;
     const expectedTenantId = portalCtx.tenantId || DEFAULT_TENANT_ID;
 
-    const token = extractSessionToken(req);
+    const tokens = extractTenantTokens(req);
+    const activeTokens = tokens.filter((t) => !isTokenRevoked(t));
 
-    if (!token || isTokenRevoked(token)) {
+    if (tokens.length === 0) {
       res.status(401).json({ success: false, code: 'AUTH_REQUIRED', requestId, message: 'Authentication required. No active session token provided.' });
       return;
     }
-
-    if (!isOpaqueSessionToken(token)) {
-      const preCheck = verifyToken(token);
-      if (preCheck.valid && preCheck.payload?.scope === 'SAAS_OWNER') {
-        res.status(403).json({ success: false, code: 'SAAS_TOKEN_ON_TENANT', requestId, message: 'SaaS Owner session tokens cannot be used inside tenant ERP workspaces.' });
-        return;
-      }
-      if (preCheck.valid && preCheck.payload?.tenantId && preCheck.payload.tenantId !== expectedTenantId) {
-        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', requestId, message: 'Cross-tenant session token rejected.' });
-        return;
-      }
-    }
-
-    const dbOk = await dbManager.ensureConnected();
-    const pool = dbManager.getPool();
-    if (!dbOk || !pool) {
-      throw new DbConnectionError('MySQL database connection is unavailable.');
-    }
-
-    // 1. Authoritative check via solar_auth_sessions table in MySQL
-    if (await authService.isTokenRevokedInDb(pool, token)) {
+    if (activeTokens.length === 0) {
       res.status(401).json({ success: false, code: 'SESSION_REVOKED', requestId, message: 'Session has been logged out or revoked.' });
       return;
     }
-    const sessVerification = await authService.validateSession(pool, token, expectedTenantId);
-    if (sessVerification.valid && sessVerification.user) {
-      // Touch cookie freshness and preserve session cookie in browser
+
+    const dbOk = await dbManager.ensureConnected();
+    const authPool = dbManager.getRawPool() || dbManager.getPool();
+    if (!dbOk || !authPool) {
+      throw new DbConnectionError('MySQL database connection is unavailable.');
+    }
+
+    let failureStatus = 401;
+    let failureCode = 'SESSION_INVALID';
+    let failureMessage = 'Session expired or invalid.';
+
+    for (const token of activeTokens) {
+      if (!isOpaqueSessionToken(token)) {
+        const preCheck = verifyToken(token);
+        if (preCheck.valid && preCheck.payload?.scope === 'SAAS_OWNER') {
+          failureStatus = 403;
+          failureCode = 'SAAS_TOKEN_ON_TENANT';
+          failureMessage = 'SaaS Owner session tokens cannot be used inside tenant ERP workspaces.';
+          continue;
+        }
+        if (preCheck.valid && preCheck.payload?.tenantId && preCheck.payload.tenantId !== expectedTenantId) {
+          failureStatus = 403;
+          failureCode = 'TENANT_MISMATCH';
+          failureMessage = 'Cross-tenant session token rejected.';
+          continue;
+        }
+      }
+
+      // 1. Authoritative check via solar_auth_sessions table in MySQL
+      if (await authService.isTokenRevokedInDb(authPool, token)) {
+        failureStatus = 401;
+        failureCode = 'SESSION_REVOKED';
+        failureMessage = 'Session has been logged out or revoked.';
+        continue;
+      }
+
+      const sessVerification = await authService.validateSession(authPool, token, expectedTenantId);
+      if (sessVerification.valid && sessVerification.user) {
+        // Touch cookie freshness and preserve session cookie in browser
+        authService.setSessionCookie(res, req, token);
+        res.json({
+          success: true,
+          user: { ...sessVerification.user, tenantId: expectedTenantId },
+          token,
+          subscription: portalCtx.subscription,
+          branding: portalCtx.branding
+        });
+        return;
+      }
+      if (sessVerification.reason === 'TENANT_MISMATCH') {
+        failureStatus = 403;
+        failureCode = 'TENANT_MISMATCH';
+        failureMessage = 'Session belongs to a different tenant workspace.';
+        continue;
+      }
+      if (sessVerification.reason === 'DISABLED') {
+        failureStatus = 403;
+        failureCode = 'ACCOUNT_DISABLED';
+        failureMessage = sessVerification.error || 'Account has been disabled. Please contact system administrator.';
+        continue;
+      }
+      if (sessVerification.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
+        failureStatus = 401;
+        failureCode = 'SESSION_INVALID';
+        failureMessage = sessVerification.error || 'Session expired or invalid.';
+        continue;
+      }
+
+      // 2. Fallback verification via HMAC token (only when non-revoked JWT and not rejected by MySQL session store)
+      const verification = verifyToken(token);
+      if (!verification.valid || !verification.payload) {
+        failureMessage = verification.error || failureMessage;
+        continue;
+      }
+      if (verification.payload.scope === 'SAAS_OWNER') {
+        failureStatus = 403;
+        failureCode = 'SAAS_TOKEN_ON_TENANT';
+        failureMessage = 'SaaS Owner tokens cannot access tenant ERP endpoints.';
+        continue;
+      }
+      if (verification.payload.tenantId && verification.payload.tenantId !== expectedTenantId) {
+        failureStatus = 403;
+        failureCode = 'TENANT_MISMATCH';
+        failureMessage = 'Cross-tenant session token rejected.';
+        continue;
+      }
+      if (await authService.isJwtIssuedBeforePasswordChange(authPool, verification.payload)) {
+        failureStatus = 401;
+        failureCode = 'SESSION_REVOKED';
+        failureMessage = 'Session invalidated after password change. Please log in again.';
+        continue;
+      }
+
+      const user = await dbManager.findUserByIdOrEmail(verification.payload.sub || verification.payload.email);
+      if (!user) {
+        failureStatus = 401;
+        failureCode = 'SESSION_INVALID';
+        failureMessage = 'User account not found or has been removed from database.';
+        continue;
+      }
+      if (['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(user.status || 'ACTIVE').trim().toUpperCase())) {
+        failureStatus = 403;
+        failureCode = 'ACCOUNT_DISABLED';
+        failureMessage = 'Account has been disabled. Please contact system administrator.';
+        continue;
+      }
+
       authService.setSessionCookie(res, req, token);
       res.json({
         success: true,
-        user: { ...sessVerification.user, tenantId: expectedTenantId },
+        user: { ...user, tenantId: expectedTenantId },
         token,
         subscription: portalCtx.subscription,
         branding: portalCtx.branding
       });
       return;
     }
-    if (sessVerification.reason === 'TENANT_MISMATCH') {
-      res.status(403).json({ success: false, code: 'TENANT_MISMATCH', requestId, message: 'Session belongs to a different tenant workspace.' });
-      return;
-    }
-    if (sessVerification.reason === 'DISABLED') {
-      res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: sessVerification.error || 'Account has been disabled. Please contact system administrator.' });
-      return;
-    }
-    if (sessVerification.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
-      res.status(401).json({ success: false, code: 'SESSION_INVALID', requestId, message: sessVerification.error || 'Session expired or invalid.' });
-      return;
-    }
 
-    // 2. Fallback verification via HMAC token (only when non-revoked JWT and not rejected by MySQL session store)
-    const verification = verifyToken(token);
-    if (!verification.valid || !verification.payload) {
-      res.status(401).json({ success: false, code: 'SESSION_INVALID', requestId, message: verification.error || 'Session expired or invalid.' });
-      return;
-    }
-
-    if (verification.payload.scope === 'SAAS_OWNER') {
-      res.status(403).json({ success: false, code: 'SAAS_TOKEN_ON_TENANT', requestId, message: 'SaaS Owner tokens cannot access tenant ERP endpoints.' });
-      return;
-    }
-    if (verification.payload.tenantId && verification.payload.tenantId !== expectedTenantId) {
-      res.status(403).json({ success: false, code: 'TENANT_MISMATCH', requestId, message: 'Cross-tenant session token rejected.' });
-      return;
-    }
-
-    if (pool && (await authService.isJwtIssuedBeforePasswordChange(pool, verification.payload))) {
-      res.status(401).json({ success: false, code: 'SESSION_REVOKED', requestId, message: 'Session invalidated after password change. Please log in again.' });
-      return;
-    }
-
-    const user = await dbManager.findUserByIdOrEmail(verification.payload.sub || verification.payload.email);
-    if (!user) {
-      res.status(401).json({ success: false, code: 'SESSION_INVALID', requestId, message: 'User account not found or has been removed from database.' });
-      return;
-    }
-
-    if (['DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED'].includes(String(user.status || 'ACTIVE').trim().toUpperCase())) {
-      res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: 'Account has been disabled. Please contact system administrator.' });
-      return;
-    }
-
-    res.json({
-      success: true,
-      user: { ...user, tenantId: expectedTenantId },
-      token,
-      subscription: portalCtx.subscription,
-      branding: portalCtx.branding
+    res.status(failureStatus).json({
+      success: false,
+      code: failureCode,
+      requestId,
+      message: failureMessage
     });
   } catch (err: any) {
     console.error(`[Auth Verify Error][reqId=${requestId}]:`, err?.message || err);
@@ -1625,14 +1681,14 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
 // Explicit Logout Endpoint (/api/auth/logout)
 apiRouter.post(['/auth/logout', '/auth/logout/'], async (req: Request, res: Response) => {
   try {
-    const token = extractSessionToken(req);
-    if (token) {
+    const tokens = extractTenantTokens(req);
+    const authPool = dbManager.getRawPool() || dbManager.getPool();
+    for (const token of tokens) {
       revokeToken(token);
-    }
-    const pool = dbManager.getPool();
-    if (token && pool) {
-      await authService.revokeTokenInDb(pool, token).catch(() => {});
-      await authService.destroySession(pool, token).catch(() => {});
+      if (authPool) {
+        await authService.revokeTokenInDb(authPool, token).catch(() => {});
+        await authService.destroySession(authPool, token).catch(() => {});
+      }
     }
     authService.clearSessionCookie(res, req);
     res.json({

@@ -211,8 +211,13 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const getTenantLaunchUrl = (subdomain: string) => {
     if (typeof window === 'undefined') return `?tenant=${encodeURIComponent(subdomain)}`;
     const host = window.location.hostname.toLowerCase();
-    const cleanMain = mainDomain.toLowerCase();
-    if (host === cleanMain || host === `www.${cleanMain}`) {
+    const cleanMain = String(mainDomain || '')
+      .trim()
+      .toLowerCase()
+      .replace(/^https?:\/\//, '')
+      .split(/[/?#]/)[0]
+      .replace(/:\d+$/, '');
+    if (cleanMain && (host === cleanMain || host === `www.${cleanMain}`)) {
       return `${window.location.protocol}//${subdomain}.${cleanMain}`;
     }
     return `${window.location.pathname}?tenant=${encodeURIComponent(subdomain)}`;

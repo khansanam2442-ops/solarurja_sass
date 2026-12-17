@@ -684,8 +684,19 @@ export class AuthService {
       return { valid: false, reason: 'EXPIRED', error: 'Session has expired.' };
     }
 
-    // Touch last_active_at
-    await pool.query('UPDATE `solar_auth_sessions` SET `last_active_at` = NOW() WHERE `id` = ?', [cleanToken]).catch(() => {});
+    // Touch last_active_at and slide expires_at forward when less than 13 days remain
+    const remainingSec = expiresUnix > 0 && nowUnix > 0 ? expiresUnix - nowUnix : 0;
+    if (expiresUnix === 0 || remainingSec < 13 * 86400) {
+      await pool.query(
+        'UPDATE `solar_auth_sessions` SET `last_active_at` = NOW(), `expires_at` = DATE_ADD(NOW(), INTERVAL 14 DAY) WHERE `id` = ?',
+        [cleanToken]
+      ).catch(() => {});
+    } else {
+      await pool.query(
+        'UPDATE `solar_auth_sessions` SET `last_active_at` = NOW() WHERE `id` = ?',
+        [cleanToken]
+      ).catch(() => {});
+    }
 
     // Get current credentials and profile scoped to sessionTenantId
     const [credRows]: any = await pool.query(
@@ -938,22 +949,39 @@ export class AuthService {
     return false;
   }
 
+  public isCrossSiteIframeRequest(req: Request): boolean {
+    return String(req.headers['sec-fetch-site'] || '').trim().toLowerCase() === 'cross-site';
+  }
+
   /**
-   * Attach HttpOnly, Secure, SameSite, and Partitioned cookie to Express response for Tenant ERP
+   * Attach HttpOnly, Secure, SameSite cookie to Express response for Tenant ERP.
+   * Uses standard first-party SameSite=Lax on normal HTTPS origins (Hostinger/Safari/Chrome/iOS),
+   * and adds SameSite=None; Partitioned when serving a cross-site embedded iframe.
    */
   public setSessionCookie(res: Response, req: Request, sessionToken: string): void {
     const isHttps = this.isSecureRequest(req);
+    const isCrossSite = isHttps && this.isCrossSiteIframeRequest(req);
     const maxAgeMs = 14 * 24 * 3600 * 1000;
 
     if (isHttps) {
-      res.cookie('solarurja_tenant_session', sessionToken, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        path: '/',
-        maxAge: maxAgeMs,
-        partitioned: true
-      } as any);
+      if (isCrossSite) {
+        res.cookie('solarurja_tenant_session', sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'none',
+          path: '/',
+          maxAge: maxAgeMs,
+          partitioned: true
+        } as any);
+      } else {
+        res.cookie('solarurja_tenant_session', sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: maxAgeMs
+        });
+      }
 
       res.cookie('solarurja_tenant_session_lax', sessionToken, {
         httpOnly: true,
@@ -970,42 +998,51 @@ export class AuthService {
         path: '/',
         maxAge: maxAgeMs
       });
+      res.cookie('solarurja_tenant_session_lax', sessionToken, {
+        httpOnly: true,
+        secure: false,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: maxAgeMs
+      });
     }
   }
 
   /**
-   * Clear Tenant ERP session cookies (including legacy cookies)
+   * Clear Tenant ERP session cookies (including legacy & partitioned cookies)
    */
   public clearSessionCookie(res: Response, req: Request): void {
     const isHttps = this.isSecureRequest(req);
-    const cookieOpts: any = {
+    const laxOpts = {
       httpOnly: true,
       secure: isHttps,
-      sameSite: isHttps ? 'none' : 'lax',
+      sameSite: 'lax' as const,
       path: '/'
     };
-    if (isHttps) {
-      cookieOpts.partitioned = true;
-    }
+    const noneOpts: any = {
+      httpOnly: true,
+      secure: true,
+      sameSite: 'none' as const,
+      path: '/',
+      partitioned: true
+    };
 
-    res.clearCookie('solarurja_tenant_session', cookieOpts);
-    res.clearCookie('solarurja_tenant_session_lax', {
-      httpOnly: true,
-      secure: isHttps,
-      sameSite: 'lax',
-      path: '/'
-    });
-    res.clearCookie('rejoysolar_session', cookieOpts);
-    res.clearCookie('rejoysolar_session_lax', {
-      httpOnly: true,
-      secure: isHttps,
-      sameSite: 'lax',
-      path: '/'
-    });
-    res.clearCookie('rejoysolar_auth_token', {
-      ...cookieOpts,
-      httpOnly: false
-    });
+    const names = [
+      'solarurja_tenant_session',
+      'solarurja_tenant_session_lax',
+      'rejoysolar_session',
+      'rejoysolar_session_lax'
+    ];
+    for (const name of names) {
+      res.clearCookie(name, laxOpts);
+      if (isHttps) {
+        res.clearCookie(name, noneOpts);
+      }
+    }
+    res.clearCookie('rejoysolar_auth_token', { ...laxOpts, httpOnly: false });
+    if (isHttps) {
+      res.clearCookie('rejoysolar_auth_token', { ...noneOpts, httpOnly: false });
+    }
   }
 
   /**
@@ -1013,17 +1050,28 @@ export class AuthService {
    */
   public setSaasSessionCookie(res: Response, req: Request, sessionToken: string): void {
     const isHttps = this.isSecureRequest(req);
+    const isCrossSite = isHttps && this.isCrossSiteIframeRequest(req);
     const maxAgeMs = 14 * 24 * 3600 * 1000;
 
     if (isHttps) {
-      res.cookie('solarurja_saas_session', sessionToken, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'none',
-        path: '/',
-        maxAge: maxAgeMs,
-        partitioned: true
-      } as any);
+      if (isCrossSite) {
+        res.cookie('solarurja_saas_session', sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'none',
+          path: '/',
+          maxAge: maxAgeMs,
+          partitioned: true
+        } as any);
+      } else {
+        res.cookie('solarurja_saas_session', sessionToken, {
+          httpOnly: true,
+          secure: true,
+          sameSite: 'lax',
+          path: '/',
+          maxAge: maxAgeMs
+        });
+      }
 
       res.cookie('solarurja_saas_session_lax', sessionToken, {
         httpOnly: true,
@@ -1040,6 +1088,13 @@ export class AuthService {
         path: '/',
         maxAge: maxAgeMs
       });
+      res.cookie('solarurja_saas_session_lax', sessionToken, {
+        httpOnly: true,
+        secure: false,
+        sameSite: 'lax',
+        path: '/',
+        maxAge: maxAgeMs
+      });
     }
   }
 
@@ -1048,23 +1103,26 @@ export class AuthService {
    */
   public clearSaasSessionCookie(res: Response, req: Request): void {
     const isHttps = this.isSecureRequest(req);
-    const cookieOpts: any = {
+    const laxOpts = {
       httpOnly: true,
       secure: isHttps,
-      sameSite: isHttps ? 'none' : 'lax',
+      sameSite: 'lax' as const,
       path: '/'
     };
-    if (isHttps) {
-      cookieOpts.partitioned = true;
-    }
-
-    res.clearCookie('solarurja_saas_session', cookieOpts);
-    res.clearCookie('solarurja_saas_session_lax', {
+    const noneOpts: any = {
       httpOnly: true,
-      secure: isHttps,
-      sameSite: 'lax',
-      path: '/'
-    });
+      secure: true,
+      sameSite: 'none' as const,
+      path: '/',
+      partitioned: true
+    };
+
+    res.clearCookie('solarurja_saas_session', laxOpts);
+    res.clearCookie('solarurja_saas_session_lax', laxOpts);
+    if (isHttps) {
+      res.clearCookie('solarurja_saas_session', noneOpts);
+      res.clearCookie('solarurja_saas_session_lax', noneOpts);
+    }
   }
 }
 

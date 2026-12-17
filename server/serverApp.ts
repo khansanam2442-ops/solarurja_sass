@@ -21,6 +21,7 @@ import { DEFAULT_TENANT_ID, getCurrentTenantId, runWithTenantContext } from './u
 import {
   assertActiveTenantSubscription,
   enforceTenantUserLimit,
+  extractTenantTokens,
   portalContextMiddleware,
   RequestWithTenant
 } from './middleware/tenantContext';
@@ -107,8 +108,8 @@ async function createServerApp(httpServer?: http.Server) {
   // Disable ETag globally so dynamic API responses never return cached 304 Not Modified payloads
   app.set('etag', false);
 
-  // Trust reverse proxies (Google Cloud Run / load balancers) so req.secure and req.protocol accurately reflect HTTPS
-  app.set('trust proxy', 1);
+  // Trust multi-hop reverse proxies (Hostinger hcdn + LiteSpeed / Cloud Run / load balancers) so req.secure and req.protocol accurately reflect HTTPS
+  app.set('trust proxy', true);
 
   // Request correlation ID + CORS + timing + anti-cache headers for dynamic API endpoints
   app.use((req, res, next) => {
@@ -733,56 +734,109 @@ async function createServerApp(httpServer?: http.Server) {
       }
     }
 
-    const token = extractSessionToken(req);
-    if (!token || isTokenRevoked(token)) {
-      res.status(401).json({ success: false, error: 'Authentication required for workforce tracking.' });
+    const existingUser = (req as any).user;
+    if (existingUser) {
+      if (existingUser.tenantId && existingUser.tenantId !== expectedTenantId) {
+        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', error: 'Cross-tenant session rejected.' });
+        return null;
+      }
+      if (String(existingUser.role || '').toLowerCase().trim() === 'customer') {
+        res.status(403).json({ success: false, error: 'Customer accounts cannot access workforce tracking.' });
+        return null;
+      }
+      if (isAccountDisabled(existingUser.status)) {
+        res.status(403).json({ success: false, error: 'Account is disabled.' });
+        return null;
+      }
+      return { ...existingUser, tenantId: expectedTenantId };
+    }
+
+    const tokens = extractTenantTokens(req);
+    const activeTokens = tokens.filter((t) => !isTokenRevoked(t));
+    if (activeTokens.length === 0) {
+      res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Authentication required for workforce tracking.' });
       return null;
     }
 
-    if (!isOpaqueSessionToken(token)) {
-      const preJwt = verifyToken(token);
-      if (preJwt.valid && preJwt.payload?.scope === 'SAAS_OWNER') {
-        res.status(403).json({ success: false, code: 'SAAS_TOKEN_ON_TENANT', error: 'SaaS Owner tokens cannot access tenant endpoints.' });
-        return null;
-      }
-      if (preJwt.valid && preJwt.payload?.tenantId && preJwt.payload.tenantId !== expectedTenantId) {
-        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', error: 'Cross-tenant session rejected.' });
-        return null;
-      }
-    }
-
+    await dbManager.ensureConnected().catch(() => false);
+    const authPool = dbManager.getRawPool() || dbManager.getPool();
     let user: any = null;
-    const pool = dbManager.getPool();
-    if (pool) {
-      const val = await authService.validateSession(pool, token, expectedTenantId).catch(() => ({ valid: false, user: null, reason: undefined }));
-      if (val.valid && val.user) user = val.user;
-      else if (val.reason === 'TENANT_MISMATCH') {
-        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', error: 'Cross-tenant session rejected.' });
-        return null;
-      } else if (val.reason === 'DISABLED') {
-        res.status(403).json({ success: false, error: 'Account is disabled.' });
-        return null;
-      } else if (val.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
-        res.status(401).json({ success: false, error: 'Invalid or expired session.' });
-        return null;
+    let rejectionCode: 'SAAS_TOKEN_ON_TENANT' | 'TENANT_MISMATCH' | 'DISABLED' | null = null;
+
+    for (const token of activeTokens) {
+      if (!isOpaqueSessionToken(token)) {
+        const preJwt = verifyToken(token);
+        if (preJwt.valid && preJwt.payload?.scope === 'SAAS_OWNER') {
+          rejectionCode = rejectionCode || 'SAAS_TOKEN_ON_TENANT';
+          continue;
+        }
+        if (preJwt.valid && preJwt.payload?.tenantId && preJwt.payload.tenantId !== expectedTenantId) {
+          rejectionCode = rejectionCode || 'TENANT_MISMATCH';
+          continue;
+        }
       }
-    }
-    if (!user) {
+
+      if (authPool) {
+        if (await authService.isTokenRevokedInDb(authPool, token).catch(() => false)) {
+          continue;
+        }
+        const val = await authService.validateSession(authPool, token, expectedTenantId).catch(() => ({ valid: false, user: null, reason: undefined }));
+        if (val.valid && val.user) {
+          user = val.user;
+          break;
+        }
+        if (val.reason === 'TENANT_MISMATCH') {
+          rejectionCode = rejectionCode || 'TENANT_MISMATCH';
+          continue;
+        }
+        if (val.reason === 'DISABLED') {
+          rejectionCode = rejectionCode || 'DISABLED';
+          continue;
+        }
+        if (val.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
+          continue;
+        }
+      }
+
       const jwtVal = verifyToken(token);
       if (jwtVal.valid && jwtVal.payload) {
         if (jwtVal.payload.scope === 'SAAS_OWNER') {
-          res.status(403).json({ success: false, code: 'SAAS_TOKEN_ON_TENANT', error: 'SaaS Owner tokens cannot access tenant endpoints.' });
-          return null;
+          rejectionCode = rejectionCode || 'SAAS_TOKEN_ON_TENANT';
+          continue;
         }
         if (jwtVal.payload.tenantId && jwtVal.payload.tenantId !== expectedTenantId) {
-          res.status(403).json({ success: false, code: 'TENANT_MISMATCH', error: 'Cross-tenant session rejected.' });
-          return null;
+          rejectionCode = rejectionCode || 'TENANT_MISMATCH';
+          continue;
         }
-        user = await dbManager.findUserByIdOrEmail(jwtVal.payload.sub || jwtVal.payload.email).catch(() => null);
+        if (authPool && (await authService.isJwtIssuedBeforePasswordChange(authPool, jwtVal.payload).catch(() => false))) {
+          continue;
+        }
+        const candidateUser = await dbManager.findUserByIdOrEmail(jwtVal.payload.sub || jwtVal.payload.email).catch(() => null);
+        if (candidateUser) {
+          if (isAccountDisabled(candidateUser.status)) {
+            rejectionCode = rejectionCode || 'DISABLED';
+            continue;
+          }
+          user = candidateUser;
+          break;
+        }
       }
     }
+
     if (!user) {
-      res.status(401).json({ success: false, error: 'Invalid or expired session.' });
+      if (rejectionCode === 'SAAS_TOKEN_ON_TENANT') {
+        res.status(403).json({ success: false, code: 'SAAS_TOKEN_ON_TENANT', error: 'SaaS Owner tokens cannot access tenant endpoints.' });
+        return null;
+      }
+      if (rejectionCode === 'TENANT_MISMATCH') {
+        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', error: 'Cross-tenant session rejected.' });
+        return null;
+      }
+      if (rejectionCode === 'DISABLED') {
+        res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', error: 'Account is disabled.' });
+        return null;
+      }
+      res.status(401).json({ success: false, code: 'AUTH_REQUIRED', error: 'Invalid or expired session.' });
       return null;
     }
     if (String(user.role || '').toLowerCase().trim() === 'customer') {
@@ -790,7 +844,7 @@ async function createServerApp(httpServer?: http.Server) {
       return null;
     }
     if (isAccountDisabled(user.status)) {
-      res.status(403).json({ success: false, error: 'Account is disabled.' });
+      res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', error: 'Account is disabled.' });
       return null;
     }
     return { ...user, tenantId: expectedTenantId };

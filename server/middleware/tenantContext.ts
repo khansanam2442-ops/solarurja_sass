@@ -10,72 +10,96 @@ export interface RequestWithTenant extends Request {
   saasOwner?: SaasOwnerRecord;
 }
 
-export function extractSaasOwnerToken(req: Request): string | null {
-  if (req.cookies && req.cookies.solarurja_saas_session) {
-    const val = String(req.cookies.solarurja_saas_session).trim();
-    if (val && val !== 'null' && val !== 'undefined') return val;
-  }
-  if (req.cookies && req.cookies.solarurja_saas_session_lax) {
-    const val = String(req.cookies.solarurja_saas_session_lax).trim();
-    if (val && val !== 'null' && val !== 'undefined') return val;
-  }
-  if (req.headers.cookie) {
-    const m1 = req.headers.cookie.match(/(?:^|;\s*)solarurja_saas_session=([^;]*)/);
-    if (m1?.[1]) {
-      const dec = decodeURIComponent(m1[1].trim());
-      if (dec && dec !== 'null' && dec !== 'undefined') return dec;
-    }
-    const m2 = req.headers.cookie.match(/(?:^|;\s*)solarurja_saas_session_lax=([^;]*)/);
-    if (m2?.[1]) {
-      const dec = decodeURIComponent(m2[1].trim());
-      if (dec && dec !== 'null' && dec !== 'undefined') return dec;
-    }
-  }
-  const authHeader = req.headers.authorization;
-  if (authHeader) {
-    const h = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-    if (h && h !== 'null' && h !== 'undefined') return h;
-  }
-  const xSaas = req.headers['x-saas-token'];
-  if (typeof xSaas === 'string' && xSaas.trim()) return xSaas.trim();
-  return null;
+function isValidTokenCandidate(val: unknown): val is string {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  return Boolean(trimmed && trimmed !== 'null' && trimmed !== 'undefined');
 }
 
-export function extractTenantToken(req: Request): string | null {
-  const cookieKeys = [
-    'solarurja_tenant_session',
-    'solarurja_tenant_session_lax',
-    'rejoysolar_session',
-    'rejoysolar_session_lax'
-  ];
-  for (const key of cookieKeys) {
-    const val = req.cookies?.[key];
-    if (val) {
-      const clean = String(val).trim();
-      if (clean && clean !== 'null' && clean !== 'undefined') return clean;
-    }
-  }
-  if (req.headers.cookie) {
-    for (const key of [...cookieKeys, 'rejoysolar_auth_token']) {
-      const regex = new RegExp(`(?:^|;\\s*)${key}=([^;]*)`);
-      const m = req.headers.cookie.match(regex);
-      if (m?.[1]) {
+function readRawCookieValues(cookieHeader: string | undefined, key: string): string[] {
+  if (!cookieHeader) return [];
+  const results: string[] = [];
+  const regex = new RegExp(`(?:^|;\\s*)${key}=([^;]*)`, 'g');
+  let m: RegExpExecArray | null;
+  while ((m = regex.exec(cookieHeader)) !== null) {
+    if (m[1]) {
+      try {
         const dec = decodeURIComponent(m[1].trim());
-        if (dec && dec !== 'null' && dec !== 'undefined') return dec;
+        if (isValidTokenCandidate(dec)) results.push(dec);
+      } catch {
+        const raw = m[1].trim();
+        if (isValidTokenCandidate(raw)) results.push(raw);
       }
     }
   }
+  return results;
+}
+
+export function extractSaasOwnerTokens(req: Request): string[] {
+  const seen = new Set<string>();
+  const add = (val: unknown) => {
+    if (isValidTokenCandidate(val)) {
+      seen.add(val.trim());
+    }
+  };
+
+  // Explicit header token (for programmatic / post-login in-memory calls)
   const authHeader = req.headers.authorization;
-  if (authHeader) {
-    const h = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
-    if (h && h !== 'null' && h !== 'undefined') return h;
+  if (typeof authHeader === 'string') {
+    add(authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader);
   }
-  const xAuth = (req.headers['x-auth-token'] as string) || (req.headers['x-session-token'] as string);
-  if (xAuth && typeof xAuth === 'string') {
-    const val = xAuth.trim();
-    if (val && val !== 'null' && val !== 'undefined') return val;
+  add(req.headers['x-saas-token']);
+
+  // First-party Lax cookie preferred over legacy/partitioned cookie, then raw Cookie header fallback
+  add(req.cookies?.solarurja_saas_session_lax);
+  add(req.cookies?.solarurja_saas_session);
+  for (const v of readRawCookieValues(req.headers.cookie, 'solarurja_saas_session_lax')) add(v);
+  for (const v of readRawCookieValues(req.headers.cookie, 'solarurja_saas_session')) add(v);
+
+  return Array.from(seen);
+}
+
+export function extractSaasOwnerToken(req: Request): string | null {
+  return extractSaasOwnerTokens(req)[0] || null;
+}
+
+export function extractTenantTokens(req: Request): string[] {
+  const seen = new Set<string>();
+  const add = (val: unknown) => {
+    if (isValidTokenCandidate(val)) {
+      seen.add(val.trim());
+    }
+  };
+
+  // Explicit Bearer / header token if supplied by API client
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader === 'string') {
+    add(authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader);
   }
-  return null;
+  add(req.headers['x-auth-token']);
+  add(req.headers['x-session-token']);
+
+  // HttpOnly session cookies (essential on page refresh when JS memory token is null)
+  const cookieKeys = [
+    'solarurja_tenant_session_lax',
+    'solarurja_tenant_session',
+    'rejoysolar_session_lax',
+    'rejoysolar_session'
+  ];
+  for (const key of cookieKeys) {
+    add(req.cookies?.[key]);
+  }
+  for (const key of [...cookieKeys, 'rejoysolar_auth_token']) {
+    for (const v of readRawCookieValues(req.headers.cookie, key)) {
+      add(v);
+    }
+  }
+
+  return Array.from(seen);
+}
+
+export function extractTenantToken(req: Request): string | null {
+  return extractTenantTokens(req)[0] || null;
 }
 
 /**
@@ -139,8 +163,8 @@ export async function requireSaasOwner(req: RequestWithTenant, res: Response, ne
       return;
     }
 
-    const token = extractSaasOwnerToken(req);
-    if (!token) {
+    const tokens = extractSaasOwnerTokens(req);
+    if (tokens.length === 0) {
       res.status(401).json({
         success: false,
         code: 'SAAS_AUTH_REQUIRED',
@@ -149,18 +173,21 @@ export async function requireSaasOwner(req: RequestWithTenant, res: Response, ne
       return;
     }
 
-    const check = await saasService.validateOwnerSession(token);
-    if (!check.valid || !check.owner) {
-      res.status(401).json({
-        success: false,
-        code: 'SAAS_SESSION_INVALID',
-        message: 'SaaS Owner session expired or invalid.'
-      });
-      return;
+    for (const token of tokens) {
+      const check = await saasService.validateOwnerSession(token);
+      if (check.valid && check.owner) {
+        req.saasOwner = check.owner;
+        next();
+        return;
+      }
     }
 
-    req.saasOwner = check.owner;
-    next();
+    res.status(401).json({
+      success: false,
+      code: 'SAAS_SESSION_INVALID',
+      message: 'SaaS Owner session expired or invalid.'
+    });
+    return;
   } catch (err: any) {
     const errCode = String(err?.code || '').toUpperCase();
     const isUnavailable =
