@@ -493,14 +493,24 @@ function sendApiError(res: Response, err: any, fallbackMessage: string, extra?: 
 // ==========================================================
 
 // DB Status & Diagnostics (Admin Only)
-apiRouter.get('/db/status', requireAdminOnly, (_req: Request, res: Response) => {
+apiRouter.get('/db/status', requireAdminOnly, (req: Request, res: Response) => {
   try {
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
     const status = dbManager.getStatus();
+    const isPrimaryTenant = tenantId === DEFAULT_TENANT_ID;
     res.json({
       success: true,
       ...status,
+      ...(isPrimaryTenant ? {} : {
+        host: 'managed-multi-tenant-cluster',
+        port: 3306,
+        user: 'tenant-isolated',
+        database: `solarurja_tenant_${tenantId}`
+      }),
       message: status.connected
-        ? `Connected to MySQL database "${status.database}" on ${status.host}:${status.port}`
+        ? (isPrimaryTenant
+            ? `Connected to MySQL database "${status.database}" on ${status.host}:${status.port}`
+            : `Connected to isolated multi-tenant MySQL workspace (${tenantId}).`)
         : `MySQL database connection failed or disconnected.`,
       tables: [
         'solar_users', 'solar_customers', 'solar_leads', 'solar_projects',
@@ -520,9 +530,18 @@ apiRouter.get('/db/status', requireAdminOnly, (_req: Request, res: Response) => 
   }
 });
 
-// Test custom MySQL connection (Admin Only; never leaks env password to custom target)
+// Test custom MySQL connection (Primary Tenant Admin Only; never exposes cluster probing to client tenants)
 apiRouter.post('/db/test-connection', requireAdminOnly, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    if (tenantId !== DEFAULT_TENANT_ID) {
+      res.status(403).json({
+        success: false,
+        code: 'TENANT_DB_RESTRICTED',
+        message: 'Infrastructure database connection testing is restricted to the primary Solar Urja platform administrator.'
+      });
+      return;
+    }
     const { host, port, user, password, database } = req.body || {};
     const hasCustomTarget = Boolean(host || user || database);
     const envConfig = getDbConfigFromEnv();
@@ -543,9 +562,18 @@ apiRouter.post('/db/test-connection', requireAdminOnly, async (req: Request, res
   }
 });
 
-// Push schema and migrate all existing data (Protected)
+// Push schema and migrate all existing data (Primary Tenant Admin Only)
 apiRouter.post('/db/migrate', checkAdminAuth, async (req: Request, res: Response) => {
   try {
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    if (tenantId !== DEFAULT_TENANT_ID) {
+      res.status(403).json({
+        success: false,
+        code: 'TENANT_DB_RESTRICTED',
+        message: 'Schema migrations are managed centrally by the Solar Urja SaaS Control Plane.'
+      });
+      return;
+    }
     const customConfig = req.body || {};
     const result = await dbManager.runFullMigration(customConfig);
     res.json(result);
@@ -554,7 +582,7 @@ apiRouter.post('/db/migrate', checkAdminAuth, async (req: Request, res: Response
   }
 });
 
-// Secure ERP data wipe with automatic pre-wipe database backup (Protected)
+// Secure ERP data wipe with automatic pre-wipe tenant-scoped backup (Protected)
 apiRouter.post('/db/wipe', checkAdminAuth, async (req: Request, res: Response) => {
   try {
     const { confirmation } = req.body || {};
@@ -572,8 +600,17 @@ apiRouter.post('/db/wipe', checkAdminAuth, async (req: Request, res: Response) =
   }
 });
 
-// Download standalone SQL database dump (Protected)
-apiRouter.get(['/db/dump.sql', '/db/export-sql'], checkAdminAuth, (_req: Request, res: Response) => {
+// Download standalone SQL database dump (Primary Tenant Admin Only)
+apiRouter.get(['/db/dump.sql', '/db/export-sql'], checkAdminAuth, (req: Request, res: Response) => {
+  const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+  if (tenantId !== DEFAULT_TENANT_ID) {
+    res.status(403).json({
+      success: false,
+      code: 'TENANT_DB_RESTRICTED',
+      message: 'Global SQL database dump export is restricted. Request a tenant-scoped backup from your Solar Urja SaaS Administrator.'
+    });
+    return;
+  }
   const dumpPath = path.join(process.cwd(), 'database.sql');
   if (fs.existsSync(dumpPath)) {
     res.setHeader('Content-Type', 'application/sql');

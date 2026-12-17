@@ -1477,7 +1477,83 @@ class MockStore {
     return all;
   };
 
-  public backupAndWipeData = async (_confirmation: string) => ({ success: true, message: 'In-memory mock store reset.' });
+  public exportWorkspaceBackup = (tenantId: string): Record<string, any> => {
+    const ws = this.getWorkspace(tenantId);
+    const serialized: Record<string, any> = {};
+    for (const [key, val] of Object.entries(ws)) {
+      if (val instanceof Map) {
+        serialized[key] = Object.fromEntries(val.entries());
+      } else {
+        serialized[key] = JSON.parse(JSON.stringify(val));
+      }
+    }
+    return serialized;
+  };
+
+  public restoreWorkspaceBackup = (tenantId: string, snapshot: Record<string, any>): { restoredCollections: number; totalRecords: number } => {
+    if (!snapshot || typeof snapshot !== 'object') {
+      throw Object.assign(new Error('Invalid workspace backup payload.'), { statusCode: 400 });
+    }
+    const ws = this.getWorkspace(tenantId);
+    let restoredCollections = 0;
+    let totalRecords = 0;
+    const preservedKeys = new Set(['tenantId']);
+
+    for (const [key, currentVal] of Object.entries(ws)) {
+      if (preservedKeys.has(key) || !(key in snapshot)) continue;
+      const incoming = snapshot[key];
+      if (currentVal instanceof Map && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+        (ws as any)[key] = new Map(Object.entries(incoming));
+        restoredCollections++;
+        totalRecords += Object.keys(incoming).length;
+      } else if (Array.isArray(currentVal) && Array.isArray(incoming)) {
+        (ws as any)[key] = JSON.parse(JSON.stringify(incoming));
+        restoredCollections++;
+        totalRecords += incoming.length;
+      } else if (currentVal && typeof currentVal === 'object' && incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+        (ws as any)[key] = JSON.parse(JSON.stringify(incoming));
+        restoredCollections++;
+        totalRecords += 1;
+      }
+    }
+    return { restoredCollections, totalRecords };
+  };
+
+  public backupAndWipeData = async (confirmation: string) => {
+    if (confirmation !== 'CONFIRM_WIPE_ERP_DATA') {
+      throw new Error('Explicit confirmation code "CONFIRM_WIPE_ERP_DATA" is required to proceed.');
+    }
+    const ws = this.getWorkspace();
+    const wipeKeys: Array<keyof TenantWorkspace> = [
+      'customers', 'leads', 'projects', 'payments', 'expenses',
+      'products', 'product_packages', 'vendors', 'purchase_orders',
+      'sales_invoices', 'vendor_sales_invoices', 'sales_returns', 'purchase_returns',
+      'attendance', 'payslips', 'holidays', 'quotations', 'surveys', 'boms',
+      'warehouses', 'stock_movements', 'stock_audits', 'service_tickets',
+      'service_ticket_history', 'amc_contracts', 'notifications', 'leaves',
+      'work_sessions', 'workforce_locations', 'workforce_history', 'acl_audit_logs',
+      'accJournals', 'accBankTransfers', 'accBankReconciliations',
+      'accVendorBills', 'accVendorPayments', 'accTdsEntries', 'accBudgets',
+      'accFixedAssets', 'accDepLogs', 'accAuditLogs', 'accCreditors', 'accSuspenseEntries'
+    ];
+    let recordsWiped = 0;
+    for (const k of wipeKeys) {
+      const arr = ws[k];
+      if (Array.isArray(arr)) {
+        recordsWiped += arr.length;
+        (ws as any)[k] = [];
+      }
+    }
+    return {
+      success: true,
+      backupFile: `memory://${ws.tenantId}_${Date.now()}.json`,
+      affectedTables: wipeKeys as string[],
+      affectedBrowserKeys: [],
+      preservedTables: ['users', 'employees', 'settings', 'acl_config'],
+      recordsWiped,
+      message: `Cleared ${recordsWiped} business records for tenant "${ws.tenantId}". Administrative users and settings preserved; other tenants unaffected.`
+    };
+  };
   public runFullMigration = async () => ({ success: true, message: 'In-memory mock mode active (no MySQL migration needed).', tablesCount: 28 });
 
   // Accounting service mock handlers

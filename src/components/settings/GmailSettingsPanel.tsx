@@ -60,7 +60,7 @@ export const GmailSettingsPanel: React.FC = () => {
     setSmtpHost(info.smtpHost || 'smtp.gmail.com');
     setSmtpPort(info.smtpPort || (info.smtpSecurity === 'SSL' ? 465 : 587));
     setSmtpSecurity(info.smtpSecurity === 'SSL' ? 'SSL' : 'TLS');
-    setSenderName(info.senderName || 'Rejoy Solar ERP');
+    setSenderName(info.senderName || 'Solar Urja ERP');
     setEnabled(info.enabled !== false);
     setAppPassword('');
     setTestRecipient(prev => prev || info.gmailAddress || currentUser?.email || '');
@@ -143,7 +143,7 @@ export const GmailSettingsPanel: React.FC = () => {
         smtpHost: smtpHost.trim() || 'smtp.gmail.com',
         smtpPort: Number(smtpPort) || (smtpSecurity === 'SSL' ? 465 : 587),
         smtpSecurity,
-        senderName: senderName.trim() || 'Rejoy Solar ERP',
+        senderName: senderName.trim() || 'Solar Urja ERP',
         enabled
       });
       applyServerSettings(res.data);
@@ -186,7 +186,7 @@ export const GmailSettingsPanel: React.FC = () => {
         smtpHost: smtpHost.trim() || 'smtp.gmail.com',
         smtpPort: Number(smtpPort) || (smtpSecurity === 'SSL' ? 465 : 587),
         smtpSecurity,
-        senderName: senderName.trim() || 'Rejoy Solar ERP'
+        senderName: senderName.trim() || 'Solar Urja ERP'
       });
       if (res.data?.settings) {
         setSavedMeta(res.data.settings);

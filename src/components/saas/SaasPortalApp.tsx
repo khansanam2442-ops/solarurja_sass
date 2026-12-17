@@ -28,7 +28,9 @@ import {
   Eye,
   Clock,
   ArrowUpRight,
-  Check
+  Check,
+  Download,
+  Upload
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import {
@@ -114,6 +116,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [viewingInvoice, setViewingInvoice] = useState<SaasInvoice | null>(null);
   const [paymentModalInvoice, setPaymentModalInvoice] = useState<SaasInvoice | null>(null);
   const [editingTicket, setEditingTicket] = useState<SaasSupportTicket | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const notify = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ text, type });
@@ -163,6 +166,45 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       setDetailTenantId(null);
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleDownloadTenantBackup = async (tenantId: string, subdomain: string) => {
+    setBackupBusy(true);
+    try {
+      const backup = await apiClient.exportSaasTenantBackup(tenantId);
+      const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `solarurja_${subdomain || tenantId}_backup_${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      notify(`Tenant backup exported (${backup.totalRecords || 0} records).`);
+      await openTenantDetail(tenantId);
+    } catch (err: any) {
+      notify(err.message || 'Failed to export tenant backup.', 'error');
+    } finally {
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestoreTenantBackup = async (tenantId: string, file: File) => {
+    setBackupBusy(true);
+    try {
+      const raw = await file.text();
+      const parsed = JSON.parse(raw);
+      const payload = parsed?.data?.format ? parsed.data : parsed;
+      const res = await apiClient.restoreSaasTenantBackup(tenantId, payload);
+      notify(`Backup restored cleanly (${res.totalRecords} records across ${res.restoredTables} collections).`);
+      await openTenantDetail(tenantId);
+      await loadAll(true);
+    } catch (err: any) {
+      notify(err.message || 'Failed to restore tenant backup.', 'error');
+    } finally {
+      setBackupBusy(false);
     }
   };
 
@@ -1286,6 +1328,41 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                   <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
                     <p className="text-slate-400 font-semibold">ERP Invoices</p>
                     <p className="font-black text-slate-900 mt-0.5">{detailData.usage?.invoicesCount || 0}</p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl p-3">
+                  <div>
+                    <p className="font-bold text-slate-800">Tenant Point-in-Time Backup & Recovery</p>
+                    <p className="text-[11px] text-slate-500">
+                      Download isolated JSON backup or restore this tenant workspace without affecting other tenants.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={backupBusy}
+                      onClick={() => handleDownloadTenantBackup(detailData.id, detailData.subdomain)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download Backup</span>
+                    </button>
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-bold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{backupBusy ? 'Working...' : 'Restore JSON'}</span>
+                      <input
+                        type="file"
+                        accept="application/json,.json"
+                        disabled={backupBusy}
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          e.target.value = '';
+                          if (f) void handleRestoreTenantBackup(detailData.id, f);
+                        }}
+                      />
+                    </label>
                   </div>
                 </div>
 

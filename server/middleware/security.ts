@@ -70,6 +70,26 @@ export function requireGlobalApiAuth(req: Request, res: Response, next: NextFunc
       });
       return;
     }
+    if (reason === 'TENANT_MISMATCH') {
+      res.status(403).json({
+        success: false,
+        code: 'TENANT_MISMATCH',
+        ...(requestId ? { requestId } : {}),
+        error: 'Cross-tenant access denied: Session belongs to a different tenant workspace.',
+        message: 'Cross-tenant access denied: Session belongs to a different tenant workspace.'
+      });
+      return;
+    }
+    if (reason === 'SAAS_TOKEN_ON_TENANT') {
+      res.status(403).json({
+        success: false,
+        code: 'SAAS_TOKEN_ON_TENANT',
+        ...(requestId ? { requestId } : {}),
+        error: 'SaaS Owner control-plane tokens cannot be used on tenant ERP APIs.',
+        message: 'SaaS Owner control-plane tokens cannot be used on tenant ERP APIs.'
+      });
+      return;
+    }
     res.status(401).json({
       success: false,
       code: 'AUTH_REQUIRED',

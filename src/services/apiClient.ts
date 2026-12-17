@@ -3622,6 +3622,20 @@ class ApiClient {
     });
     return await this.handleResponse(res);
   }
+
+  async exportSaasTenantBackup(tenantId: string): Promise<any> {
+    const res = await this.saasRequest(`/tenants/${encodeURIComponent(tenantId)}/backup`);
+    return await this.handleResponse(res);
+  }
+
+  async restoreSaasTenantBackup(tenantId: string, backup: any): Promise<{ restoredTables: number; totalRecords: number }> {
+    const res = await this.saasRequest(`/tenants/${encodeURIComponent(tenantId)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ backup })
+    });
+    return await this.handleResponse(res);
+  }
 }
 
 export interface EmailSettingsInfo {

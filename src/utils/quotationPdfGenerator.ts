@@ -125,7 +125,7 @@ export function drawDynamicWatermark(
  * Applies a consistent, semi-transparent watermark overlay across all pages
  * of the quotation using dynamically scaled canvas-based overlay or GState vector layering.
  * Inspects each individual page's dimensions and orientation to ensure
- * 'Rejoy Solar Power' text remains perfectly centered and proportionally scaled.
+ * 'Solar Urja ERP' watermark text remains perfectly centered and proportionally scaled.
  */
 export function applyWatermarkOverlayToDoc(
   doc: jsPDF,

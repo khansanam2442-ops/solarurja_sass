@@ -53,17 +53,17 @@ saasRouter.post('/auth/register', authRateLimiter, async (req: Request, res: Res
     }
 
     const actorToken = extractSaasOwnerToken(req);
-    let authenticatedOwner = false;
+    let callerOwner = null;
     if (actorToken) {
       const check = await saasService.validateOwnerSession(actorToken);
       if (check.valid && check.owner) {
-        authenticatedOwner = true;
+        callerOwner = check.owner;
       }
     }
 
     const { owner, sessionToken } = await saasService.registerOwner(
       { name, email, password, phone },
-      authenticatedOwner,
+      callerOwner,
       { ip: req.ip, userAgent: req.headers['user-agent'] }
     );
     authService.setSaasSessionCookie(res, req, sessionToken);
@@ -312,6 +312,32 @@ saasRouter.get('/tenants/:id/usage', async (req: Request, res: Response) => {
     res.json({ success: true, data: usage });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to calculate tenant usage.');
+  }
+});
+
+saasRouter.get('/tenants/:id/backup', async (req: RequestWithTenant, res: Response) => {
+  try {
+    const backup = await saasService.exportTenantBackup(req.params.id, req.saasOwner);
+    const filename = `solarurja_${backup.tenant.subdomain || backup.tenant.id}_backup_${new Date().toISOString().slice(0, 10)}.json`;
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.json({ success: true, data: backup });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to export tenant backup.');
+  }
+});
+
+saasRouter.post('/tenants/:id/restore', async (req: RequestWithTenant, res: Response) => {
+  try {
+    const backupPayload = req.body?.backup || req.body?.data || req.body;
+    const result = await saasService.restoreTenantBackup(req.params.id, backupPayload, req.saasOwner);
+    res.json({
+      success: true,
+      data: result,
+      message: `Restored ${result.totalRecords} records across ${result.restoredTables} collections cleanly.`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to restore tenant backup.');
   }
 });
 

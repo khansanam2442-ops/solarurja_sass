@@ -12,7 +12,7 @@ import { authService } from './services/authService';
 import { accountingService } from './services/accountingService';
 import { ensureMultiTenantSchema } from './migrations/multiTenantMigration';
 import { wrapPoolWithTenantIsolation } from './utils/tenantSqlProxy';
-import { DEFAULT_TENANT_ID, runWithTenantContext } from './utils/tenantRequestContext';
+import { DEFAULT_TENANT_ID, getCurrentTenantId, runWithTenantContext } from './utils/tenantRequestContext';
 import {
   filterExpensesForActor,
   filterNotificationsForActor,
@@ -16569,21 +16569,24 @@ class MySqlDatabaseManager {
       'solar_erp_warehouses_v2', 'solar_erp_stock_audits_v2', 'solar_erp_acl_audit_logs_v2'
     ];
 
-    // 1. Create SQL Backup
+    const tenantId = getCurrentTenantId();
+    const safeTenantSlug = tenantId.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+    // 1. Create Tenant-Scoped SQL Backup
     const backupDir = path.join(process.cwd(), 'backups');
     if (!fs.existsSync(backupDir)) {
       fs.mkdirSync(backupDir, { recursive: true });
     }
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupFileName = `solarurja_erp_backup_${timestamp}.sql`;
+    const backupFileName = `solarurja_${safeTenantSlug}_backup_${timestamp}.sql`;
     const backupFilePath = path.join(backupDir, backupFileName);
 
-    let backupSql = `-- Solar Urja ERP Database Backup\n-- Created: ${new Date().toISOString()}\n-- Database: ${this.config.database}\n\nSET FOREIGN_KEY_CHECKS = 0;\n\n`;
+    let backupSql = `-- Solar Urja ERP Tenant Database Backup\n-- Tenant ID: ${tenantId}\n-- Created: ${new Date().toISOString()}\n-- Database: ${this.config.database}\n\nSET FOREIGN_KEY_CHECKS = 0;\n\n`;
 
     const allTables = [...businessTables, ...preservedTables];
     for (const table of allTables) {
       try {
-        const [rows]: any = await this.pool!.query(`SELECT * FROM \`${table}\``);
+        const [rows]: any = await this.pool!.query(`SELECT * FROM \`${table}\` WHERE \`tenant_id\` = ?`, [tenantId]);
         if (Array.isArray(rows) && rows.length > 0) {
           backupSql += `-- Data for ${table} (${rows.length} rows)\n`;
           for (const row of rows) {
@@ -16605,33 +16608,40 @@ class MySqlDatabaseManager {
     backupSql += `SET FOREIGN_KEY_CHECKS = 1;\n`;
     fs.writeFileSync(backupFilePath, backupSql, 'utf-8');
 
-    // 2. Clear business data in MySQL
+    // 2. Clear business data strictly for current tenant in MySQL
     let totalRowsWiped = 0;
     await this.pool!.query('SET FOREIGN_KEY_CHECKS = 0');
     for (const tbl of businessTables) {
       try {
-        const [cntRes]: any = await this.pool!.query(`SELECT COUNT(*) as cnt FROM \`${tbl}\``);
+        const [cntRes]: any = await this.pool!.query(`SELECT COUNT(*) as cnt FROM \`${tbl}\` WHERE \`tenant_id\` = ?`, [tenantId]);
         const count = cntRes && cntRes[0] ? Number(cntRes[0].cnt) : 0;
         totalRowsWiped += count;
-        await this.pool!.query(`DELETE FROM \`${tbl}\``);
+        await this.pool!.query(`DELETE FROM \`${tbl}\` WHERE \`tenant_id\` = ?`, [tenantId]);
       } catch (e: any) {
         console.warn(`[Wipe] Notice on table ${tbl}:`, e?.message);
       }
     }
     await this.pool!.query('SET FOREIGN_KEY_CHECKS = 1');
 
-    // 3. Clear in-memory collections (except preserved ones)
-    for (const [key] of this.collections.entries()) {
+    // 3. Clear shared collections cache only for default tenant or filter rows by tenantId
+    for (const [key, list] of this.collections.entries()) {
       if (key !== 'users' && key !== 'acl_config' && key !== 'settings') {
-        this.collections.set(key, []);
+        if (Array.isArray(list)) {
+          this.collections.set(
+            key,
+            list.filter((row: any) => String(row?.tenant_id || row?.tenantId || DEFAULT_TENANT_ID) !== tenantId)
+          );
+        } else {
+          this.collections.set(key, []);
+        }
       }
     }
-    this.saveDiskSnapshot();
-
-    // 4. Remove local JSON cache if exists
-    const cacheFile = path.join(process.cwd(), '.erp_database_cache.json');
-    if (fs.existsSync(cacheFile)) {
-      try { fs.unlinkSync(cacheFile); } catch {}
+    if (tenantId === DEFAULT_TENANT_ID) {
+      this.saveDiskSnapshot();
+      const cacheFile = path.join(process.cwd(), '.erp_database_cache.json');
+      if (fs.existsSync(cacheFile)) {
+        try { fs.unlinkSync(cacheFile); } catch {}
+      }
     }
 
     return {
@@ -16641,7 +16651,7 @@ class MySqlDatabaseManager {
       affectedBrowserKeys,
       preservedTables,
       recordsWiped: totalRowsWiped,
-      message: `Successfully created backup (${backupFileName}) and cleared ${totalRowsWiped} records across ${businessTables.length} tables. Schema and administrative accounts preserved.`
+      message: `Successfully created tenant backup (${backupFileName}) and cleared ${totalRowsWiped} records for tenant "${tenantId}". Schema, administrative accounts, and other tenants preserved.`
     };
   }
 

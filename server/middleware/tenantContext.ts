@@ -220,8 +220,14 @@ export async function enforceTenantUserLimit(req: RequestWithTenant, res: Respon
       next();
       return;
     }
-    // Updates to existing users do not consume a new seat
-    const isCreate = !req.body?.id || req.method === 'POST';
+    // Updates to existing users in this tenant do not consume a new seat
+    let isCreate = req.method === 'POST';
+    if (req.method !== 'POST' && req.body?.id) {
+      isCreate = false;
+    } else if (req.body?.id) {
+      const alreadyExists = await saasService.tenantHasUser(ctx.tenantId, String(req.body.id), req.body?.email ? String(req.body.email) : undefined);
+      if (alreadyExists) isCreate = false;
+    }
     if (!isCreate) {
       next();
       return;

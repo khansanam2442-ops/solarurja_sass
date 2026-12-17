@@ -15,6 +15,7 @@ import { apiRouter, extractSessionToken, isCustomerUser } from './routes/apiRout
 import { dbManager } from './mysqlDatabase';
 import { authService } from './services/authService';
 import { accountingService } from './services/accountingService';
+import { saasService } from './services/saasService';
 import { isOpaqueSessionToken, isTokenRevoked, verifyToken } from './services/tokenService';
 import { isSelfWorkforceTarget, scrubClientErrorMessage } from './middleware/security';
 import { DEFAULT_TENANT_ID, getCurrentTenantId, runWithTenantContext } from './utils/tenantRequestContext';
@@ -24,6 +25,8 @@ import {
   portalContextMiddleware,
   RequestWithTenant
 } from './middleware/tenantContext';
+
+let expirySchedulerStarted = false;
 
 function cleanEnv(val?: string | null): string {
   if (!val) return '';
@@ -138,12 +141,13 @@ async function createServerApp(httpServer?: http.Server) {
       }
     });
 
-    const allowedEnvOrigins = new Set(
-      String(process.env.ALLOWED_ORIGINS || '')
-        .split(',')
-        .map(s => s.trim().replace(/\/+$/, '').toLowerCase())
-        .filter(Boolean)
-    );
+    const rawAllowedOrigins = String(process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map(s => s.trim().replace(/\/+$/, '').toLowerCase())
+      .filter(Boolean);
+    const allowedEnvOrigins = new Set(rawAllowedOrigins.filter(o => !o.includes('*')));
+    const allowedWildcardPatterns = rawAllowedOrigins.filter(o => o.includes('*'));
+    const configuredMainDomain = saasService.getMainDomain();
 
     const resolveOriginAllowed = (rawOrigin: string | undefined): boolean => {
       if (!rawOrigin) return false;
@@ -152,6 +156,31 @@ async function createServerApp(httpServer?: http.Server) {
       try {
         const parsed = new URL(rawOrigin);
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+        const hostname = parsed.hostname.toLowerCase();
+
+        // Support wildcard patterns in ALLOWED_ORIGINS such as https://*.solarurja.com or *.solarurja.com
+        for (const pat of allowedWildcardPatterns) {
+          const schemeSplit = pat.split('://');
+          const patScheme = schemeSplit.length === 2 ? `${schemeSplit[0]}:` : null;
+          const patHost = schemeSplit.length === 2 ? schemeSplit[1] : schemeSplit[0];
+          if (patScheme && parsed.protocol !== patScheme) continue;
+          if (patHost.startsWith('*.')) {
+            const baseDomain = patHost.slice(2).split(':')[0];
+            if (hostname === baseDomain || hostname.endsWith(`.${baseDomain}`)) {
+              return true;
+            }
+          }
+        }
+
+        // Same configured MAIN_DOMAIN or subdomain of MAIN_DOMAIN
+        if (
+          configuredMainDomain &&
+          (hostname === configuredMainDomain || hostname.endsWith(`.${configuredMainDomain}`)) &&
+          (parsed.protocol === 'https:' || process.env.NODE_ENV !== 'production')
+        ) {
+          return true;
+        }
+
         const reqHosts = [
           String(req.headers.host || '').split(',')[0].trim().toLowerCase()
         ].filter(Boolean);
@@ -160,7 +189,7 @@ async function createServerApp(httpServer?: http.Server) {
         }
         if (
           process.env.NODE_ENV !== 'production' &&
-          (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')
+          (hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.localhost'))
         ) {
           return true;
         }
@@ -1790,6 +1819,20 @@ async function createServerApp(httpServer?: http.Server) {
 
   // Final safety error handler so no unhandled error ever emits Express default HTML 500 on API/JSON requests
   app.use(jsonApiErrorHandler);
+
+  // Automatic subscription expiry & grace-period notification scheduler (runs once shortly after boot, then every 6 hours)
+  if (!expirySchedulerStarted) {
+    expirySchedulerStarted = true;
+    const runScanSafe = () => {
+      saasService.runExpiryNotificationScan().catch((err) => {
+        console.warn('[SaaS Expiry Scheduler] Scan notice:', err?.message || err);
+      });
+    };
+    const bootTimer = setTimeout(runScanSafe, 15_000);
+    if (typeof bootTimer.unref === 'function') bootTimer.unref();
+    const intervalTimer = setInterval(runScanSafe, 6 * 60 * 60 * 1000);
+    if (typeof intervalTimer.unref === 'function') intervalTimer.unref();
+  }
 
   return app;
 }

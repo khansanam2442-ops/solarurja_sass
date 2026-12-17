@@ -29,7 +29,7 @@ This guide details production deployment for **Solar Urja ERP**, a multi-tenant 
    mysql -u "$DB_USER" -p "$DB_NAME" < database.sql
    mysql -u "$DB_USER" -p "$DB_NAME" < migrations/2026_12_16_multi_tenant_saas.sql
    ```
-3. Legacy business records (customers, projects, invoices, employees, users, accounting) are non-destructively assigned to the initial default tenant (`tenant_id = 'default'`, subdomain `default`) without overwriting or deleting existing rows.
+3. Legacy business records (customers, projects, invoices, employees, users, accounting) are non-destructively assigned to the initial default tenant (`tenant_id = 'tenant-default'`, subdomain `default`) without overwriting or deleting existing rows.
 
 ---
 
@@ -53,7 +53,7 @@ EMAIL_ENCRYPTION_KEY=<64_CHAR_RANDOM_HEX_KEY>
 ALLOWED_ORIGINS=https://solarurja.com,https://www.solarurja.com,https://*.solarurja.com
 ```
 
-> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/middleware/security.ts` as well as same-domain subdomain origins.
+> **Note**: `ALLOWED_ORIGINS` supports `*.solarurja.com` wildcard origin matching in `server/serverApp.ts` as well as same-domain subdomain origins.
 
 ---
 

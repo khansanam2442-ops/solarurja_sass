@@ -22,6 +22,7 @@ import {
   runWithTenantContext
 } from '../utils/tenantRequestContext';
 import { wrapPoolWithTenantIsolation } from '../utils/tenantSqlProxy';
+import { ALL_SOLAR_ERP_TABLES } from '../migrations/multiTenantMigration';
 import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
 
 export const ALL_ERP_MODULES = [
@@ -647,7 +648,8 @@ class SaasService {
 
   public async registerOwner(
     data: { name: string; email: string; password: string; phone?: string },
-    callerOwner?: SaasOwnerRecord | null
+    callerOwner?: SaasOwnerRecord | null,
+    clientInfo?: { ip?: string; userAgent?: string }
   ): Promise<{ owner: SaasOwnerRecord; sessionToken: string }> {
     const cleanName = String(data.name || '').trim();
     const cleanEmail = String(data.email || '').trim().toLowerCase();
@@ -686,7 +688,7 @@ class SaasService {
         'INSERT INTO `saas_owners` (`id`, `name`, `email`, `password_hash`, `role`, `phone`, `status`, `last_login_at`) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
         [owner.id, owner.name, owner.email, passwordHash, owner.role, owner.phone, owner.status]
       );
-      const sessionToken = await this.createOwnerSession(owner);
+      const sessionToken = await this.createOwnerSession(owner, clientInfo);
       await this.appendAuditLog({
         actorScope: 'SAAS_OWNER',
         actorId: owner.id,
@@ -702,7 +704,7 @@ class SaasService {
       throw Object.assign(new Error('A SaaS Owner account with this email already exists.'), { statusCode: 409 });
     }
     this.memOwners.push({ ...owner, passwordHash, failedLoginAttempts: 0 });
-    const sessionToken = await this.createOwnerSession(owner);
+    const sessionToken = await this.createOwnerSession(owner, clientInfo);
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: owner.id,
@@ -1949,41 +1951,277 @@ class SaasService {
     };
   }
 
+  public async tenantHasUser(tenantId: string, userId?: string, email?: string): Promise<boolean> {
+    const cleanId = String(userId || '').trim();
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    if (!cleanId && !cleanEmail) return false;
+    const pool = this.getRawPool();
+    if (pool) {
+      try {
+        const [rows]: any = await pool.query(
+          'SELECT `id` FROM `solar_users` WHERE `tenant_id` = ? AND (`id` = ? OR LOWER(`email`) = ?) LIMIT 1',
+          [tenantId, cleanId || '__none__', cleanEmail || '__none__']
+        );
+        return Array.isArray(rows) && rows.length > 0;
+      } catch {
+        return false;
+      }
+    }
+    const ws = mockStore.getWorkspace(tenantId);
+    return ws.users.some(
+      (u) => (cleanId && String(u.id || '').trim() === cleanId) || (cleanEmail && String(u.email || '').trim().toLowerCase() === cleanEmail)
+    );
+  }
+
   public async runExpiryNotificationScan(): Promise<{ notificationsCreated: number; expiringSoon: number; expired: number }> {
     const tenants = await this.listTenants();
+    const existingNotifications = await this.listNotifications();
+    const todayPrefix = new Date().toISOString().slice(0, 10);
+    const seenToday = new Set(
+      existingNotifications
+        .filter((n) => String(n.createdAt || '').slice(0, 10) === todayPrefix)
+        .map((n) => `${n.tenantId}:${n.notificationType}`)
+    );
+
     let notificationsCreated = 0;
     let expiringSoon = 0;
     let expired = 0;
+    const pool = this.getRawPool();
 
     for (const t of tenants) {
       if (t.status === 'DEACTIVATED') continue;
       if (t.subscription.effectiveStatus === 'EXPIRED' || t.subscription.effectiveStatus === 'GRACE_PERIOD') {
         expired++;
-        await this.createSaasNotification({
-          tenantId: t.id,
-          type: t.subscription.effectiveStatus === 'GRACE_PERIOD' ? 'GRACE_PERIOD_ALERT' : 'SUBSCRIPTION_EXPIRED',
-          severity: t.subscription.effectiveStatus === 'EXPIRED' ? 'CRITICAL' : 'WARNING',
-          title: t.subscription.effectiveStatus === 'GRACE_PERIOD'
-            ? `Grace Period Active: ${t.companyName}`
-            : `Subscription Expired: ${t.companyName}`,
-          message: t.subscription.effectiveStatus === 'GRACE_PERIOD'
-            ? `${t.companyName} (${t.subdomain}) is in grace period (${t.subscription.graceDaysRemaining} day(s) remaining).`
-            : `${t.companyName} (${t.subdomain}) subscription expired and ERP access is now suspended pending renewal.`
-        });
-        notificationsCreated++;
+        const notifType = t.subscription.effectiveStatus === 'GRACE_PERIOD' ? 'GRACE_PERIOD_ALERT' : 'SUBSCRIPTION_EXPIRED';
+        const dedupKey = `${t.id}:${notifType}`;
+        if (!seenToday.has(dedupKey)) {
+          await this.createSaasNotification({
+            tenantId: t.id,
+            type: notifType,
+            severity: t.subscription.effectiveStatus === 'EXPIRED' ? 'CRITICAL' : 'WARNING',
+            title: t.subscription.effectiveStatus === 'GRACE_PERIOD'
+              ? `Grace Period Active: ${t.companyName}`
+              : `Subscription Expired: ${t.companyName}`,
+            message: t.subscription.effectiveStatus === 'GRACE_PERIOD'
+              ? `${t.companyName} (${t.subdomain}) is in grace period (${t.subscription.graceDaysRemaining} day(s) remaining).`
+              : `${t.companyName} (${t.subdomain}) subscription expired and ERP access is now suspended pending renewal.`
+          });
+          seenToday.add(dedupKey);
+          notificationsCreated++;
+          if (pool) {
+            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
+          } else {
+            const mem = this.memTenants.find((x) => x.id === t.id);
+            if (mem) mem.expiryNotifiedAt = nowIso();
+          }
+        }
       } else if (t.subscription.daysUntilExpiry <= 7 && t.subscription.daysUntilExpiry >= 0) {
         expiringSoon++;
-        await this.createSaasNotification({
-          tenantId: t.id,
-          type: 'EXPIRY_REMINDER',
-          severity: 'WARNING',
-          title: `Renewal Due in ${t.subscription.daysUntilExpiry} Day(s): ${t.companyName}`,
-          message: `${t.companyName} (${t.subscription.planName}) renews on ${t.subscriptionEndDate.slice(0, 10)}.`
-        });
-        notificationsCreated++;
+        const dedupKey = `${t.id}:EXPIRY_REMINDER`;
+        if (!seenToday.has(dedupKey)) {
+          await this.createSaasNotification({
+            tenantId: t.id,
+            type: 'EXPIRY_REMINDER',
+            severity: 'WARNING',
+            title: `Renewal Due in ${t.subscription.daysUntilExpiry} Day(s): ${t.companyName}`,
+            message: `${t.companyName} (${t.subscription.planName}) renews on ${t.subscriptionEndDate.slice(0, 10)}.`
+          });
+          seenToday.add(dedupKey);
+          notificationsCreated++;
+          if (pool) {
+            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
+          } else {
+            const mem = this.memTenants.find((x) => x.id === t.id);
+            if (mem) mem.expiryNotifiedAt = nowIso();
+          }
+        }
       }
     }
     return { notificationsCreated, expiringSoon, expired };
+  }
+
+  public async exportTenantBackup(
+    tenantId: string,
+    actor?: SaasOwnerRecord | null
+  ): Promise<Record<string, any>> {
+    const tenant = await this.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) {
+      throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
+    }
+
+    const pool = this.getRawPool();
+    if (pool) {
+      const tables: Record<string, any[]> = {};
+      const tableCounts: Record<string, number> = {};
+      let totalRecords = 0;
+
+      for (const tableName of ALL_SOLAR_ERP_TABLES) {
+        if (tableName === 'solar_auth_sessions') continue;
+        try {
+          const [rows]: any = await pool.query(
+            `SELECT * FROM \`${tableName}\` WHERE \`tenant_id\` = ?`,
+            [tenant.id]
+          );
+          const list = Array.isArray(rows) ? rows : [];
+          tables[tableName] = list;
+          tableCounts[tableName] = list.length;
+          totalRecords += list.length;
+        } catch {
+          // Table may not exist on older installations before optional modules are used
+        }
+      }
+
+      if (actor) {
+        await this.appendAuditLog({
+          actorScope: 'SAAS_OWNER',
+          actorId: actor.id,
+          actorEmail: actor.email,
+          tenantId: tenant.id,
+          action: 'TENANT_BACKUP_EXPORTED',
+          resource: 'tenant_backups',
+          details: { totalRecords, tablesExported: Object.keys(tables).length }
+        });
+      }
+
+      return {
+        format: 'solar-urja-tenant-backup-v1',
+        engine: 'mysql',
+        exportedAt: nowIso(),
+        tenant: {
+          id: tenant.id,
+          tenantCode: tenant.tenantCode,
+          companyName: tenant.companyName,
+          subdomain: tenant.subdomain
+        },
+        tableCounts,
+        totalRecords,
+        tables
+      };
+    }
+
+    const workspace = mockStore.exportWorkspaceBackup(tenant.id);
+    const totalRecords = Object.values(workspace).reduce((acc, v) => {
+      if (Array.isArray(v)) return acc + v.length;
+      if (v && typeof v === 'object') return acc + Object.keys(v).length;
+      return acc;
+    }, 0);
+
+    if (actor) {
+      await this.appendAuditLog({
+        actorScope: 'SAAS_OWNER',
+        actorId: actor.id,
+        actorEmail: actor.email,
+        tenantId: tenant.id,
+        action: 'TENANT_BACKUP_EXPORTED',
+        resource: 'tenant_backups',
+        details: { engine: 'memory', totalRecords }
+      });
+    }
+
+    return {
+      format: 'solar-urja-tenant-backup-v1',
+      engine: 'memory',
+      exportedAt: nowIso(),
+      tenant: {
+        id: tenant.id,
+        tenantCode: tenant.tenantCode,
+        companyName: tenant.companyName,
+        subdomain: tenant.subdomain
+      },
+      totalRecords,
+      workspace
+    };
+  }
+
+  public async restoreTenantBackup(
+    tenantId: string,
+    payload: any,
+    actor?: SaasOwnerRecord | null
+  ): Promise<{ restoredTables: number; totalRecords: number }> {
+    const tenant = await this.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) {
+      throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
+    }
+    if (!payload || payload.format !== 'solar-urja-tenant-backup-v1') {
+      throw Object.assign(new Error('Invalid backup format. Expected solar-urja-tenant-backup-v1 JSON.'), { statusCode: 400 });
+    }
+
+    const pool = this.getRawPool();
+    if (pool && payload.tables && typeof payload.tables === 'object') {
+      let restoredTables = 0;
+      let totalRecords = 0;
+      const allowedSet = new Set(ALL_SOLAR_ERP_TABLES);
+      const colRegex = /^[a-zA-Z0-9_]+$/;
+
+      await pool.query('SET FOREIGN_KEY_CHECKS = 0');
+      try {
+        for (const tableName of ALL_SOLAR_ERP_TABLES) {
+          if (tableName === 'solar_auth_sessions' || !allowedSet.has(tableName)) continue;
+          const rows = payload.tables[tableName];
+          if (!Array.isArray(rows)) continue;
+
+          await pool.query(`DELETE FROM \`${tableName}\` WHERE \`tenant_id\` = ?`, [tenant.id]).catch(() => {});
+          restoredTables++;
+
+          for (const rawRow of rows) {
+            if (!rawRow || typeof rawRow !== 'object') continue;
+            const forcedRow: Record<string, any> = { ...rawRow, tenant_id: tenant.id };
+            const cols = Object.keys(forcedRow).filter((c) => colRegex.test(c));
+            if (cols.length === 0) continue;
+
+            const placeholders = cols.map(() => '?').join(', ');
+            const colSql = cols.map((c) => `\`${c}\``).join(', ');
+            const vals = cols.map((c) => {
+              const v = forcedRow[c];
+              if (v === undefined) return null;
+              if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
+                return toMysqlDatetime(v);
+              }
+              if (v && typeof v === 'object' && !Buffer.isBuffer(v)) {
+                return JSON.stringify(v);
+              }
+              return v;
+            });
+
+            await pool.query(
+              `INSERT INTO \`${tableName}\` (${colSql}) VALUES (${placeholders})`,
+              vals
+            );
+            totalRecords++;
+          }
+        }
+      } finally {
+        await pool.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
+      }
+
+      await this.appendAuditLog({
+        actorScope: 'SAAS_OWNER',
+        actorId: actor?.id || 'system',
+        actorEmail: actor?.email || 'system@solarurja.com',
+        tenantId: tenant.id,
+        action: 'TENANT_BACKUP_RESTORED',
+        resource: 'tenant_backups',
+        details: { restoredTables, totalRecords }
+      });
+
+      return { restoredTables, totalRecords };
+    }
+
+    if (payload.workspace && typeof payload.workspace === 'object') {
+      const res = mockStore.restoreWorkspaceBackup(tenant.id, payload.workspace);
+      await this.appendAuditLog({
+        actorScope: 'SAAS_OWNER',
+        actorId: actor?.id || 'system',
+        actorEmail: actor?.email || 'system@solarurja.com',
+        tenantId: tenant.id,
+        action: 'TENANT_BACKUP_RESTORED',
+        resource: 'tenant_backups',
+        details: res
+      });
+      return { restoredTables: res.restoredCollections, totalRecords: res.totalRecords };
+    }
+
+    throw Object.assign(new Error('Backup payload does not match active persistence engine.'), { statusCode: 400 });
   }
 
   public async getDashboardSummary(): Promise<any> {
