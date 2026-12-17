@@ -194,6 +194,12 @@ function mapFrontendModuleToPlanModule(moduleName: string): string | null {
   return null;
 }
 
+export interface PortalErrorInfo {
+  message: string;
+  code?: string;
+  status?: number;
+}
+
 export interface AuthContextType {
   currentUser: UserProfile | null;
   currentRole: UserRole;
@@ -201,6 +207,8 @@ export interface AuthContextType {
   isAuthenticated: boolean;
   portalMode: PortalMode;
   portalContext: PortalContextResponse | null;
+  portalError: PortalErrorInfo | null;
+  retryPortalInit: () => Promise<void>;
   tenantBranding: TenantBranding;
   tenantSubscription: EffectiveSubscriptionInfo | null;
   saasOwner: SaasOwner | null;
@@ -244,6 +252,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [saasOwner, setSaasOwner] = useState<SaasOwner | null>(null);
   const [portalContext, setPortalContext] = useState<PortalContextResponse | null>(null);
+  const [portalError, setPortalError] = useState<PortalErrorInfo | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
   const saveUserProfile = (profile: UserProfile, token?: string) => {
@@ -254,124 +263,194 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const refreshPortalContext = async () => {
+    const ctx = await apiClient.getPublicPortalContext();
+    setPortalContext(ctx);
+    setPortalError(null);
+  };
+
+  const initializePortalAndSession = async (isCancelled?: () => boolean) => {
+    const cancelled = () => Boolean(isCancelled?.());
+    if (!cancelled()) {
+      setLoading(true);
+      setPortalError(null);
+    }
     try {
-      const ctx = await apiClient.getPublicPortalContext();
+      let ctx: PortalContextResponse;
+      try {
+        ctx = await apiClient.getPublicPortalContext();
+      } catch (err: any) {
+        if (!cancelled()) {
+          setPortalContext(null);
+          setSaasOwner(null);
+          setCurrentUser(null);
+          setPortalError({
+            message: err?.message || 'Unable to connect to Solar Urja backend / MySQL database.',
+            code: err?.code || 'PORTAL_INIT_FAILED',
+            status: err?.status
+          });
+        }
+        return;
+      }
+
+      if (cancelled()) return;
       setPortalContext(ctx);
-    } catch {}
+      if (typeof document !== 'undefined') {
+        document.title =
+          ctx.portalMode === 'SAAS_MAIN'
+            ? 'Solar Urja SaaS — Central Owner Portal'
+            : `${ctx.branding?.companyName || 'Solar Urja ERP'} — Solar Urja ERP`;
+      }
+
+      // Branch 1: Main SaaS Owner Control Plane
+      if (ctx.portalMode === 'SAAS_MAIN') {
+        if (!ctx.saasAuth || ctx.saasAuth.dbConnected === false) {
+          setPortalError({
+            message: 'MySQL database is unavailable. Cannot determine Platform Super Administrator setup status.',
+            code: 'DB_UNAVAILABLE',
+            status: 503
+          });
+          setSaasOwner(null);
+          setCurrentUser(null);
+          return;
+        }
+
+        const saasRes = await apiClient.verifySaasSession();
+        if (cancelled()) return;
+        const isBackendFailure =
+          !saasRes.success &&
+          (saasRes.status === 503 ||
+            saasRes.status === 0 ||
+            saasRes.code === 'DB_UNAVAILABLE' ||
+            saasRes.code === 'NON_JSON_API_RESPONSE' ||
+            saasRes.code === 'NETWORK_ERROR');
+        if (isBackendFailure) {
+          setPortalError({
+            message: saasRes.message || 'Unable to verify SaaS session against MySQL.',
+            code: saasRes.code || 'SESSION_VERIFY_FAILED',
+            status: saasRes.status
+          });
+          setSaasOwner(null);
+          setCurrentUser(null);
+          return;
+        }
+
+        if (saasRes.success && saasRes.owner) {
+          setSaasOwner(saasRes.owner);
+        } else {
+          setSaasOwner(null);
+        }
+        setCurrentUser(null);
+        return;
+      }
+
+      // Branch 2: Unknown or Subscription-blocked Tenant Subdomain
+      if (!ctx.found || (ctx.subscription && !ctx.subscription.accessAllowed)) {
+        setCurrentUser(null);
+        setSaasOwner(null);
+        return;
+      }
+
+      // Branch 3: Active Client Tenant Subdomain ERP
+      let verifyRes = await apiClient.verifySession();
+      let retries = 0;
+      while (!verifyRes.success && retries < 2) {
+        const stopRetrying =
+          verifyRes.status === 401 ||
+          verifyRes.status === 403 ||
+          verifyRes.status === 503 ||
+          verifyRes.code === 'DB_UNAVAILABLE' ||
+          verifyRes.code === 'NON_JSON_API_RESPONSE' ||
+          verifyRes.message?.includes('401') ||
+          verifyRes.message?.includes('403') ||
+          verifyRes.message?.includes('No session token') ||
+          verifyRes.message?.includes('Authentication required');
+        if (stopRetrying) break;
+        retries++;
+        await new Promise((r) => setTimeout(r, 250 * retries));
+        verifyRes = await apiClient.verifySession();
+      }
+
+      if (cancelled()) return;
+
+      const isTenantBackendFailure =
+        !verifyRes.success &&
+        (verifyRes.status === 503 ||
+          verifyRes.status === 0 ||
+          verifyRes.code === 'DB_UNAVAILABLE' ||
+          verifyRes.code === 'NON_JSON_API_RESPONSE' ||
+          verifyRes.code === 'NETWORK_ERROR');
+
+      if (isTenantBackendFailure) {
+        setPortalError({
+          message: verifyRes.message || 'Unable to verify tenant session against MySQL.',
+          code: verifyRes.code || 'SESSION_VERIFY_FAILED',
+          status: verifyRes.status
+        });
+        setCurrentUser(null);
+        return;
+      }
+
+      if (verifyRes.success && verifyRes.user) {
+        const u = verifyRes.user;
+        const verifiedProfile: UserProfile = {
+          id: u.id,
+          employeeId: u.employeeId || (u.customerId ? `CUST-${u.customerId}` : `EMP-${u.id}`),
+          name: u.name || 'Solar Team Member',
+          email: u.email,
+          role: u.role as UserRole,
+          phone: u.phone || '',
+          department: u.department || (u.role === 'Customer' ? 'Client Portal' : 'Administration'),
+          designation: u.designation || u.role,
+          isFieldWorker: Boolean(u.isFieldWorker),
+          assignedProjects: []
+        };
+        saveUserProfile(verifiedProfile, verifyRes.token || undefined);
+        void storageService.hydrateCoreBootstrap().catch((syncErr) => {
+          console.error('[Auth] Initial MySQL core bootstrap failed:', syncErr);
+        });
+      } else {
+        setCurrentUser(null);
+      }
+    } catch (err: any) {
+      if (!cancelled()) {
+        setCurrentUser(null);
+        setSaasOwner(null);
+        setPortalError({
+          message: err?.message || 'Unexpected portal initialization error.',
+          code: err?.code || 'PORTAL_INIT_FAILED',
+          status: err?.status
+        });
+      }
+    } finally {
+      if (!cancelled()) {
+        setLoading(false);
+      }
+    }
   };
 
   useEffect(() => {
     let isMounted = true;
-
-    const initializePortalAndSession = async () => {
-      try {
-        let ctx: PortalContextResponse | null = null;
-        try {
-          ctx = await apiClient.getPublicPortalContext();
-        } catch (err) {
-          console.warn('[Portal] Failed to resolve portal context:', err);
-        }
-
-        if (isMounted && ctx) {
-          setPortalContext(ctx);
-          if (typeof document !== 'undefined') {
-            document.title =
-              ctx.portalMode === 'SAAS_MAIN'
-                ? 'Solar Urja SaaS — Central Owner Portal'
-                : `${ctx.branding?.companyName || 'Solar Urja ERP'} — Solar Urja ERP`;
-          }
-        }
-
-        // Branch 1: Main SaaS Owner Control Plane
-        if (!ctx || ctx.portalMode === 'SAAS_MAIN') {
-          const saasRes = await apiClient.verifySaasSession();
-          if (isMounted) {
-            if (saasRes.success && saasRes.owner) {
-              setSaasOwner(saasRes.owner);
-            } else {
-              setSaasOwner(null);
-            }
-            setCurrentUser(null);
-          }
-          return;
-        }
-
-        // Branch 2: Unknown or Subscription-blocked Tenant Subdomain
-        if (!ctx.found || (ctx.subscription && !ctx.subscription.accessAllowed)) {
-          if (isMounted) {
-            setCurrentUser(null);
-            setSaasOwner(null);
-          }
-          return;
-        }
-
-        // Branch 3: Active Client Tenant Subdomain ERP
-        let verifyRes = await apiClient.verifySession();
-        let retries = 0;
-        while (!verifyRes.success && retries < 2) {
-          const isExplicitAuthFailure =
-            verifyRes.status === 401 ||
-            verifyRes.status === 403 ||
-            verifyRes.message?.includes('401') ||
-            verifyRes.message?.includes('403') ||
-            verifyRes.message?.includes('No session token') ||
-            verifyRes.message?.includes('Authentication required');
-          if (isExplicitAuthFailure) break;
-          retries++;
-          await new Promise((r) => setTimeout(r, 250 * retries));
-          verifyRes = await apiClient.verifySession();
-        }
-
-        if (verifyRes.success && verifyRes.user) {
-          const u = verifyRes.user;
-          const verifiedProfile: UserProfile = {
-            id: u.id,
-            employeeId: u.employeeId || (u.customerId ? `CUST-${u.customerId}` : `EMP-${u.id}`),
-            name: u.name || 'Solar Team Member',
-            email: u.email,
-            role: u.role as UserRole,
-            phone: u.phone || '',
-            department: u.department || (u.role === 'Customer' ? 'Client Portal' : 'Administration'),
-            designation: u.designation || u.role,
-            isFieldWorker: Boolean(u.isFieldWorker),
-            assignedProjects: []
-          };
-          if (isMounted) {
-            saveUserProfile(verifiedProfile, verifyRes.token || undefined);
-            void storageService.hydrateCoreBootstrap().catch((syncErr) => {
-              console.error('[Auth] Initial MySQL core bootstrap failed:', syncErr);
-            });
-          }
-        } else if (isMounted) {
-          setCurrentUser(null);
-        }
-      } catch (err) {
-        console.warn('[Auth] Initialization error:', err);
-        if (isMounted) {
-          setCurrentUser(null);
-          setSaasOwner(null);
-        }
-      } finally {
-        if (isMounted) {
-          setLoading(false);
-        }
-      }
-    };
-
-    void initializePortalAndSession();
+    void initializePortalAndSession(() => !isMounted);
     return () => {
       isMounted = false;
     };
   }, []);
 
+  const retryPortalInit = async () => {
+    await initializePortalAndSession();
+  };
+
   const setSaasAuthenticated = (owner: SaasOwner, token: string) => {
     apiClient.setSaasToken(token);
     setSaasOwner(owner);
+    setPortalError(null);
+    void refreshPortalContext().catch(() => {});
   };
 
   const logoutSaasOwner = async () => {
     await apiClient.logoutSaasOwner();
     setSaasOwner(null);
+    void refreshPortalContext().catch(() => {});
   };
 
   const login = async (email: string, pass: string): Promise<void> => {
@@ -811,6 +890,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: Boolean(currentUser),
         portalMode,
         portalContext,
+        portalError,
+        retryPortalInit,
         tenantBranding,
         tenantSubscription,
         saasOwner,

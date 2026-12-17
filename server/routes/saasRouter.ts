@@ -7,11 +7,25 @@ import { extractSaasOwnerToken, RequestWithTenant, requireSaasOwner } from '../m
 export const saasRouter = Router();
 
 function sendSaasError(res: Response, err: any, fallback: string) {
-  const status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
-  const safeMsg = scrubClientErrorMessage(err, fallback, status);
+  const errCode = String(err?.code || '').toUpperCase();
+  const isDbUnavailable =
+    errCode === 'DB_UNAVAILABLE' ||
+    err?.statusCode === 503 ||
+    err?.name === 'DbConnectionError' ||
+    ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(errCode);
+
+  const status = isDbUnavailable
+    ? 503
+    : typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 500;
+  const safeMsg = isDbUnavailable
+    ? 'MySQL database connection is unavailable. Please verify database connectivity and retry.'
+    : scrubClientErrorMessage(err, fallback, status);
   res.status(status).json({
     success: false,
-    code: err?.code || 'SAAS_ERROR',
+    code: isDbUnavailable ? 'DB_UNAVAILABLE' : (err?.code || 'SAAS_ERROR'),
+    dbConnected: !isDbUnavailable,
     message: safeMsg,
     error: safeMsg
   });
@@ -32,22 +46,42 @@ saasRouter.use((req: RequestWithTenant, res: Response, next) => {
 });
 
 // ==========================================================
-// SAAS OWNER AUTHENTICATION (COMPLETELY SEPARATE FROM TENANTS)
+// SAAS OWNER INITIALIZATION & AUTHENTICATION
 // ==========================================================
 
-saasRouter.get('/auth/registration-status', async (_req: Request, res: Response) => {
+saasRouter.get(['/init-status', '/auth/registration-status'], async (_req: Request, res: Response) => {
   try {
-    const status = await saasService.getRegistrationStatus();
+    const status = await saasService.getInitializationStatus();
     res.json({ success: true, ...status });
   } catch (err: any) {
-    sendSaasError(res, err, 'Failed to check SaaS owner registration status.');
+    sendSaasError(res, err, 'Failed to check platform initialization status.');
+  }
+});
+
+saasRouter.post('/initialize', authRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const { name, email, password, confirmPassword, phone } = req.body || {};
+    const { owner, sessionToken } = await saasService.initializeSuperAdmin(
+      { name, email, password, confirmPassword, phone },
+      { ip: req.ip, userAgent: req.headers['user-agent'] }
+    );
+    authService.setSaasSessionCookie(res, req, sessionToken);
+    res.status(201).json({
+      success: true,
+      initialized: true,
+      owner,
+      token: sessionToken,
+      message: 'Platform Super Administrator initialized successfully.'
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to initialize Platform Super Administrator.');
   }
 });
 
 saasRouter.post('/auth/register', authRateLimiter, async (req: Request, res: Response) => {
   try {
-    const { name, email, password, confirmPassword, phone } = req.body || {};
-    if (confirmPassword && password !== confirmPassword) {
+    const { name, email, password, confirmPassword, phone, role } = req.body || {};
+    if (confirmPassword !== undefined && password !== confirmPassword) {
       res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'Passwords do not match.' });
       return;
     }
@@ -62,16 +96,19 @@ saasRouter.post('/auth/register', authRateLimiter, async (req: Request, res: Res
     }
 
     const { owner, sessionToken } = await saasService.registerOwner(
-      { name, email, password, phone },
+      { name, email, password, phone, role },
       callerOwner,
       { ip: req.ip, userAgent: req.headers['user-agent'] }
     );
-    authService.setSaasSessionCookie(res, req, sessionToken);
+    if (!callerOwner) {
+      authService.setSaasSessionCookie(res, req, sessionToken);
+    }
     res.status(201).json({
       success: true,
+      initialized: true,
       owner,
-      token: sessionToken,
-      message: 'Solar Urja SaaS Owner account created.'
+      ...(callerOwner ? {} : { token: sessionToken }),
+      message: 'Platform administrator account created.'
     });
   } catch (err: any) {
     sendSaasError(res, err, 'SaaS Owner registration failed.');
@@ -133,6 +170,11 @@ saasRouter.post('/auth/logout', async (req: Request, res: Response) => {
     res.json({ success: true, message: 'SaaS Owner logged out successfully.' });
   } catch (err: any) {
     authService.clearSaasSessionCookie(res, req);
+    const errCode = String(err?.code || '').toUpperCase();
+    if (errCode === 'DB_UNAVAILABLE' || err?.statusCode === 503) {
+      sendSaasError(res, err, 'Database unavailable during logout.');
+      return;
+    }
     res.json({ success: true, message: 'SaaS Owner session cleared.' });
   }
 });
@@ -142,6 +184,53 @@ saasRouter.post('/auth/logout', async (req: Request, res: Response) => {
 // ==========================================================
 
 saasRouter.use(requireSaasOwner);
+
+saasRouter.get('/owners', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (String(req.saasOwner?.role || '').toUpperCase() !== 'SUPER_ADMIN') {
+      res.status(403).json({
+        success: false,
+        code: 'SUPER_ADMIN_REQUIRED',
+        message: 'Only a Platform Super Administrator may view or manage platform administrators.'
+      });
+      return;
+    }
+    const owners = await saasService.listOwners();
+    res.json({ success: true, data: owners });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to load platform administrators.');
+  }
+});
+
+saasRouter.post('/owners', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (String(req.saasOwner?.role || '').toUpperCase() !== 'SUPER_ADMIN') {
+      res.status(403).json({
+        success: false,
+        code: 'SUPER_ADMIN_REQUIRED',
+        message: 'Only a Platform Super Administrator may create additional platform administrators.'
+      });
+      return;
+    }
+    const { name, email, password, confirmPassword, phone, role } = req.body || {};
+    if (confirmPassword !== undefined && password !== confirmPassword) {
+      res.status(400).json({ success: false, code: 'VALIDATION_ERROR', message: 'Passwords do not match.' });
+      return;
+    }
+    const { owner } = await saasService.registerOwner(
+      { name, email, password, phone, role },
+      req.saasOwner,
+      { ip: req.ip, userAgent: req.headers['user-agent'] }
+    );
+    res.status(201).json({
+      success: true,
+      owner,
+      message: 'Additional platform administrator created.'
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to create platform administrator.');
+  }
+});
 
 saasRouter.get('/dashboard', async (_req: Request, res: Response) => {
   try {

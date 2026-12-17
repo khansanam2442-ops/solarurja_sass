@@ -98,7 +98,8 @@ CREATE TABLE IF NOT EXISTS `saas_tenants` (
   INDEX `idx_saas_tenants_status` (`status`),
   INDEX `idx_saas_tenants_sub_status` (`subscription_status`),
   INDEX `idx_saas_tenants_end_date` (`subscription_end_date`),
-  INDEX `idx_saas_tenants_plan` (`current_plan_id`)
+  INDEX `idx_saas_tenants_plan` (`current_plan_id`),
+  INDEX `idx_saas_tenants_custom_domain` (`custom_domain`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 4. Tenant Subscription History

@@ -18,6 +18,7 @@ import type {
   PortalContextResponse,
   SaasAuditLog,
   SaasDashboardSummary,
+  SaasInitStatusResponse,
   SaasInvoice,
   SaasNotification,
   SaasOwner,
@@ -243,30 +244,63 @@ class ApiClient {
     return `${this.baseUrl}/db/dump.sql`;
   }
 
-  private async parseAuthJsonSafe(res: Response): Promise<{ okJson: boolean; data: any }> {
+  private async parseAuthJsonSafe(res: Response): Promise<{ okJson: boolean; data: any; isHtmlOrPhp?: boolean }> {
     try {
       const text = await res.text();
       if (!text || !text.trim()) {
-        return { okJson: false, data: {} };
+        return { okJson: false, data: {}, isHtmlOrPhp: false };
+      }
+      const trimmed = text.trim().toLowerCase();
+      const looksLikeMarkupOrPhp =
+        trimmed.startsWith('<!doctype') ||
+        trimmed.startsWith('<html') ||
+        trimmed.startsWith('<head') ||
+        trimmed.startsWith('<?php') ||
+        trimmed.includes('<b>fatal error</b>') ||
+        trimmed.includes('<b>parse error</b>');
+      if (looksLikeMarkupOrPhp) {
+        return { okJson: false, data: {}, isHtmlOrPhp: true };
       }
       const parsed = JSON.parse(text);
-      return { okJson: parsed !== null && typeof parsed === 'object', data: parsed || {} };
+      return { okJson: parsed !== null && typeof parsed === 'object', data: parsed || {}, isHtmlOrPhp: false };
     } catch {
-      return { okJson: false, data: {} };
+      return { okJson: false, data: {}, isHtmlOrPhp: false };
     }
   }
 
-  async getRegistrationStatus(): Promise<{ success: boolean; allowPublicRegistration: boolean; adminCount: number }> {
-    try {
-      const res = await this.request(`${this.baseUrl}/auth/registration-status`);
-      const { okJson, data } = await this.parseAuthJsonSafe(res);
-      if (!okJson) {
-        return { success: false, allowPublicRegistration: false, adminCount: 0 };
-      }
-      return data;
-    } catch {
-      return { success: false, allowPublicRegistration: false, adminCount: 0 };
+  private async parseJsonStrict(res: Response, fallbackMessage: string): Promise<any> {
+    const respReqId = res.headers.get('X-Request-Id') || undefined;
+    const { okJson, data, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
+    if (!okJson) {
+      const msg = isHtmlOrPhp
+        ? `API routing error: Backend returned HTML/PHP instead of JSON (HTTP ${res.status}). Ensure /api/* routes proxy to the Node.js server.`
+        : `API returned invalid or non-JSON response (HTTP ${res.status}).`;
+      throw this.buildApiError(msg, {
+        status: res.status || 502,
+        code: 'NON_JSON_API_RESPONSE',
+        requestId: respReqId,
+        category: 'SERVER'
+      });
     }
+    if (!res.ok || data.success === false) {
+      const msg = data?.message || data?.error || `${fallbackMessage} (HTTP ${res.status})`;
+      throw this.buildApiError(msg, {
+        status: res.status,
+        code: data?.code,
+        requestId: data?.requestId || respReqId
+      });
+    }
+    return data;
+  }
+
+  async getRegistrationStatus(): Promise<{ success: boolean; allowPublicRegistration: boolean; adminCount: number }> {
+    const res = await this.request(`${this.baseUrl}/auth/registration-status`);
+    const data = await this.parseJsonStrict(res, 'Failed to check tenant administrator initialization status');
+    return {
+      success: true,
+      allowPublicRegistration: Boolean(data.allowPublicRegistration),
+      adminCount: Number(data.adminCount || 0)
+    };
   }
 
   async registerAdmin(
@@ -290,14 +324,7 @@ class ApiClient {
       headers,
       body: JSON.stringify(data)
     });
-    const { okJson, data: json } = await this.parseAuthJsonSafe(res);
-    if (!okJson) {
-      throw new Error(`Server returned HTTP ${res.status} (${res.statusText || 'Non-JSON response'}). Please ensure the API backend is running.`);
-    }
-    if (!res.ok || !json.success) {
-      throw new Error(json.message || json.error || `Registration failed (HTTP ${res.status})`);
-    }
-    return json;
+    return await this.parseJsonStrict(res, 'Administrator registration failed');
   }
 
   async wipeDatabase(confirmation: string): Promise<any> {
@@ -410,31 +437,31 @@ class ApiClient {
 
   // --- Auth & Customer Portal ---
 
-  async login(email: string, pass: string): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number }> {
+  async login(
+    email: string,
+    pass: string
+  ): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number; code?: string }> {
     try {
-      let res = await this.request(`${this.baseUrl}/auth/login`, {
+      const res = await this.request(`${this.baseUrl}/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
         body: JSON.stringify({ email, password: pass })
       });
-      if (res.status === 404 && this.baseUrl === '/api') {
-        try {
-          res = await this.request('/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ email, password: pass })
-          });
-        } catch {}
-      }
-      const { okJson, data } = await this.parseAuthJsonSafe(res);
+      const { okJson, data, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
       if (!okJson) {
         const msg =
-          res.status === 404
-            ? `Authentication API endpoint not found (HTTP 404). Please verify backend routing for ${this.baseUrl}/auth/login.`
-            : `Authentication server returned HTTP ${res.status} (${res.statusText || 'Non-JSON response'}).`;
-        return { success: false, message: msg, status: res.status };
+          isHtmlOrPhp
+            ? `API routing error: ${this.baseUrl}/auth/login returned HTML/PHP instead of JSON (HTTP ${res.status}).`
+            : res.status === 404
+              ? `Authentication API endpoint not found (HTTP 404). Please verify backend routing for ${this.baseUrl}/auth/login.`
+              : `Authentication server returned HTTP ${res.status} (${res.statusText || 'Non-JSON response'}).`;
+        return {
+          success: false,
+          message: msg,
+          status: res.status,
+          code: isHtmlOrPhp ? 'NON_JSON_API_RESPONSE' : 'INVALID_RESPONSE'
+        };
       }
       if (res.ok && data.success && data.token) {
         this.setToken(data.token);
@@ -443,16 +470,19 @@ class ApiClient {
         return {
           success: false,
           message: data.message || data.error || `Authentication failed (HTTP ${res.status}).`,
-          status: res.status
+          status: res.status,
+          code: data.code
         };
       }
       return data;
     } catch (e: any) {
-      return { success: false, message: e?.message || 'Unable to reach authentication server.' };
+      return { success: false, status: 0, code: 'NETWORK_ERROR', message: e?.message || 'Unable to reach authentication server.' };
     }
   }
 
-  async verifySession(customToken?: string): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number; requestId?: string }> {
+  async verifySession(
+    customToken?: string
+  ): Promise<{ success: boolean; user?: any; token?: string; message?: string; status?: number; code?: string; requestId?: string }> {
     const t = customToken || this.getToken();
     const requestId = this.generateRequestId();
     const headers: Record<string, string> = {
@@ -465,26 +495,24 @@ class ApiClient {
     }
 
     try {
-      let res = await this.request(`${this.baseUrl}/auth/me`, {
+      const res = await this.request(`${this.baseUrl}/auth/me`, {
         method: 'GET',
         cache: 'no-store',
         headers,
         credentials: 'include'
       });
-      if (res.status === 404 && this.baseUrl === '/api') {
-        try {
-          res = await this.request('/auth/me', {
-            method: 'GET',
-            cache: 'no-store',
-            headers,
-            credentials: 'include'
-          });
-        } catch {}
-      }
       const respReqId = res.headers.get('X-Request-Id') || requestId;
-      const { okJson, data } = await this.parseAuthJsonSafe(res);
+      const { okJson, data, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
       if (!okJson) {
-        return { success: false, status: res.status, requestId: respReqId, message: `HTTP ${res.status}: Non-JSON response` };
+        return {
+          success: false,
+          status: res.status || 502,
+          code: 'NON_JSON_API_RESPONSE',
+          requestId: respReqId,
+          message: isHtmlOrPhp
+            ? `API routing error: ${this.baseUrl}/auth/me returned HTML/PHP instead of JSON (HTTP ${res.status}).`
+            : `HTTP ${res.status}: Non-JSON response`
+        };
       }
 
       if (res.ok && data.success && data.user) {
@@ -493,9 +521,15 @@ class ApiClient {
         }
         return { success: true, user: data.user, token: data.token || t || '', status: res.status, requestId: data.requestId || respReqId };
       }
-      return { success: false, status: res.status, requestId: data.requestId || respReqId, message: data.message || data.error || `HTTP ${res.status}` };
+      return {
+        success: false,
+        status: res.status,
+        code: data.code,
+        requestId: data.requestId || respReqId,
+        message: data.message || data.error || `HTTP ${res.status}`
+      };
     } catch (e: any) {
-      return { success: false, status: 0, requestId, message: e.message || 'Session verification network error' };
+      return { success: false, status: 0, code: 'NETWORK_ERROR', requestId, message: e.message || 'Session verification network error' };
     }
   }
 
@@ -3348,9 +3382,13 @@ class ApiClient {
     const tenantSlug = this.getActiveTenantSlug();
     const qs = tenantSlug ? `?tenant=${encodeURIComponent(tenantSlug)}` : '';
     const res = await this.request(`${this.baseUrl}/public/portal-context${qs}`);
-    const data = await res.json();
-    if (!res.ok || data.success === false) {
-      throw new Error(data?.message || data?.error || 'Failed to resolve portal context');
+    const data = await this.parseJsonStrict(res, 'Failed to resolve portal context');
+    if (data.dbConnected === false) {
+      throw this.buildApiError('MySQL database connection is unavailable.', {
+        status: 503,
+        code: 'DB_UNAVAILABLE',
+        category: 'DB'
+      });
     }
     return data as PortalContextResponse;
   }
@@ -3388,13 +3426,44 @@ class ApiClient {
   // CENTRAL SAAS OWNER PORTAL (/api/saas/*)
   // ==========================================================
 
-  async getSaasRegistrationStatus(): Promise<{ allowPublicRegistration: boolean; ownerCount: number }> {
-    const res = await this.saasRequest('/auth/registration-status');
-    const json = await res.json();
+  async getSaasInitStatus(): Promise<SaasInitStatusResponse> {
+    const res = await this.saasRequest('/init-status');
+    const json = await this.parseJsonStrict(res, 'Failed to verify platform initialization status');
+    if (json.dbConnected === false) {
+      throw this.buildApiError(json.message || 'MySQL database connection is unavailable.', {
+        status: 503,
+        code: 'DB_UNAVAILABLE',
+        category: 'DB'
+      });
+    }
     return {
-      allowPublicRegistration: Boolean(json?.allowPublicRegistration),
-      ownerCount: Number(json?.ownerCount || 0)
+      success: true,
+      dbConnected: Boolean(json.dbConnected),
+      initialized: Boolean(json.initialized),
+      allowPublicRegistration: Boolean(json.allowPublicRegistration),
+      ownerCount: Number(json.ownerCount || 0)
     };
+  }
+
+  async getSaasRegistrationStatus(): Promise<SaasInitStatusResponse> {
+    return this.getSaasInitStatus();
+  }
+
+  async initializeSaasOwner(payload: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+    phone?: string;
+  }): Promise<{ owner: SaasOwner; token: string }> {
+    const res = await this.saasRequest('/initialize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await this.parseJsonStrict(res, 'Failed to initialize Platform Super Administrator');
+    if (json.token) this.setSaasToken(json.token);
+    return { owner: json.owner, token: json.token };
   }
 
   async registerSaasOwner(payload: {
@@ -3409,10 +3478,7 @@ class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.message || json.error || 'SaaS Owner registration failed');
-    }
+    const json = await this.parseJsonStrict(res, 'SaaS Owner registration failed');
     if (json.token) this.setSaasToken(json.token);
     return { owner: json.owner, token: json.token };
   }
@@ -3423,25 +3489,37 @@ class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
     });
-    const json = await res.json();
-    if (!res.ok || !json.success) {
-      throw new Error(json.message || json.error || 'Invalid SaaS Owner credentials');
-    }
+    const json = await this.parseJsonStrict(res, 'Invalid SaaS Owner credentials');
     if (json.token) this.setSaasToken(json.token);
     return { owner: json.owner, token: json.token };
   }
 
-  async verifySaasSession(): Promise<{ success: boolean; owner?: SaasOwner; token?: string; status?: number }> {
+  async verifySaasSession(): Promise<{ success: boolean; owner?: SaasOwner; token?: string; status?: number; code?: string; message?: string }> {
     try {
       const res = await this.saasRequest('/auth/me');
-      const json = await res.json().catch(() => ({}));
+      const { okJson, data: json, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
+      if (!okJson) {
+        return {
+          success: false,
+          status: res.status || 502,
+          code: 'NON_JSON_API_RESPONSE',
+          message: isHtmlOrPhp
+            ? `API routing error: ${this.baseUrl}/saas/auth/me returned HTML/PHP instead of JSON.`
+            : `SaaS authentication server returned non-JSON response (HTTP ${res.status}).`
+        };
+      }
       if (res.ok && json.success && json.owner) {
         if (json.token) this.setSaasToken(json.token);
         return { success: true, owner: json.owner, token: json.token, status: res.status };
       }
-      return { success: false, status: res.status };
-    } catch {
-      return { success: false, status: 0 };
+      return {
+        success: false,
+        status: res.status,
+        code: json.code,
+        message: json.message || json.error
+      };
+    } catch (e: any) {
+      return { success: false, status: 0, code: 'NETWORK_ERROR', message: e?.message || 'Unable to verify SaaS session.' };
     }
   }
 
@@ -3454,19 +3532,13 @@ class ApiClient {
 
   async getSaasDashboard(): Promise<{ data: SaasDashboardSummary; availableModules: string[] }> {
     const res = await this.saasRequest('/dashboard');
-    const json = await res.json();
-    if (!res.ok || json.success === false) {
-      throw new Error(json.message || json.error || 'Failed to load SaaS dashboard');
-    }
+    const json = await this.parseJsonStrict(res, 'Failed to load SaaS dashboard');
     return { data: json.data, availableModules: json.availableModules || [] };
   }
 
   async getSaasPlans(): Promise<{ plans: SubscriptionPlan[]; availableModules: string[] }> {
     const res = await this.saasRequest('/plans');
-    const json = await res.json();
-    if (!res.ok || json.success === false) {
-      throw new Error(json.message || json.error || 'Failed to load plans');
-    }
+    const json = await this.parseJsonStrict(res, 'Failed to load plans');
     return { plans: json.data || [], availableModules: json.availableModules || [] };
   }
 
@@ -3507,11 +3579,7 @@ class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const json = await res.json();
-    if (!res.ok || json.success === false) {
-      throw new Error(json.message || json.error || 'Failed to provision tenant');
-    }
-    return json;
+    return await this.parseJsonStrict(res, 'Failed to provision tenant');
   }
 
   async updateSaasTenant(id: string, payload: Partial<TenantRecord>): Promise<TenantRecord> {
@@ -3538,11 +3606,7 @@ class ApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
-    const json = await res.json();
-    if (!res.ok || json.success === false) {
-      throw new Error(json.message || json.error || 'Failed to update tenant subscription');
-    }
-    return json;
+    return await this.parseJsonStrict(res, 'Failed to update tenant subscription');
   }
 
   async cancelSaasTenantSubscription(id: string, reason?: string): Promise<TenantRecord> {

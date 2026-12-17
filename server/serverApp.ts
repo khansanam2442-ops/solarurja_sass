@@ -441,9 +441,9 @@ async function createServerApp(httpServer?: http.Server) {
         }
       } else if (claimMatch) {
         const claimId = claimMatch[1];
-        const pool = dbManager.getPool() || ((dbManager as any).isMockMode?.() ? ({ __isMock: true } as any) : null);
+        const pool = dbManager.getPool();
         if (!pool) {
-          res.status(503).json({ success: false, error: 'Database unavailable to verify expense claim access.' });
+          res.status(503).json({ success: false, code: 'DB_UNAVAILABLE', error: 'Database unavailable to verify expense claim access.' });
           return;
         }
         try {
@@ -505,10 +505,12 @@ async function createServerApp(httpServer?: http.Server) {
   // API Health & Status Check
   app.get(['/api/health', '/api/status', '/api/status.php'], (req, res) => {
     const portalCtx = (req as RequestWithTenant).portalContext;
+    const dbStatus = dbManager.getStatus();
     res.json({
       status: 'ONLINE',
       app: 'Solar Urja ERP SaaS Platform',
       version: '2.0.0',
+      dbConnected: dbStatus.connected,
       portalMode: portalCtx?.portalMode || 'SAAS_MAIN',
       environment: process.env.NODE_ENV || 'development',
       server_time: new Date().toISOString(),

@@ -100,7 +100,30 @@ export async function portalContextMiddleware(req: RequestWithTenant, res: Respo
       },
       () => next()
     );
-  } catch (err) {
+  } catch (err: any) {
+    const url = String(req.originalUrl || req.url || '');
+    const isHealthOrSpa =
+      url.startsWith('/api/health') ||
+      url.startsWith('/api/status') ||
+      (!url.startsWith('/api') && !url.startsWith('/auth') && !url.startsWith('/accounting') && !url.startsWith('/uploads'));
+
+    if (isHealthOrSpa) {
+      req.portalContext = {
+        portalMode: 'SAAS_MAIN',
+        found: true,
+        mainDomain: saasService.getMainDomain(),
+        subdomain: 'saas'
+      };
+      runWithTenantContext(
+        {
+          tenantId: DEFAULT_TENANT_ID,
+          subdomain: 'saas',
+          portalMode: 'SAAS_MAIN'
+        },
+        () => next()
+      );
+      return;
+    }
     next(err);
   }
 }
@@ -139,10 +162,18 @@ export async function requireSaasOwner(req: RequestWithTenant, res: Response, ne
     req.saasOwner = check.owner;
     next();
   } catch (err: any) {
-    res.status(500).json({
+    const errCode = String(err?.code || '').toUpperCase();
+    const isUnavailable =
+      errCode === 'DB_UNAVAILABLE' ||
+      err?.statusCode === 503 ||
+      err?.name === 'DbConnectionError' ||
+      ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(errCode);
+    res.status(isUnavailable ? 503 : 500).json({
       success: false,
-      code: 'SAAS_AUTH_ERROR',
-      message: err?.message || 'Failed to validate SaaS Owner session.'
+      code: isUnavailable ? 'DB_UNAVAILABLE' : 'SAAS_AUTH_ERROR',
+      message: isUnavailable
+        ? 'MySQL database connection is unavailable.'
+        : 'Failed to validate SaaS Owner session.'
     });
   }
 }

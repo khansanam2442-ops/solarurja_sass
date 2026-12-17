@@ -14,7 +14,9 @@ import {
   X,
   ShieldCheck,
   User,
-  UserPlus
+  UserPlus,
+  RefreshCw,
+  Database
 } from 'lucide-react';
 
 export const LoginView: React.FC = () => {
@@ -36,6 +38,8 @@ export const LoginView: React.FC = () => {
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
 
   // Registration status (only enabled on fresh DB before first Admin exists)
+  const [regCheckStatus, setRegCheckStatus] = useState<'checking' | 'ready' | 'error'>('checking');
+  const [regCheckError, setRegCheckError] = useState<string | null>(null);
   const [canRegisterAdmin, setCanRegisterAdmin] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
   const [fullName, setFullName] = useState('');
@@ -46,19 +50,25 @@ export const LoginView: React.FC = () => {
   const [resetLoading, setResetLoading] = useState(false);
   const [resetStatus, setResetStatus] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    apiClient.getRegistrationStatus().then((status) => {
-      if (!active) return;
-      if (status?.allowPublicRegistration) {
-        setCanRegisterAdmin(true);
-        setAuthMode('register');
-      }
-    }).catch(() => {});
-    return () => {
-      active = false;
-    };
+  const loadRegistrationStatus = React.useCallback(async () => {
+    setRegCheckStatus('checking');
+    setRegCheckError(null);
+    try {
+      const status = await apiClient.getRegistrationStatus();
+      const allow = Boolean(status?.allowPublicRegistration);
+      setCanRegisterAdmin(allow);
+      setAuthMode(allow ? 'register' : 'login');
+      setRegCheckStatus('ready');
+    } catch (err: any) {
+      setCanRegisterAdmin(false);
+      setRegCheckStatus('error');
+      setRegCheckError(err?.message || 'Unable to verify tenant administrator setup status with MySQL.');
+    }
   }, []);
+
+  useEffect(() => {
+    void loadRegistrationStatus();
+  }, [loadRegistrationStatus]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,6 +186,23 @@ export const LoginView: React.FC = () => {
 
         {/* Primary Auth Card */}
         <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl border border-slate-100 text-slate-900">
+          {regCheckStatus === 'error' && regCheckError && (
+            <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl space-y-2.5 text-xs text-rose-900">
+              <div className="flex items-start gap-2.5">
+                <Database className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <p className="font-semibold flex-1 break-words">{regCheckError}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void loadRegistrationStatus()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Retry Status Check</span>
+              </button>
+            </div>
+          )}
+
           {/* Error Message */}
           {errorMessage && (
             <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800 animate-in fade-in">

@@ -51,7 +51,7 @@ export class AuthService {
   }
 
   /**
-   * Safe bcrypt hashing with cost factor 10
+   * Safe bcrypt hashing with cost factor 12
    */
   public async hashPassword(password: string): Promise<string> {
     const clean = String(password || '').trim();
@@ -61,7 +61,7 @@ export class AuthService {
     if (clean.startsWith('$2a$') || clean.startsWith('$2b$') || clean.startsWith('$2y$') || clean.startsWith('$argon2id$')) {
       return clean;
     }
-    return bcrypt.hash(clean, 10);
+    return bcrypt.hash(clean, 12);
   }
 
   /**
@@ -325,7 +325,7 @@ export class AuthService {
   /**
    * Create or update a credential record in solar_auth_credentials (tenant-scoped)
    */
-  public async setCredential(pool: mysql.Pool, data: {
+  public async setCredential(pool: mysql.Pool | mysql.PoolConnection, data: {
     tenantId?: string;
     userId: string;
     email: string;

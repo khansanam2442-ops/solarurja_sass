@@ -4,16 +4,12 @@ import fs from 'fs';
 import path from 'path';
 import mysql from 'mysql2/promise';
 import { Request } from 'express';
-import { dbManager } from '../mysqlDatabase';
-import { mockStore } from '../mockStore';
+import { dbManager, DbConnectionError } from '../mysqlDatabase';
 import { authService } from './authService';
 import { accountingService } from './accountingService';
 import {
-  generateToken,
-  isOpaqueSessionToken,
   isTokenRevoked,
-  revokeToken,
-  verifyToken
+  revokeToken
 } from './tokenService';
 import {
   DEFAULT_TENANT_ID,
@@ -22,7 +18,7 @@ import {
   runWithTenantContext
 } from '../utils/tenantRequestContext';
 import { wrapPoolWithTenantIsolation } from '../utils/tenantSqlProxy';
-import { ALL_SOLAR_ERP_TABLES } from '../migrations/multiTenantMigration';
+import { ALL_SOLAR_ERP_TABLES, ensureMultiTenantSchema } from '../migrations/multiTenantMigration';
 import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
 
 export const ALL_ERP_MODULES = [
@@ -189,193 +185,19 @@ function toMysqlDatetime(isoOrDate?: string | Date | null): string {
   return d.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-function seedPlans(): SubscriptionPlanRecord[] {
-  const ts = nowIso();
-  return [
-    {
-      id: 'plan-trial',
-      code: 'FREE_TRIAL',
-      name: 'Free Trial (14 Days)',
-      description: 'Full-featured 14-day evaluation plan for solar EPC evaluation',
-      billingCycle: 'TRIAL',
-      durationDays: 14,
-      price: 0,
-      currency: 'INR',
-      maxUsers: 5,
-      maxStorageMb: 512,
-      gracePeriodDays: 3,
-      enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'inventory', 'finance', 'hrms', 'service', 'reports', 'users', 'settings', 'customer_portal'],
-      features: ['Up to 5 team users', '512 MB document storage', 'All core Solar EPC modules', '3-day grace window'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-monthly',
-      code: 'MONTHLY_PRO',
-      name: 'Monthly Standard',
-      description: 'Monthly SaaS plan for growing solar EPC contractors',
-      billingCycle: 'MONTHLY',
-      durationDays: 30,
-      price: 4999,
-      currency: 'INR',
-      maxUsers: 15,
-      maxStorageMb: 2048,
-      gracePeriodDays: 7,
-      enabledModules: [...ALL_ERP_MODULES],
-      features: ['Up to 15 team users', '2 GB document storage', 'Live GPS field tracking', 'Full Accounting & GST'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-quarterly',
-      code: 'QUARTERLY_GROWTH',
-      name: 'Quarterly Growth',
-      description: 'Quarterly billing with 10% savings and expanded capacity',
-      billingCycle: 'QUARTERLY',
-      durationDays: 90,
-      price: 13499,
-      currency: 'INR',
-      maxUsers: 25,
-      maxStorageMb: 5120,
-      gracePeriodDays: 7,
-      enabledModules: [...ALL_ERP_MODULES],
-      features: ['Up to 25 team users', '5 GB storage', 'Priority ticket support', 'All ERP modules'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-half-yearly',
-      code: 'HALF_YEARLY_SCALE',
-      name: 'Half-Yearly Scale',
-      description: '6-month subscription for multi-branch EPC organizations',
-      billingCycle: 'HALF_YEARLY',
-      durationDays: 180,
-      price: 24999,
-      currency: 'INR',
-      maxUsers: 50,
-      maxStorageMb: 10240,
-      gracePeriodDays: 10,
-      enabledModules: [...ALL_ERP_MODULES],
-      features: ['Up to 50 team users', '10 GB storage', '10-day grace period', 'Dedicated onboarding'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-annual',
-      code: 'ANNUAL_ENTERPRISE',
-      name: 'Annual Enterprise',
-      description: 'Annual plan with maximum savings, highest limits and priority SLA',
-      billingCycle: 'ANNUAL',
-      durationDays: 365,
-      price: 44999,
-      currency: 'INR',
-      maxUsers: 100,
-      maxStorageMb: 25600,
-      gracePeriodDays: 14,
-      enabledModules: [...ALL_ERP_MODULES],
-      features: ['Up to 100 team users', '25 GB storage', '14-day grace period', 'Full Enterprise ERP'],
-      isActive: true,
-      isCustom: false,
-      createdAt: ts,
-      updatedAt: ts
-    },
-    {
-      id: 'plan-custom',
-      code: 'CUSTOM_ENTERPRISE',
-      name: 'Custom Enterprise',
-      description: 'Tailored pricing, limits, and module entitlement bundle',
-      billingCycle: 'CUSTOM',
-      durationDays: 365,
-      price: 0,
-      currency: 'INR',
-      maxUsers: 250,
-      maxStorageMb: 51200,
-      gracePeriodDays: 15,
-      enabledModules: [...ALL_ERP_MODULES],
-      features: ['Custom user & storage quotas', 'Custom contract duration', 'Custom enabled modules'],
-      isActive: true,
-      isCustom: true,
-      createdAt: ts,
-      updatedAt: ts
-    }
-  ];
-}
+const DEFAULT_PLAN_LIMITS = {
+  id: 'plan-monthly',
+  code: 'MONTHLY_PRO',
+  name: 'Standard Plan',
+  billingCycle: 'MONTHLY' as BillingCycle,
+  maxUsers: 15,
+  maxStorageMb: 2048,
+  gracePeriodDays: 7,
+  enabledModules: [...ALL_ERP_MODULES]
+};
 
 class SaasService {
   private static instance: SaasService;
-
-  // In-memory state mirrors SaaS tables when MySQL is unavailable (e.g. AI Studio preview)
-  private memOwners: Array<SaasOwnerRecord & { passwordHash: string; failedLoginAttempts: number }> = [];
-  private memOwnerSessions: Map<string, { id: string; ownerId: string; email: string; role: string; expiresAt: number }> = new Map();
-  private memPlans: SubscriptionPlanRecord[] = seedPlans();
-  private memTenants: TenantRecord[] = [
-    {
-      id: DEFAULT_TENANT_ID,
-      tenantCode: 'TEN-0001',
-      companyName: 'Solar Urja ERP',
-      subdomain: DEFAULT_TENANT_SUBDOMAIN,
-      customDomain: null,
-      ownerName: 'Primary Organization Admin',
-      ownerEmail: 'admin@solarurja.com',
-      ownerPhone: '+91 98250 12345',
-      address: 'Primary Operations Center',
-      city: 'Bhilai',
-      state: 'Chhattisgarh',
-      gstNumber: '',
-      logoUrl: '/logo-dark.png',
-      status: 'ACTIVE',
-      suspensionReason: null,
-      currentPlanId: 'plan-annual',
-      subscriptionStatus: 'ACTIVE',
-      subscriptionStartDate: nowIso(),
-      subscriptionEndDate: addDaysIso(new Date(), 365),
-      gracePeriodDays: 14,
-      userLimitOverride: null,
-      storageLimitMbOverride: null,
-      enabledModulesOverride: null,
-      storageUsedBytes: 0,
-      lastActivityAt: nowIso(),
-      expiryNotifiedAt: null,
-      notes: 'Migrated primary production tenant',
-      createdAt: nowIso(),
-      updatedAt: nowIso()
-    }
-  ];
-  private memSubscriptions: any[] = [
-    {
-      id: 'tsub-default-init',
-      tenantId: DEFAULT_TENANT_ID,
-      planId: 'plan-annual',
-      planName: 'Annual Enterprise',
-      billingCycle: 'ANNUAL',
-      actionType: 'MIGRATION',
-      amount: 44999,
-      currency: 'INR',
-      startDate: nowIso(),
-      endDate: addDaysIso(new Date(), 365),
-      gracePeriodDays: 14,
-      maxUsers: 100,
-      maxStorageMb: 25600,
-      enabledModules: [...ALL_ERP_MODULES],
-      status: 'ACTIVE',
-      createdBy: 'system',
-      notes: 'Initial tenant migration baseline',
-      createdAt: nowIso()
-    }
-  ];
-  private memInvoices: any[] = [];
-  private memPayments: any[] = [];
-  private memAuditLogs: any[] = [];
-  private memNotifications: any[] = [];
-  private memSupportTickets: any[] = [];
 
   public static getInstance(): SaasService {
     if (!SaasService.instance) {
@@ -388,8 +210,15 @@ class SaasService {
     return String(process.env.MAIN_DOMAIN || 'solarurja.com').trim().toLowerCase().replace(/:\d+$/, '');
   }
 
-  private getRawPool(): mysql.Pool | null {
-    return dbManager.getRawPool();
+  private async requireRawPool(): Promise<mysql.Pool> {
+    await dbManager.ensureConnected();
+    const pool = dbManager.getRawPool();
+    if (!pool) {
+      throw new DbConnectionError(
+        'MySQL database is unavailable. SaaS platform operations require an active MySQL connection.'
+      );
+    }
+    return pool;
   }
 
   private mapPlanRow(row: any): SubscriptionPlanRecord {
@@ -449,7 +278,7 @@ class SaasService {
   }
 
   public evaluateSubscription(tenant: TenantRecord, plan?: SubscriptionPlanRecord | null): EffectiveSubscriptionInfo {
-    const resolvedPlan = plan || this.memPlans.find((p) => p.id === tenant.currentPlanId) || this.memPlans[0];
+    const resolvedPlan = plan || DEFAULT_PLAN_LIMITS;
     const maxUsers = tenant.userLimitOverride !== null && tenant.userLimitOverride !== undefined
       ? Math.max(1, Number(tenant.userLimitOverride))
       : Math.max(1, Number(resolvedPlan?.maxUsers || 15));
@@ -633,87 +462,219 @@ class SaasService {
   }
 
   // ==========================================================
-  // SAAS OWNER AUTHENTICATION (SEPARATE FROM TENANT USERS)
+  // SAAS OWNER AUTHENTICATION & ATOMIC INITIALIZATION
   // ==========================================================
-  public async getRegistrationStatus(): Promise<{ allowPublicRegistration: boolean; ownerCount: number }> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query("SELECT COUNT(*) AS cnt FROM `saas_owners` WHERE `status` = 'ACTIVE'");
-      const count = Number(rows?.[0]?.cnt || 0);
-      return { allowPublicRegistration: count === 0, ownerCount: count };
+  public async getInitializationStatus(): Promise<{
+    dbConnected: boolean;
+    initialized: boolean;
+    allowPublicRegistration: boolean;
+    ownerCount: number;
+  }> {
+    const pool = await this.requireRawPool();
+    let count = 0;
+    try {
+      const [rows]: any = await pool.query('SELECT COUNT(*) AS cnt FROM `saas_owners`');
+      count = Number(rows?.[0]?.cnt || 0);
+    } catch (err: any) {
+      if (err?.code === 'ER_NO_SUCH_TABLE') {
+        await ensureMultiTenantSchema(pool);
+        const [rows]: any = await pool.query('SELECT COUNT(*) AS cnt FROM `saas_owners`');
+        count = Number(rows?.[0]?.cnt || 0);
+      } else {
+        throw err;
+      }
     }
-    const activeCount = this.memOwners.filter((o) => o.status === 'ACTIVE').length;
-    return { allowPublicRegistration: activeCount === 0, ownerCount: activeCount };
+    return {
+      dbConnected: true,
+      initialized: count > 0,
+      allowPublicRegistration: count === 0,
+      ownerCount: count
+    };
+  }
+
+  public async getRegistrationStatus(): Promise<{
+    dbConnected: boolean;
+    initialized: boolean;
+    allowPublicRegistration: boolean;
+    ownerCount: number;
+  }> {
+    return this.getInitializationStatus();
+  }
+
+  public async listOwners(): Promise<SaasOwnerRecord[]> {
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query(
+      'SELECT `id`, `name`, `email`, `role`, `phone`, `status`, `last_login_at`, `created_at` FROM `saas_owners` ORDER BY `created_at` ASC'
+    );
+    return (Array.isArray(rows) ? rows : []).map((r: any) => ({
+      id: String(r.id),
+      name: String(r.name),
+      email: String(r.email),
+      role: String(r.role || 'SUPER_ADMIN'),
+      phone: String(r.phone || ''),
+      status: String(r.status || 'ACTIVE'),
+      lastLoginAt: r.last_login_at ? new Date(r.last_login_at).toISOString() : null,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
+    }));
+  }
+
+  public async initializeSuperAdmin(
+    data: { name: string; email: string; password: string; confirmPassword?: string; phone?: string },
+    clientInfo?: { ip?: string; userAgent?: string }
+  ): Promise<{ owner: SaasOwnerRecord; sessionToken: string }> {
+    return this.createOwnerInternal(
+      { ...data, role: 'SUPER_ADMIN' },
+      null,
+      true,
+      clientInfo
+    );
   }
 
   public async registerOwner(
-    data: { name: string; email: string; password: string; phone?: string },
+    data: { name: string; email: string; password: string; confirmPassword?: string; phone?: string; role?: string },
     callerOwner?: SaasOwnerRecord | null,
+    clientInfo?: { ip?: string; userAgent?: string }
+  ): Promise<{ owner: SaasOwnerRecord; sessionToken: string }> {
+    return this.createOwnerInternal(
+      data,
+      callerOwner || null,
+      false,
+      clientInfo
+    );
+  }
+
+  private async createOwnerInternal(
+    data: { name: string; email: string; password: string; confirmPassword?: string; phone?: string; role?: string },
+    callerOwner: SaasOwnerRecord | null,
+    requireInitialSetupOnly: boolean,
     clientInfo?: { ip?: string; userAgent?: string }
   ): Promise<{ owner: SaasOwnerRecord; sessionToken: string }> {
     const cleanName = String(data.name || '').trim();
     const cleanEmail = String(data.email || '').trim().toLowerCase();
     const cleanPass = String(data.password || '').trim();
+    const cleanConfirm = data.confirmPassword !== undefined ? String(data.confirmPassword).trim() : undefined;
     const cleanPhone = String(data.phone || '').trim();
 
-    if (!cleanName) throw Object.assign(new Error('Full name is required.'), { statusCode: 400 });
-    if (!cleanEmail || !cleanEmail.includes('@')) throw Object.assign(new Error('Valid email is required.'), { statusCode: 400 });
-    if (!cleanPass || cleanPass.length < 6) throw Object.assign(new Error('Password must be at least 6 characters.'), { statusCode: 400 });
-
-    const regStatus = await this.getRegistrationStatus();
-    if (!regStatus.allowPublicRegistration && (!callerOwner || callerOwner.role !== 'SUPER_ADMIN')) {
-      throw Object.assign(new Error('SaaS Owner setup is already completed. Only an active SaaS Super Admin can invite additional platform administrators.'), { statusCode: 403 });
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 255) {
+      throw Object.assign(new Error('Full name is required (minimum 2 characters).'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!cleanEmail || cleanEmail.length > 191 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      throw Object.assign(new Error('A valid email address is required.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!cleanPass || cleanPass.length < 8) {
+      throw Object.assign(new Error('Password must be at least 8 characters long.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (cleanConfirm !== undefined && cleanConfirm !== cleanPass) {
+      throw Object.assign(new Error('Password confirmation does not match.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
     }
 
-    const passwordHash = await bcrypt.hash(cleanPass, 10);
-    const id = `saas-own-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const owner: SaasOwnerRecord = {
-      id,
-      name: cleanName,
-      email: cleanEmail,
-      role: 'SUPER_ADMIN',
-      phone: cleanPhone,
-      status: 'ACTIVE',
-      lastLoginAt: nowIso(),
-      createdAt: nowIso()
-    };
+    const pool = await this.requireRawPool();
+    const conn = await pool.getConnection();
+    const lockName = 'solarurja_saas_owner_init';
+    let lockAcquired = false;
 
-    const pool = this.getRawPool();
-    if (pool) {
-      const [dup]: any = await pool.query('SELECT id FROM `saas_owners` WHERE LOWER(`email`) = ? LIMIT 1', [cleanEmail]);
-      if (Array.isArray(dup) && dup.length > 0) {
-        throw Object.assign(new Error('A SaaS Owner account with this email already exists.'), { statusCode: 409 });
+    try {
+      const [lockRows]: any = await conn.query('SELECT GET_LOCK(?, 10) AS acquired', [lockName]);
+      lockAcquired = Number(lockRows?.[0]?.acquired || 0) === 1;
+      if (!lockAcquired) {
+        throw Object.assign(
+          new Error('Platform Super Administrator initialization is currently in progress. Please retry in a moment.'),
+          { statusCode: 409, code: 'INIT_IN_PROGRESS' }
+        );
       }
-      await pool.query(
+
+      await conn.beginTransaction();
+
+      let countRows: any;
+      try {
+        [countRows] = await conn.query('SELECT COUNT(*) AS cnt FROM `saas_owners` FOR UPDATE');
+      } catch (tblErr: any) {
+        if (tblErr?.code === 'ER_NO_SUCH_TABLE') {
+          await ensureMultiTenantSchema(pool);
+          [countRows] = await conn.query('SELECT COUNT(*) AS cnt FROM `saas_owners` FOR UPDATE');
+        } else {
+          throw tblErr;
+        }
+      }
+
+      const existingCount = Number(countRows?.[0]?.cnt || 0);
+      if (existingCount > 0) {
+        if (requireInitialSetupOnly) {
+          throw Object.assign(
+            new Error('Platform Super Administrator is already initialized. Public initialization is permanently disabled.'),
+            { statusCode: 403, code: 'PLATFORM_ALREADY_INITIALIZED' }
+          );
+        }
+        if (!callerOwner || callerOwner.role !== 'SUPER_ADMIN' || callerOwner.status !== 'ACTIVE') {
+          throw Object.assign(
+            new Error('SaaS Owner setup is already completed. Only an active Platform Super Administrator can add platform administrators.'),
+            { statusCode: 403, code: 'PLATFORM_ALREADY_INITIALIZED' }
+          );
+        }
+      }
+
+      const [dup]: any = await conn.query('SELECT `id` FROM `saas_owners` WHERE LOWER(`email`) = ? LIMIT 1', [cleanEmail]);
+      if (Array.isArray(dup) && dup.length > 0) {
+        throw Object.assign(
+          new Error('A SaaS Owner account with this email already exists.'),
+          { statusCode: 409, code: 'DUPLICATE_EMAIL' }
+        );
+      }
+
+      const passwordHash = await bcrypt.hash(cleanPass, 12);
+      const id = `saas-own-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const assignedRole = existingCount === 0
+        ? 'SUPER_ADMIN'
+        : (String(data.role || 'SUPER_ADMIN').toUpperCase() === 'PLATFORM_ADMIN' ? 'PLATFORM_ADMIN' : 'SUPER_ADMIN');
+
+      const owner: SaasOwnerRecord = {
+        id,
+        name: cleanName,
+        email: cleanEmail,
+        role: assignedRole,
+        phone: cleanPhone,
+        status: 'ACTIVE',
+        lastLoginAt: nowIso(),
+        createdAt: nowIso()
+      };
+
+      await conn.query(
         'INSERT INTO `saas_owners` (`id`, `name`, `email`, `password_hash`, `role`, `phone`, `status`, `last_login_at`) VALUES (?, ?, ?, ?, ?, ?, ?, NOW())',
         [owner.id, owner.name, owner.email, passwordHash, owner.role, owner.phone, owner.status]
       );
-      const sessionToken = await this.createOwnerSession(owner, clientInfo);
+
+      const sessionToken = crypto.randomBytes(32).toString('hex');
+      await conn.query(
+        'INSERT INTO `saas_owner_sessions` (`id`, `owner_id`, `email`, `role`, `ip_address`, `user_agent`, `expires_at`) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 14 DAY))',
+        [sessionToken, owner.id, owner.email, owner.role, clientInfo?.ip || null, clientInfo?.userAgent || null]
+      );
+
+      await conn.commit();
+
+      console.log(
+        `[SaaS Init] ${existingCount === 0 ? 'Initial Platform Super Administrator created' : 'Additional Platform Admin created'} (id=${owner.id}, role=${owner.role})`
+      );
+
       await this.appendAuditLog({
         actorScope: 'SAAS_OWNER',
-        actorId: owner.id,
-        actorEmail: owner.email,
-        action: 'SAAS_OWNER_REGISTERED',
+        actorId: callerOwner?.id || owner.id,
+        actorEmail: callerOwner?.email || owner.email,
+        action: existingCount === 0 ? 'SAAS_SUPER_ADMIN_INITIALIZED' : 'SAAS_OWNER_CREATED',
         resource: 'saas_owners',
-        details: { ownerId: owner.id, email: owner.email }
-      });
-      return { owner, sessionToken };
-    }
+        ipAddress: clientInfo?.ip,
+        details: { ownerId: owner.id, role: owner.role }
+      }).catch(() => {});
 
-    if (this.memOwners.some((o) => o.email === cleanEmail)) {
-      throw Object.assign(new Error('A SaaS Owner account with this email already exists.'), { statusCode: 409 });
+      return { owner, sessionToken };
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      if (lockAcquired) {
+        await conn.query('SELECT RELEASE_LOCK(?)', [lockName]).catch(() => {});
+      }
+      conn.release();
     }
-    this.memOwners.push({ ...owner, passwordHash, failedLoginAttempts: 0 });
-    const sessionToken = await this.createOwnerSession(owner, clientInfo);
-    await this.appendAuditLog({
-      actorScope: 'SAAS_OWNER',
-      actorId: owner.id,
-      actorEmail: owner.email,
-      action: 'SAAS_OWNER_REGISTERED',
-      resource: 'saas_owners',
-      details: { ownerId: owner.id, email: owner.email }
-    });
-    return { owner, sessionToken };
   }
 
   public async loginOwner(
@@ -725,56 +686,41 @@ class SaasService {
     const cleanPass = String(password || '').trim();
     if (!cleanEmail || !cleanPass) return null;
 
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query('SELECT * FROM `saas_owners` WHERE LOWER(`email`) = ? LIMIT 1', [cleanEmail]);
-      if (!Array.isArray(rows) || rows.length === 0) return null;
-      const row = rows[0];
-      if (String(row.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-        throw Object.assign(new Error('This SaaS Owner account is disabled.'), { statusCode: 403 });
-      }
-      const match = await bcrypt.compare(cleanPass, String(row.password_hash || ''));
-      if (!match) {
-        await pool.query('UPDATE `saas_owners` SET `failed_login_attempts` = `failed_login_attempts` + 1 WHERE `id` = ?', [row.id]).catch(() => {});
-        return null;
-      }
-      await pool.query('UPDATE `saas_owners` SET `failed_login_attempts` = 0, `last_login_at` = NOW() WHERE `id` = ?', [row.id]).catch(() => {});
-      const owner: SaasOwnerRecord = {
-        id: row.id,
-        name: row.name,
-        email: row.email,
-        role: row.role || 'SUPER_ADMIN',
-        phone: row.phone || '',
-        status: row.status || 'ACTIVE',
-        lastLoginAt: nowIso(),
-        createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso()
-      };
-      const sessionToken = await this.createOwnerSession(owner, clientInfo);
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: owner.id,
-        actorEmail: owner.email,
-        action: 'SAAS_OWNER_LOGIN',
-        resource: 'saas_owner_sessions',
-        ipAddress: clientInfo?.ip
-      });
-      return { owner, sessionToken };
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query('SELECT * FROM `saas_owners` WHERE LOWER(`email`) = ? LIMIT 1', [cleanEmail]);
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+
+    const row = rows[0];
+    if (String(row.status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      throw Object.assign(new Error('This SaaS Owner account is disabled.'), { statusCode: 403, code: 'ACCOUNT_DISABLED' });
     }
 
-    const found = this.memOwners.find((o) => o.email === cleanEmail);
-    if (!found) return null;
-    if (found.status !== 'ACTIVE') {
-      throw Object.assign(new Error('This SaaS Owner account is disabled.'), { statusCode: 403 });
-    }
-    const ok = await bcrypt.compare(cleanPass, found.passwordHash);
-    if (!ok) {
-      found.failedLoginAttempts += 1;
+    const match = await bcrypt.compare(cleanPass, String(row.password_hash || ''));
+    if (!match) {
+      await pool.query(
+        'UPDATE `saas_owners` SET `failed_login_attempts` = `failed_login_attempts` + 1 WHERE `id` = ?',
+        [row.id]
+      ).catch(() => {});
       return null;
     }
-    found.failedLoginAttempts = 0;
-    found.lastLoginAt = nowIso();
-    const { passwordHash: _ph, failedLoginAttempts: _fa, ...owner } = found;
-    const sessionToken = await this.createOwnerSession(owner, clientInfo);
+
+    await pool.query(
+      'UPDATE `saas_owners` SET `failed_login_attempts` = 0, `last_login_at` = NOW() WHERE `id` = ?',
+      [row.id]
+    ).catch(() => {});
+
+    const owner: SaasOwnerRecord = {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: row.role || 'SUPER_ADMIN',
+      phone: row.phone || '',
+      status: row.status || 'ACTIVE',
+      lastLoginAt: nowIso(),
+      createdAt: row.created_at ? new Date(row.created_at).toISOString() : nowIso()
+    };
+
+    const sessionToken = await this.createOwnerSession(pool, owner, clientInfo);
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: owner.id,
@@ -782,111 +728,69 @@ class SaasService {
       action: 'SAAS_OWNER_LOGIN',
       resource: 'saas_owner_sessions',
       ipAddress: clientInfo?.ip
-    });
+    }).catch(() => {});
     return { owner, sessionToken };
   }
 
   private async createOwnerSession(
+    pool: mysql.Pool,
     owner: SaasOwnerRecord,
     clientInfo?: { ip?: string; userAgent?: string }
   ): Promise<string> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const token = crypto.randomBytes(32).toString('hex');
-      await pool.query(
-        'INSERT INTO `saas_owner_sessions` (`id`, `owner_id`, `email`, `role`, `ip_address`, `user_agent`, `expires_at`) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 14 DAY))',
-        [token, owner.id, owner.email, owner.role, clientInfo?.ip || null, clientInfo?.userAgent || null]
-      );
-      return token;
-    }
-
-    const jwtToken = generateToken({
-      id: owner.id,
-      email: owner.email,
-      role: owner.role,
-      name: owner.name,
-      scope: 'SAAS_OWNER'
-    });
-    this.memOwnerSessions.set(jwtToken, {
-      id: jwtToken,
-      ownerId: owner.id,
-      email: owner.email,
-      role: owner.role,
-      expiresAt: Date.now() + 14 * 24 * 3600 * 1000
-    });
-    return jwtToken;
+    const token = crypto.randomBytes(32).toString('hex');
+    await pool.query(
+      'INSERT INTO `saas_owner_sessions` (`id`, `owner_id`, `email`, `role`, `ip_address`, `user_agent`, `expires_at`) VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 14 DAY))',
+      [token, owner.id, owner.email, owner.role, clientInfo?.ip || null, clientInfo?.userAgent || null]
+    );
+    return token;
   }
 
   public async validateOwnerSession(token: string): Promise<{ valid: boolean; owner?: SaasOwnerRecord; reason?: string }> {
     if (!token || isTokenRevoked(token)) return { valid: false, reason: 'REVOKED' };
     const cleanToken = token.trim();
-    const pool = this.getRawPool();
-    if (pool) {
-      if (await authService.isTokenRevokedInDb(pool, cleanToken).catch(() => false)) {
-        return { valid: false, reason: 'REVOKED' };
-      }
-      const [rows]: any = await pool.query(
-        `SELECT s.*, o.name AS owner_name, o.phone AS owner_phone, o.status AS owner_status, o.created_at AS owner_created_at,
-                UNIX_TIMESTAMP(s.expires_at) AS expires_unix, UNIX_TIMESTAMP(NOW()) AS now_unix
-         FROM \`saas_owner_sessions\` s
-         INNER JOIN \`saas_owners\` o ON o.id = s.owner_id
-         WHERE s.id = ? LIMIT 1`,
-        [cleanToken]
-      );
-      if (!Array.isArray(rows) || rows.length === 0) return { valid: false, reason: 'NOT_FOUND' };
-      const r = rows[0];
-      if (Number(r.expires_unix) > 0 && Number(r.now_unix) > Number(r.expires_unix)) {
-        await pool.query('DELETE FROM `saas_owner_sessions` WHERE `id` = ?', [cleanToken]).catch(() => {});
-        return { valid: false, reason: 'EXPIRED' };
-      }
-      if (String(r.owner_status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
-        return { valid: false, reason: 'DISABLED' };
-      }
-      await pool.query('UPDATE `saas_owner_sessions` SET `last_active_at` = NOW() WHERE `id` = ?', [cleanToken]).catch(() => {});
-      return {
-        valid: true,
-        owner: {
-          id: r.owner_id,
-          name: r.owner_name,
-          email: r.email,
-          role: r.role,
-          phone: r.owner_phone || '',
-          status: r.owner_status,
-          createdAt: r.owner_created_at ? new Date(r.owner_created_at).toISOString() : nowIso()
-        }
-      };
+    const pool = await this.requireRawPool();
+
+    if (await authService.isTokenRevokedInDb(pool, cleanToken).catch(() => false)) {
+      return { valid: false, reason: 'REVOKED' };
     }
 
-    const sess = this.memOwnerSessions.get(cleanToken);
-    if (sess) {
-      if (Date.now() > sess.expiresAt) {
-        this.memOwnerSessions.delete(cleanToken);
-        return { valid: false, reason: 'EXPIRED' };
-      }
-      const found = this.memOwners.find((o) => o.id === sess.ownerId);
-      if (!found || found.status !== 'ACTIVE') return { valid: false, reason: 'DISABLED' };
-      const { passwordHash: _ph, failedLoginAttempts: _fa, ...owner } = found;
-      return { valid: true, owner };
-    }
+    const [rows]: any = await pool.query(
+      `SELECT s.*, o.name AS owner_name, o.phone AS owner_phone, o.status AS owner_status, o.created_at AS owner_created_at,
+              UNIX_TIMESTAMP(s.expires_at) AS expires_unix, UNIX_TIMESTAMP(NOW()) AS now_unix
+       FROM \`saas_owner_sessions\` s
+       INNER JOIN \`saas_owners\` o ON o.id = s.owner_id
+       WHERE s.id = ? LIMIT 1`,
+      [cleanToken]
+    );
 
-    if (!isOpaqueSessionToken(cleanToken)) {
-      const jwtVal = verifyToken(cleanToken);
-      if (jwtVal.valid && jwtVal.payload?.scope === 'SAAS_OWNER') {
-        const found = this.memOwners.find((o) => o.id === jwtVal.payload?.sub || o.email === jwtVal.payload?.email);
-        if (found && found.status === 'ACTIVE') {
-          const { passwordHash: _ph, failedLoginAttempts: _fa, ...owner } = found;
-          return { valid: true, owner };
-        }
-      }
+    if (!Array.isArray(rows) || rows.length === 0) return { valid: false, reason: 'NOT_FOUND' };
+    const r = rows[0];
+    if (Number(r.expires_unix) > 0 && Number(r.now_unix) > Number(r.expires_unix)) {
+      await pool.query('DELETE FROM `saas_owner_sessions` WHERE `id` = ?', [cleanToken]).catch(() => {});
+      return { valid: false, reason: 'EXPIRED' };
     }
-    return { valid: false, reason: 'NOT_FOUND' };
+    if (String(r.owner_status || 'ACTIVE').toUpperCase() !== 'ACTIVE') {
+      return { valid: false, reason: 'DISABLED' };
+    }
+    await pool.query('UPDATE `saas_owner_sessions` SET `last_active_at` = NOW() WHERE `id` = ?', [cleanToken]).catch(() => {});
+    return {
+      valid: true,
+      owner: {
+        id: r.owner_id,
+        name: r.owner_name,
+        email: r.email,
+        role: r.role,
+        phone: r.owner_phone || '',
+        status: r.owner_status,
+        createdAt: r.owner_created_at ? new Date(r.owner_created_at).toISOString() : nowIso()
+      }
+    };
   }
 
   public async logoutOwner(token: string): Promise<void> {
     if (!token) return;
     revokeToken(token);
-    this.memOwnerSessions.delete(token.trim());
-    const pool = this.getRawPool();
+    const pool = dbManager.getRawPool();
     if (pool) {
       await authService.revokeTokenInDb(pool, token).catch(() => {});
       await pool.query('DELETE FROM `saas_owner_sessions` WHERE `id` = ?', [token.trim()]).catch(() => {});
@@ -897,12 +801,9 @@ class SaasService {
   // SUBSCRIPTION PLANS
   // ==========================================================
   public async listPlans(): Promise<SubscriptionPlanRecord[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query('SELECT * FROM `saas_subscription_plans` ORDER BY `price` ASC, `duration_days` ASC');
-      return Array.isArray(rows) ? rows.map((r) => this.mapPlanRow(r)) : [];
-    }
-    return [...this.memPlans].sort((a, b) => a.price - b.price || a.durationDays - b.durationDays);
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query('SELECT * FROM `saas_subscription_plans` ORDER BY `price` ASC, `duration_days` ASC');
+    return Array.isArray(rows) ? rows.map((r) => this.mapPlanRow(r)) : [];
   }
 
   public async savePlan(input: Partial<SubscriptionPlanRecord>, actor?: SaasOwnerRecord): Promise<SubscriptionPlanRecord> {
@@ -923,70 +824,33 @@ class SaasService {
     const isCustom = billingCycle === 'CUSTOM' || Boolean(input.isCustom);
     const id = input.id ? String(input.id).trim() : `plan-${code.toLowerCase()}-${Date.now().toString(36)}`;
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        `INSERT INTO \`saas_subscription_plans\`
-         (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`grace_period_days\`, \`enabled_modules_json\`, \`features_json\`, \`is_active\`, \`is_custom\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-           \`code\` = VALUES(\`code\`),
-           \`name\` = VALUES(\`name\`),
-           \`description\` = VALUES(\`description\`),
-           \`billing_cycle\` = VALUES(\`billing_cycle\`),
-           \`duration_days\` = VALUES(\`duration_days\`),
-           \`price\` = VALUES(\`price\`),
-           \`max_users\` = VALUES(\`max_users\`),
-           \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
-           \`grace_period_days\` = VALUES(\`grace_period_days\`),
-           \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
-           \`features_json\` = VALUES(\`features_json\`),
-           \`is_active\` = VALUES(\`is_active\`),
-           \`is_custom\` = VALUES(\`is_custom\`)`,
-        [
-          id, code, name, String(input.description || ''), billingCycle, durationDays, price,
-          String(input.currency || 'INR'), maxUsers, maxStorageMb, gracePeriodDays,
-          JSON.stringify(enabledModules), JSON.stringify(features), isActive ? 1 : 0, isCustom ? 1 : 0
-        ]
-      );
-      const [rows]: any = await pool.query('SELECT * FROM `saas_subscription_plans` WHERE `id` = ? LIMIT 1', [id]);
-      const saved = this.mapPlanRow(rows[0]);
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          action: 'PLAN_SAVED',
-          resource: 'saas_subscription_plans',
-          details: { planId: saved.id, code: saved.code, price: saved.price }
-        });
-      }
-      return saved;
-    }
-
-    const idx = this.memPlans.findIndex((p) => p.id === id);
-    const saved: SubscriptionPlanRecord = {
-      id,
-      code,
-      name,
-      description: String(input.description || ''),
-      billingCycle,
-      durationDays,
-      price,
-      currency: String(input.currency || 'INR'),
-      maxUsers,
-      maxStorageMb,
-      gracePeriodDays,
-      enabledModules,
-      features,
-      isActive,
-      isCustom,
-      createdAt: idx >= 0 ? this.memPlans[idx].createdAt : nowIso(),
-      updatedAt: nowIso()
-    };
-    if (idx >= 0) this.memPlans[idx] = saved;
-    else this.memPlans.push(saved);
-
+    const pool = await this.requireRawPool();
+    await pool.query(
+      `INSERT INTO \`saas_subscription_plans\`
+       (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`grace_period_days\`, \`enabled_modules_json\`, \`features_json\`, \`is_active\`, \`is_custom\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         \`code\` = VALUES(\`code\`),
+         \`name\` = VALUES(\`name\`),
+         \`description\` = VALUES(\`description\`),
+         \`billing_cycle\` = VALUES(\`billing_cycle\`),
+         \`duration_days\` = VALUES(\`duration_days\`),
+         \`price\` = VALUES(\`price\`),
+         \`max_users\` = VALUES(\`max_users\`),
+         \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
+         \`grace_period_days\` = VALUES(\`grace_period_days\`),
+         \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
+         \`features_json\` = VALUES(\`features_json\`),
+         \`is_active\` = VALUES(\`is_active\`),
+         \`is_custom\` = VALUES(\`is_custom\`)`,
+      [
+        id, code, name, String(input.description || ''), billingCycle, durationDays, price,
+        String(input.currency || 'INR'), maxUsers, maxStorageMb, gracePeriodDays,
+        JSON.stringify(enabledModules), JSON.stringify(features), isActive ? 1 : 0, isCustom ? 1 : 0
+      ]
+    );
+    const [rows]: any = await pool.query('SELECT * FROM `saas_subscription_plans` WHERE `id` = ? LIMIT 1', [id]);
+    const saved = this.mapPlanRow(rows[0]);
     if (actor) {
       await this.appendAuditLog({
         actorScope: 'SAAS_OWNER',
@@ -1005,12 +869,8 @@ class SaasService {
     if (tenants.some((t) => t.currentPlanId === planId)) {
       throw Object.assign(new Error('Cannot delete a plan currently assigned to existing tenants. Deactivate it instead.'), { statusCode: 400 });
     }
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query('DELETE FROM `saas_subscription_plans` WHERE `id` = ?', [planId]);
-    } else {
-      this.memPlans = this.memPlans.filter((p) => p.id !== planId);
-    }
+    const pool = await this.requireRawPool();
+    await pool.query('DELETE FROM `saas_subscription_plans` WHERE `id` = ?', [planId]);
     if (actor) {
       await this.appendAuditLog({
         actorScope: 'SAAS_OWNER',
@@ -1030,30 +890,20 @@ class SaasService {
   public async getTenantBySubdomainOrId(slugOrId: string): Promise<TenantRecord | null> {
     const clean = String(slugOrId || '').trim().toLowerCase();
     if (!clean) return null;
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query(
-        'SELECT * FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? OR LOWER(`id`) = ? OR LOWER(`custom_domain`) = ? LIMIT 1',
-        [clean, clean, clean]
-      );
-      if (!Array.isArray(rows) || rows.length === 0) return null;
-      return this.mapTenantRow(rows[0]);
-    }
-    return this.memTenants.find(
-      (t) => t.subdomain.toLowerCase() === clean || t.id.toLowerCase() === clean || (t.customDomain && t.customDomain.toLowerCase() === clean)
-    ) || null;
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query(
+      'SELECT * FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? OR LOWER(`id`) = ? OR LOWER(`custom_domain`) = ? LIMIT 1',
+      [clean, clean, clean]
+    );
+    if (!Array.isArray(rows) || rows.length === 0) return null;
+    return this.mapTenantRow(rows[0]);
   }
 
   public async listTenants(): Promise<Array<TenantRecord & { subscription: EffectiveSubscriptionInfo; usage: { usersCount: number; storageUsedMb: number; customersCount: number; projectsCount: number; invoicesCount: number } }>> {
+    const pool = await this.requireRawPool();
     const plans = await this.listPlans();
-    let tenants: TenantRecord[] = [];
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query('SELECT * FROM `saas_tenants` ORDER BY `created_at` DESC');
-      tenants = Array.isArray(rows) ? rows.map((r) => this.mapTenantRow(r)) : [];
-    } else {
-      tenants = [...this.memTenants];
-    }
+    const [rows]: any = await pool.query('SELECT * FROM `saas_tenants` ORDER BY `created_at` DESC');
+    const tenants: TenantRecord[] = Array.isArray(rows) ? rows.map((r) => this.mapTenantRow(r)) : [];
 
     const enriched = await Promise.all(
       tenants.map(async (t) => {
@@ -1115,13 +965,14 @@ class SaasService {
     }
     if (!ownerName) throw Object.assign(new Error('Tenant owner/admin name is required.'), { statusCode: 400 });
     if (!ownerEmail || !ownerEmail.includes('@')) throw Object.assign(new Error('Valid tenant admin email is required.'), { statusCode: 400 });
-    if (!adminPassword || adminPassword.length < 6) throw Object.assign(new Error('Initial Tenant Admin password must be at least 6 characters.'), { statusCode: 400 });
-
-    const existing = await this.getTenantBySubdomainOrId(subdomain);
-    if (existing) {
-      throw Object.assign(new Error(`Subdomain "${subdomain}" is already registered to another tenant.`), { statusCode: 409 });
+    if (!adminPassword || adminPassword.length < 8) {
+      throw Object.assign(new Error('Initial Tenant Admin password must be at least 8 characters.'), {
+        statusCode: 400,
+        code: 'VALIDATION_ERROR'
+      });
     }
 
+    const pool = await this.requireRawPool();
     const plans = await this.listPlans();
     const plan = plans.find((p) => p.id === input.planId) || plans[0];
     if (!plan) throw Object.assign(new Error('Selected subscription plan does not exist.'), { statusCode: 400 });
@@ -1221,9 +1072,21 @@ class SaasService {
       notes: input.notes || 'Initial provisioning'
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      const [existingRows]: any = await conn.query(
+        'SELECT `id` FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? LIMIT 1 FOR UPDATE',
+        [subdomain]
+      );
+      if (Array.isArray(existingRows) && existingRows.length > 0) {
+        throw Object.assign(new Error(`Subdomain "${subdomain}" is already registered to another tenant.`), { statusCode: 409 });
+      }
+
+      await conn.query(
         `INSERT INTO \`saas_tenants\`
          (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`, \`address\`, \`city\`, \`state\`, \`gst_number\`, \`logo_url\`, \`status\`, \`current_plan_id\`, \`subscription_status\`, \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`, \`user_limit_override\`, \`storage_limit_mb_override\`, \`enabled_modules_override_json\`, \`last_activity_at\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
@@ -1238,7 +1101,7 @@ class SaasService {
         ]
       );
 
-      await pool.query(
+      await conn.query(
         `INSERT INTO \`saas_tenant_subscriptions\`
          (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
@@ -1250,7 +1113,7 @@ class SaasService {
         ]
       );
 
-      await pool.query(
+      await conn.query(
         `INSERT INTO \`saas_subscription_invoices\`
          (\`id\`, \`invoice_number\`, \`tenant_id\`, \`subscription_id\`, \`plan_name\`, \`billing_cycle\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`, \`paid_amount\`, \`currency\`, \`status\`, \`issued_at\`, \`due_date\`, \`paid_at\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1269,48 +1132,28 @@ class SaasService {
           paymentMode: input.paymentMode || 'UPI',
           transactionRef: input.transactionRef || `TXN-${Date.now()}`,
           notes: 'Initial subscription payment'
-        }, actor);
+        }, actor, conn);
       }
 
-      // Provision isolated ERP workspace in MySQL under tenantId
-      await this.provisionMysqlTenantWorkspace(pool, tenant, adminPassword);
-    } else {
-      this.memTenants.unshift(tenant);
-      this.memSubscriptions.unshift(subscriptionRow);
-      this.memInvoices.unshift(invoice);
-      if (markPaid && totalAmount > 0) {
-        this.memPayments.unshift({
-          id: `spmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-          invoiceId: invId,
-          tenantId,
-          amount: totalAmount,
-          paymentMode: input.paymentMode || 'UPI',
-          transactionRef: input.transactionRef || `TXN-${Date.now()}`,
-          paymentDate: nowIso(),
-          recordedBy: actor?.email || 'saas-admin',
-          notes: 'Initial subscription payment'
-        });
-      }
+      // Provision isolated ERP workspace in MySQL under tenantId inside same transaction
+      await this.provisionMysqlTenantWorkspace(conn, tenant, adminPassword);
 
-      mockStore.provisionTenantWorkspace(tenantId, {
-        companyName: tenant.companyName,
-        companyEmail: tenant.ownerEmail,
-        companyPhone: tenant.ownerPhone,
-        companyAddress: tenant.address,
-        companyGst: tenant.gstNumber,
-        logoUrl: tenant.logoUrl
-      });
-      await runWithTenantContext({ tenantId, subdomain: tenant.subdomain, portalMode: 'TENANT' }, async () => {
-        await mockStore.registerAdmin({
-          name: tenant.ownerName,
-          email: tenant.ownerEmail,
-          password: adminPassword,
-          phone: tenant.ownerPhone,
-          department: 'Administration',
-          designation: 'Tenant Administrator'
-        }, true);
-      });
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) {
+        await conn.rollback().catch(() => {});
+      }
+      throw err;
+    } finally {
+      conn.release();
     }
+
+    // Run DDL accounting schema verification outside transaction so MySQL doesn't implicitly commit early
+    const scopedPool = wrapPoolWithTenantIsolation(pool);
+    await runWithTenantContext({ tenantId: tenant.id, subdomain: tenant.subdomain, portalMode: 'TENANT' }, async () => {
+      await accountingService.ensureAccountingSchema(scopedPool).catch(() => {});
+    });
 
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
@@ -1337,61 +1180,61 @@ class SaasService {
     };
   }
 
-  private async provisionMysqlTenantWorkspace(rawPool: mysql.Pool, tenant: TenantRecord, adminPassword: string): Promise<void> {
-    const scopedPool = wrapPoolWithTenantIsolation(rawPool);
+  private async provisionMysqlTenantWorkspace(
+    db: mysql.Pool | mysql.PoolConnection,
+    tenant: TenantRecord,
+    adminPassword: string
+  ): Promise<void> {
     await runWithTenantContext({ tenantId: tenant.id, subdomain: tenant.subdomain, portalMode: 'TENANT' }, async () => {
-      await rawPool.query(
-        `INSERT INTO \`solar_system_settings\` (\`tenant_id\`, \`id\`, \`company_name\`, \`company_address\`, \`company_phone\`, \`company_email\`, \`company_gst\`, \`logo_url\`, \`currency_symbol\`, \`tax_rate_percent\`, \`tally_company\`)
-         VALUES (?, 'default', ?, ?, ?, ?, ?, ?, '₹', 18.00, ?)
-         ON DUPLICATE KEY UPDATE
-           \`company_name\` = VALUES(\`company_name\`),
-           \`company_email\` = VALUES(\`company_email\`),
-           \`logo_url\` = VALUES(\`logo_url\`)`,
-        [
-          tenant.id,
-          tenant.companyName,
-          tenant.address || '',
-          tenant.ownerPhone || '',
-          tenant.ownerEmail,
-          tenant.gstNumber || '',
-          tenant.logoUrl || '/logo-dark.png',
-          `${tenant.companyName} 2026-27`
-        ]
+      const initialSettings = {
+        companyName: tenant.companyName,
+        companyAddress: tenant.address || '',
+        companyPhone: tenant.ownerPhone || '',
+        companyEmail: tenant.ownerEmail,
+        companyGst: tenant.gstNumber || '',
+        logoUrl: tenant.logoUrl || '/logo-dark.png',
+        currencySymbol: '₹',
+        taxRatePercent: 18,
+        tallyCompany: `${tenant.companyName} 2026-27`
+      };
+      await db.query(
+        `INSERT INTO \`solar_system_settings\` (\`tenant_id\`, \`setting_key\`, \`setting_value\`)
+         VALUES (?, 'global_settings', ?)
+         ON DUPLICATE KEY UPDATE \`setting_value\` = VALUES(\`setting_value\`)`,
+        [tenant.id, JSON.stringify(initialSettings)]
       );
 
-      await rawPool.query(
+      await db.query(
         `INSERT IGNORE INTO \`solar_acl_config\` (\`tenant_id\`, \`id\`, \`config_json\`) VALUES (?, 'default', ?)`,
         [tenant.id, JSON.stringify(DEFAULT_SYSTEM_ACL_CONFIG)]
       );
 
       const userId = `usr-admin-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
       const empCode = `EMP-ADM-${Math.floor(100 + Math.random() * 900)}`;
-      const hashedPassword = await bcrypt.hash(adminPassword, 10);
+      const hashedPassword = await bcrypt.hash(adminPassword, 12);
 
-      await rawPool.query(
+      await db.query(
         `INSERT INTO \`solar_users\` (\`tenant_id\`, \`id\`, \`name\`, \`email\`, \`password\`, \`role\`, \`phone\`, \`department\`, \`designation\`, \`employee_id\`, \`is_field_worker\`, \`status\`)
          VALUES (?, ?, ?, ?, ?, 'Admin', ?, 'Administration', 'Tenant Administrator', ?, 0, 'ACTIVE')`,
         [tenant.id, userId, tenant.ownerName, tenant.ownerEmail, hashedPassword, tenant.ownerPhone || '', empCode]
       );
 
-      await rawPool.query(
+      await db.query(
         `INSERT INTO \`solar_employee\` (\`tenant_id\`, \`id\`, \`employee_code\`, \`name\`, \`email\`, \`phone\`, \`department\`, \`designation\`, \`system_role\`, \`assigned_role\`, \`login_enabled\`, \`auth_uid\`, \`account_status\`, \`status\`)
          VALUES (?, ?, ?, ?, ?, ?, 'Administration', 'Tenant Administrator', 'Admin', 'Admin', 1, ?, 'ACTIVE', 'ACTIVE')`,
         [tenant.id, userId, empCode, tenant.ownerName, tenant.ownerEmail, tenant.ownerPhone || '', userId]
       ).catch(() => {});
 
-      await authService.setCredential(rawPool, {
+      await authService.setCredential(db as any, {
         tenantId: tenant.id,
         userId,
         email: tenant.ownerEmail,
-        password: adminPassword,
+        password: hashedPassword,
         role: 'Admin',
         accountType: 'ADMIN',
         linkedEntityId: userId,
         status: 'ACTIVE'
       });
-
-      await accountingService.ensureAccountingSchema(scopedPool).catch(() => {});
     });
   }
 
@@ -1400,6 +1243,7 @@ class SaasService {
     updates: Partial<TenantRecord>,
     actor?: SaasOwnerRecord | null
   ): Promise<TenantRecord> {
+    const pool = await this.requireRawPool();
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
 
@@ -1437,38 +1281,47 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        `UPDATE \`saas_tenants\`
-         SET \`company_name\` = ?, \`subdomain\` = ?, \`custom_domain\` = ?, \`owner_name\` = ?, \`owner_email\` = ?, \`owner_phone\` = ?,
-             \`address\` = ?, \`city\` = ?, \`state\` = ?, \`gst_number\` = ?, \`logo_url\` = ?, \`grace_period_days\` = ?,
-             \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`enabled_modules_override_json\` = ?, \`notes\` = ?
-         WHERE \`id\` = ?`,
-        [
-          updated.companyName, updated.subdomain, updated.customDomain, updated.ownerName, updated.ownerEmail, updated.ownerPhone,
-          updated.address, updated.city, updated.state, updated.gstNumber, updated.logoUrl, updated.gracePeriodDays,
-          updated.userLimitOverride, updated.storageLimitMbOverride,
-          updated.enabledModulesOverride ? JSON.stringify(updated.enabledModulesOverride) : null,
-          updated.notes, updated.id
-        ]
+    await pool.query(
+      `UPDATE \`saas_tenants\`
+       SET \`company_name\` = ?, \`subdomain\` = ?, \`custom_domain\` = ?, \`owner_name\` = ?, \`owner_email\` = ?, \`owner_phone\` = ?,
+           \`address\` = ?, \`city\` = ?, \`state\` = ?, \`gst_number\` = ?, \`logo_url\` = ?, \`grace_period_days\` = ?,
+           \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`enabled_modules_override_json\` = ?, \`notes\` = ?
+       WHERE \`id\` = ?`,
+      [
+        updated.companyName, updated.subdomain, updated.customDomain, updated.ownerName, updated.ownerEmail, updated.ownerPhone,
+        updated.address, updated.city, updated.state, updated.gstNumber, updated.logoUrl, updated.gracePeriodDays,
+        updated.userLimitOverride, updated.storageLimitMbOverride,
+        updated.enabledModulesOverride ? JSON.stringify(updated.enabledModulesOverride) : null,
+        updated.notes, updated.id
+      ]
+    );
+    try {
+      const [sRows]: any = await pool.query(
+        `SELECT \`setting_value\` FROM \`solar_system_settings\` WHERE \`tenant_id\` = ? AND \`setting_key\` = 'global_settings' LIMIT 1`,
+        [updated.id]
       );
-      await pool.query(
-        `UPDATE \`solar_system_settings\` SET \`company_name\` = ?, \`logo_url\` = ? WHERE \`tenant_id\` = ? AND \`id\` = 'default'`,
-        [updated.companyName, updated.logoUrl, updated.id]
-      ).catch(() => {});
-    } else {
-      const idx = this.memTenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.memTenants[idx] = updated;
-      mockStore.provisionTenantWorkspace(updated.id, {
+      let curSettings: Record<string, any> = {};
+      if (Array.isArray(sRows) && sRows.length > 0 && sRows[0].setting_value) {
+        try {
+          curSettings = JSON.parse(sRows[0].setting_value) || {};
+        } catch {}
+      }
+      const nextSettings = {
+        ...curSettings,
         companyName: updated.companyName,
         companyEmail: updated.ownerEmail,
         companyPhone: updated.ownerPhone,
         companyAddress: updated.address,
         companyGst: updated.gstNumber,
         logoUrl: updated.logoUrl
-      });
-    }
+      };
+      await pool.query(
+        `INSERT INTO \`solar_system_settings\` (\`tenant_id\`, \`setting_key\`, \`setting_value\`)
+         VALUES (?, 'global_settings', ?)
+         ON DUPLICATE KEY UPDATE \`setting_value\` = VALUES(\`setting_value\`)`,
+        [updated.id, JSON.stringify(nextSettings)]
+      );
+    } catch {}
 
     if (actor) {
       await this.appendAuditLog({
@@ -1490,6 +1343,7 @@ class SaasService {
     reason?: string,
     actor?: SaasOwnerRecord | null
   ): Promise<TenantRecord> {
+    const pool = await this.requireRawPool();
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
 
@@ -1505,16 +1359,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        'UPDATE `saas_tenants` SET `status` = ?, `subscription_status` = ?, `suspension_reason` = ? WHERE `id` = ?',
-        [updated.status, updated.subscriptionStatus, updated.suspensionReason, updated.id]
-      );
-    } else {
-      const idx = this.memTenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.memTenants[idx] = updated;
-    }
+    await pool.query(
+      'UPDATE `saas_tenants` SET `status` = ?, `subscription_status` = ?, `suspension_reason` = ? WHERE `id` = ?',
+      [updated.status, updated.subscriptionStatus, updated.suspensionReason, updated.id]
+    );
 
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
@@ -1550,6 +1398,7 @@ class SaasService {
     },
     actor?: SaasOwnerRecord | null
   ): Promise<{ tenant: TenantRecord; subscription: EffectiveSubscriptionInfo; invoice: any }> {
+    const pool = await this.requireRawPool();
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
 
@@ -1632,9 +1481,13 @@ class SaasService {
       createdAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      await conn.query(
         `UPDATE \`saas_tenants\`
          SET \`status\` = 'ACTIVE', \`suspension_reason\` = NULL, \`current_plan_id\` = ?, \`subscription_status\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?, \`grace_period_days\` = ?,
@@ -1648,7 +1501,7 @@ class SaasService {
           updatedTenant.id
         ]
       );
-      await pool.query(
+      await conn.query(
         `INSERT INTO \`saas_tenant_subscriptions\`
          (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
@@ -1659,7 +1512,7 @@ class SaasService {
           subRecord.createdBy, subRecord.notes
         ]
       );
-      await pool.query(
+      await conn.query(
         `INSERT INTO \`saas_subscription_invoices\`
          (\`id\`, \`invoice_number\`, \`tenant_id\`, \`subscription_id\`, \`plan_name\`, \`billing_cycle\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`, \`paid_amount\`, \`currency\`, \`status\`, \`issued_at\`, \`due_date\`, \`paid_at\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1677,26 +1530,18 @@ class SaasService {
           paymentMode: params.paymentMode || 'UPI',
           transactionRef: params.transactionRef || `TXN-${Date.now()}`,
           notes: `${actionType} payment`
-        }, actor);
+        }, actor, conn);
       }
-    } else {
-      const idx = this.memTenants.findIndex((t) => t.id === tenant.id);
-      if (idx >= 0) this.memTenants[idx] = updatedTenant;
-      this.memSubscriptions.unshift(subRecord);
-      this.memInvoices.unshift(invoice);
-      if (markPaid && totalAmount > 0) {
-        this.memPayments.unshift({
-          id: `spmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
-          invoiceId: invId,
-          tenantId: tenant.id,
-          amount: totalAmount,
-          paymentMode: params.paymentMode || 'UPI',
-          transactionRef: params.transactionRef || `TXN-${Date.now()}`,
-          paymentDate: nowIso(),
-          recordedBy: actor?.email || 'saas-admin',
-          notes: `${actionType} payment`
-        });
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) {
+        await conn.rollback().catch(() => {});
       }
+      throw err;
+    } finally {
+      conn.release();
     }
 
     await this.appendAuditLog({
@@ -1713,6 +1558,7 @@ class SaasService {
   }
 
   public async cancelTenantSubscription(tenantId: string, reason?: string, actor?: SaasOwnerRecord | null): Promise<TenantRecord> {
+    const pool = await this.requireRawPool();
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
 
@@ -1723,16 +1569,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        `UPDATE \`saas_tenants\` SET \`subscription_status\` = 'CANCELLED', \`suspension_reason\` = ? WHERE \`id\` = ?`,
-        [updated.suspensionReason, updated.id]
-      );
-    } else {
-      const idx = this.memTenants.findIndex((t) => t.id === existing.id);
-      if (idx >= 0) this.memTenants[idx] = updated;
-    }
+    await pool.query(
+      `UPDATE \`saas_tenants\` SET \`subscription_status\` = 'CANCELLED', \`suspension_reason\` = ? WHERE \`id\` = ?`,
+      [updated.suspensionReason, updated.id]
+    );
 
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
@@ -1750,129 +1590,145 @@ class SaasService {
   // INVOICES, PAYMENTS, NOTIFICATIONS & DASHBOARD ANALYTICS
   // ==========================================================
   public async listInvoices(tenantId?: string): Promise<any[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const sql = tenantId
-        ? `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id WHERE i.tenant_id = ? ORDER BY i.issued_at DESC`
-        : `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id ORDER BY i.issued_at DESC`;
-      const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        invoiceNumber: r.invoice_number,
-        tenantId: r.tenant_id,
-        companyName: r.company_name || '',
-        subdomain: r.subdomain || '',
-        subscriptionId: r.subscription_id,
-        planName: r.plan_name,
-        billingCycle: r.billing_cycle,
-        subtotal: Number(r.subtotal || 0),
-        gstRate: Number(r.gst_rate || 0),
-        gstAmount: Number(r.gst_amount || 0),
-        totalAmount: Number(r.total_amount || 0),
-        paidAmount: Number(r.paid_amount || 0),
-        currency: r.currency || 'INR',
-        status: r.status,
-        issuedAt: r.issued_at ? new Date(r.issued_at).toISOString() : nowIso(),
-        dueDate: r.due_date ? new Date(r.due_date).toISOString() : nowIso(),
-        paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : null,
-        notes: r.notes || ''
-      }));
-    }
-    const list = tenantId ? this.memInvoices.filter((i) => i.tenantId === tenantId) : this.memInvoices;
-    return list.map((inv) => {
-      const t = this.memTenants.find((x) => x.id === inv.tenantId);
-      return { ...inv, companyName: t?.companyName || '', subdomain: t?.subdomain || '' };
-    });
+    const pool = await this.requireRawPool();
+    const sql = tenantId
+      ? `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id WHERE i.tenant_id = ? ORDER BY i.issued_at DESC`
+      : `SELECT i.*, t.company_name, t.subdomain FROM \`saas_subscription_invoices\` i LEFT JOIN \`saas_tenants\` t ON t.id = i.tenant_id ORDER BY i.issued_at DESC`;
+    const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      invoiceNumber: r.invoice_number,
+      tenantId: r.tenant_id,
+      companyName: r.company_name || '',
+      subdomain: r.subdomain || '',
+      subscriptionId: r.subscription_id,
+      planName: r.plan_name,
+      billingCycle: r.billing_cycle,
+      subtotal: Number(r.subtotal || 0),
+      gstRate: Number(r.gst_rate || 0),
+      gstAmount: Number(r.gst_amount || 0),
+      totalAmount: Number(r.total_amount || 0),
+      paidAmount: Number(r.paid_amount || 0),
+      currency: r.currency || 'INR',
+      status: r.status,
+      issuedAt: r.issued_at ? new Date(r.issued_at).toISOString() : nowIso(),
+      dueDate: r.due_date ? new Date(r.due_date).toISOString() : nowIso(),
+      paidAt: r.paid_at ? new Date(r.paid_at).toISOString() : null,
+      notes: r.notes || ''
+    }));
   }
 
   public async listPayments(tenantId?: string): Promise<any[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const sql = tenantId
-        ? `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id WHERE p.tenant_id = ? ORDER BY p.payment_date DESC`
-        : `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id ORDER BY p.payment_date DESC`;
-      const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        invoiceId: r.invoice_id,
-        invoiceNumber: r.invoice_number || '',
-        tenantId: r.tenant_id,
-        companyName: r.company_name || '',
-        amount: Number(r.amount || 0),
-        paymentMode: r.payment_mode,
-        transactionRef: r.transaction_ref || '',
-        paymentDate: r.payment_date ? new Date(r.payment_date).toISOString() : nowIso(),
-        recordedBy: r.recorded_by || '',
-        notes: r.notes || ''
-      }));
-    }
-    const list = tenantId ? this.memPayments.filter((p) => p.tenantId === tenantId) : this.memPayments;
-    return list.map((pmt) => {
-      const t = this.memTenants.find((x) => x.id === pmt.tenantId);
-      const inv = this.memInvoices.find((x) => x.id === pmt.invoiceId);
-      return { ...pmt, companyName: t?.companyName || '', invoiceNumber: inv?.invoiceNumber || '' };
-    });
+    const pool = await this.requireRawPool();
+    const sql = tenantId
+      ? `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id WHERE p.tenant_id = ? ORDER BY p.payment_date DESC`
+      : `SELECT p.*, t.company_name, i.invoice_number FROM \`saas_subscription_payments\` p LEFT JOIN \`saas_tenants\` t ON t.id = p.tenant_id LEFT JOIN \`saas_subscription_invoices\` i ON i.id = p.invoice_id ORDER BY p.payment_date DESC`;
+    const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      invoiceId: r.invoice_id,
+      invoiceNumber: r.invoice_number || '',
+      tenantId: r.tenant_id,
+      companyName: r.company_name || '',
+      amount: Number(r.amount || 0),
+      paymentMode: r.payment_mode,
+      transactionRef: r.transaction_ref || '',
+      paymentDate: r.payment_date ? new Date(r.payment_date).toISOString() : nowIso(),
+      recordedBy: r.recorded_by || '',
+      notes: r.notes || ''
+    }));
   }
 
   public async recordInvoicePayment(
     input: { invoiceId: string; amount: number; paymentMode?: string; transactionRef?: string; notes?: string },
-    actor?: SaasOwnerRecord | null
+    actor?: SaasOwnerRecord | null,
+    existingConn?: mysql.PoolConnection
   ): Promise<{ invoice: any; payment: any }> {
     const amount = Number(input.amount || 0);
     if (!Number.isFinite(amount) || amount <= 0) {
       throw Object.assign(new Error('Valid positive payment amount is required.'), { statusCode: 400 });
     }
-    const invoices = await this.listInvoices();
-    const inv = invoices.find((i) => i.id === input.invoiceId);
-    if (!inv) throw Object.assign(new Error('SaaS invoice not found.'), { statusCode: 404 });
+    const pool = await this.requireRawPool();
+    const conn = existingConn || await pool.getConnection();
+    const ownTx = !existingConn;
+    let txStarted = false;
+    let payment: any;
+    let tenantIdForInv = '';
 
-    const paymentId = `spmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-    const payment = {
-      id: paymentId,
-      invoiceId: inv.id,
-      tenantId: inv.tenantId,
-      amount,
-      paymentMode: String(input.paymentMode || 'UPI'),
-      transactionRef: String(input.transactionRef || ''),
-      paymentDate: nowIso(),
-      recordedBy: actor?.email || 'saas-admin',
-      notes: String(input.notes || '')
-    };
+    try {
+      if (ownTx) {
+        await conn.beginTransaction();
+        txStarted = true;
+      }
 
-    const nextPaid = Number((Number(inv.paidAmount || 0) + amount).toFixed(2));
-    const nextStatus = nextPaid >= Number(inv.totalAmount || 0) ? 'PAID' : 'PARTIAL';
+      const [invRows]: any = await conn.query(
+        'SELECT * FROM `saas_subscription_invoices` WHERE `id` = ? LIMIT 1 FOR UPDATE',
+        [input.invoiceId]
+      );
+      const inv = Array.isArray(invRows) && invRows.length > 0 ? invRows[0] : null;
+      if (!inv) {
+        throw Object.assign(new Error('SaaS invoice not found.'), { statusCode: 404 });
+      }
+      tenantIdForInv = inv.tenant_id;
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
+      const paymentId = `spmt-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
+      payment = {
+        id: paymentId,
+        invoiceId: inv.id,
+        tenantId: inv.tenant_id,
+        amount,
+        paymentMode: String(input.paymentMode || 'UPI'),
+        transactionRef: String(input.transactionRef || ''),
+        paymentDate: nowIso(),
+        recordedBy: actor?.email || 'saas-admin',
+        notes: String(input.notes || '')
+      };
+
+      const nextPaid = Number((Number(inv.paid_amount || 0) + amount).toFixed(2));
+      const nextStatus = nextPaid >= Number(inv.total_amount || 0) ? 'PAID' : 'PARTIAL';
+
+      await conn.query(
         `INSERT INTO \`saas_subscription_payments\` (\`id\`, \`invoice_id\`, \`tenant_id\`, \`amount\`, \`payment_mode\`, \`transaction_ref\`, \`payment_date\`, \`recorded_by\`, \`notes\`)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [payment.id, payment.invoiceId, payment.tenantId, payment.amount, payment.paymentMode, payment.transactionRef, toMysqlDatetime(payment.paymentDate), payment.recordedBy, payment.notes]
       );
-      await pool.query(
+      await conn.query(
         `UPDATE \`saas_subscription_invoices\` SET \`paid_amount\` = ?, \`status\` = ?, \`paid_at\` = ? WHERE \`id\` = ?`,
         [nextPaid, nextStatus, nextStatus === 'PAID' ? toMysqlDatetime() : null, inv.id]
       );
-    } else {
-      this.memPayments.unshift(payment);
-      const idx = this.memInvoices.findIndex((i) => i.id === inv.id);
-      if (idx >= 0) {
-        this.memInvoices[idx] = { ...this.memInvoices[idx], paidAmount: nextPaid, status: nextStatus, paidAt: nextStatus === 'PAID' ? nowIso() : null };
+
+      if (ownTx) {
+        await conn.commit();
+        txStarted = false;
+      }
+    } catch (err) {
+      if (ownTx && txStarted) {
+        await conn.rollback().catch(() => {});
+      }
+      throw err;
+    } finally {
+      if (ownTx) {
+        conn.release();
       }
     }
 
-    await this.appendAuditLog({
-      actorScope: 'SAAS_OWNER',
-      actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
-      tenantId: inv.tenantId,
-      action: 'SUBSCRIPTION_PAYMENT_RECORDED',
-      resource: 'saas_subscription_payments',
-      details: { invoiceId: inv.id, amount, paymentMode: payment.paymentMode }
-    });
+    if (!existingConn) {
+      await this.appendAuditLog({
+        actorScope: 'SAAS_OWNER',
+        actorId: actor?.id || 'system',
+        actorEmail: actor?.email || 'system@solarurja.com',
+        tenantId: tenantIdForInv,
+        action: 'SUBSCRIPTION_PAYMENT_RECORDED',
+        resource: 'saas_subscription_payments',
+        details: { invoiceId: input.invoiceId, amount, paymentMode: payment.paymentMode }
+      });
+    }
 
-    const updatedInvoices = await this.listInvoices(inv.tenantId);
-    return { invoice: updatedInvoices.find((i) => i.id === inv.id) || inv, payment };
+    if (existingConn) {
+      return { invoice: { id: input.invoiceId, tenantId: tenantIdForInv }, payment };
+    }
+    const updatedInvoices = await this.listInvoices(tenantIdForInv);
+    return { invoice: updatedInvoices.find((i) => i.id === input.invoiceId) || { id: input.invoiceId, tenantId: tenantIdForInv }, payment };
   }
 
   public async getTenantUsageStats(tenantId: string): Promise<{
@@ -1900,54 +1756,42 @@ class SaasService {
       }
     } catch {}
 
-    const pool = this.getRawPool();
-    if (pool) {
-      const countQuery = async (table: string, extraWhere = ''): Promise<number> => {
-        try {
-          const [rows]: any = await pool.query(
-            `SELECT COUNT(*) AS cnt FROM \`${table}\` WHERE \`tenant_id\` = ? ${extraWhere}`,
-            [tenantId]
-          );
-          return Number(rows?.[0]?.cnt || 0);
-        } catch {
+    const pool = await this.requireRawPool();
+    const countQuery = async (table: string, extraWhere = ''): Promise<number> => {
+      try {
+        const [rows]: any = await pool.query(
+          `SELECT COUNT(*) AS cnt FROM \`${table}\` WHERE \`tenant_id\` = ? ${extraWhere}`,
+          [tenantId]
+        );
+        return Number(rows?.[0]?.cnt || 0);
+      } catch (err: any) {
+        if (err?.code === 'ER_NO_SUCH_TABLE' || err?.code === 'ER_BAD_FIELD_ERROR') {
           return 0;
         }
-      };
+        throw err;
+      }
+    };
 
-      const [usersCount, employeesCount, customersCount, projectsCount, leadsCount, invoicesCount] = await Promise.all([
-        countQuery('solar_users', "AND `status` = 'ACTIVE'"),
-        countQuery('solar_employee'),
-        countQuery('solar_customers'),
-        countQuery('solar_projects'),
-        countQuery('solar_leads'),
-        countQuery('solar_sales_invoices')
-      ]);
+    const [usersCount, employeesCount, customersCount, projectsCount, leadsCount, invoicesCount] = await Promise.all([
+      countQuery('solar_users', "AND `status` = 'ACTIVE'"),
+      countQuery('solar_employee'),
+      countQuery('solar_customers'),
+      countQuery('solar_projects'),
+      countQuery('solar_leads'),
+      countQuery('solar_sales_invoices')
+    ]);
 
-      const totalRecords = usersCount + employeesCount + customersCount + projectsCount + leadsCount + invoicesCount;
-      const estimatedBytes = uploadBytes + totalRecords * 4096;
-      return {
-        usersCount,
-        employeesCount,
-        customersCount,
-        projectsCount,
-        leadsCount,
-        invoicesCount,
-        storageUsedBytes: estimatedBytes,
-        storageUsedMb: Number((estimatedBytes / (1024 * 1024)).toFixed(2))
-      };
-    }
-
-    const metrics = mockStore.getTenantUsageMetrics(tenantId);
-    const totalBytes = uploadBytes + metrics.estimatedRecordBytes;
+    const totalRecords = usersCount + employeesCount + customersCount + projectsCount + leadsCount + invoicesCount;
+    const estimatedBytes = uploadBytes + totalRecords * 4096;
     return {
-      usersCount: metrics.usersCount,
-      employeesCount: metrics.employeesCount,
-      customersCount: metrics.customersCount,
-      projectsCount: metrics.projectsCount,
-      leadsCount: metrics.leadsCount,
-      invoicesCount: metrics.invoicesCount,
-      storageUsedBytes: totalBytes,
-      storageUsedMb: Number((totalBytes / (1024 * 1024)).toFixed(2))
+      usersCount,
+      employeesCount,
+      customersCount,
+      projectsCount,
+      leadsCount,
+      invoicesCount,
+      storageUsedBytes: estimatedBytes,
+      storageUsedMb: Number((estimatedBytes / (1024 * 1024)).toFixed(2))
     };
   }
 
@@ -1955,25 +1799,16 @@ class SaasService {
     const cleanId = String(userId || '').trim();
     const cleanEmail = String(email || '').trim().toLowerCase();
     if (!cleanId && !cleanEmail) return false;
-    const pool = this.getRawPool();
-    if (pool) {
-      try {
-        const [rows]: any = await pool.query(
-          'SELECT `id` FROM `solar_users` WHERE `tenant_id` = ? AND (`id` = ? OR LOWER(`email`) = ?) LIMIT 1',
-          [tenantId, cleanId || '__none__', cleanEmail || '__none__']
-        );
-        return Array.isArray(rows) && rows.length > 0;
-      } catch {
-        return false;
-      }
-    }
-    const ws = mockStore.getWorkspace(tenantId);
-    return ws.users.some(
-      (u) => (cleanId && String(u.id || '').trim() === cleanId) || (cleanEmail && String(u.email || '').trim().toLowerCase() === cleanEmail)
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query(
+      'SELECT `id` FROM `solar_users` WHERE `tenant_id` = ? AND (`id` = ? OR LOWER(`email`) = ?) LIMIT 1',
+      [tenantId, cleanId || '__none__', cleanEmail || '__none__']
     );
+    return Array.isArray(rows) && rows.length > 0;
   }
 
   public async runExpiryNotificationScan(): Promise<{ notificationsCreated: number; expiringSoon: number; expired: number }> {
+    const pool = await this.requireRawPool();
     const tenants = await this.listTenants();
     const existingNotifications = await this.listNotifications();
     const todayPrefix = new Date().toISOString().slice(0, 10);
@@ -1986,7 +1821,6 @@ class SaasService {
     let notificationsCreated = 0;
     let expiringSoon = 0;
     let expired = 0;
-    const pool = this.getRawPool();
 
     for (const t of tenants) {
       if (t.status === 'DEACTIVATED') continue;
@@ -2008,12 +1842,7 @@ class SaasService {
           });
           seenToday.add(dedupKey);
           notificationsCreated++;
-          if (pool) {
-            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
-          } else {
-            const mem = this.memTenants.find((x) => x.id === t.id);
-            if (mem) mem.expiryNotifiedAt = nowIso();
-          }
+          await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
         }
       } else if (t.subscription.daysUntilExpiry <= 7 && t.subscription.daysUntilExpiry >= 0) {
         expiringSoon++;
@@ -2028,12 +1857,7 @@ class SaasService {
           });
           seenToday.add(dedupKey);
           notificationsCreated++;
-          if (pool) {
-            await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
-          } else {
-            const mem = this.memTenants.find((x) => x.id === t.id);
-            if (mem) mem.expiryNotifiedAt = nowIso();
-          }
+          await pool.query('UPDATE `saas_tenants` SET `expiry_notified_at` = NOW() WHERE `id` = ?', [t.id]).catch(() => {});
         }
       }
     }
@@ -2044,67 +1868,33 @@ class SaasService {
     tenantId: string,
     actor?: SaasOwnerRecord | null
   ): Promise<Record<string, any>> {
+    const pool = await this.requireRawPool();
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) {
       throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
     }
 
-    const pool = this.getRawPool();
-    if (pool) {
-      const tables: Record<string, any[]> = {};
-      const tableCounts: Record<string, number> = {};
-      let totalRecords = 0;
+    const tables: Record<string, any[]> = {};
+    const tableCounts: Record<string, number> = {};
+    let totalRecords = 0;
 
-      for (const tableName of ALL_SOLAR_ERP_TABLES) {
-        if (tableName === 'solar_auth_sessions') continue;
-        try {
-          const [rows]: any = await pool.query(
-            `SELECT * FROM \`${tableName}\` WHERE \`tenant_id\` = ?`,
-            [tenant.id]
-          );
-          const list = Array.isArray(rows) ? rows : [];
-          tables[tableName] = list;
-          tableCounts[tableName] = list.length;
-          totalRecords += list.length;
-        } catch {
-          // Table may not exist on older installations before optional modules are used
+    for (const tableName of ALL_SOLAR_ERP_TABLES) {
+      if (tableName === 'solar_auth_sessions') continue;
+      try {
+        const [rows]: any = await pool.query(
+          `SELECT * FROM \`${tableName}\` WHERE \`tenant_id\` = ?`,
+          [tenant.id]
+        );
+        const list = Array.isArray(rows) ? rows : [];
+        tables[tableName] = list;
+        tableCounts[tableName] = list.length;
+        totalRecords += list.length;
+      } catch (err: any) {
+        if (err?.code !== 'ER_NO_SUCH_TABLE' && err?.code !== 'ER_BAD_FIELD_ERROR') {
+          throw err;
         }
       }
-
-      if (actor) {
-        await this.appendAuditLog({
-          actorScope: 'SAAS_OWNER',
-          actorId: actor.id,
-          actorEmail: actor.email,
-          tenantId: tenant.id,
-          action: 'TENANT_BACKUP_EXPORTED',
-          resource: 'tenant_backups',
-          details: { totalRecords, tablesExported: Object.keys(tables).length }
-        });
-      }
-
-      return {
-        format: 'solar-urja-tenant-backup-v1',
-        engine: 'mysql',
-        exportedAt: nowIso(),
-        tenant: {
-          id: tenant.id,
-          tenantCode: tenant.tenantCode,
-          companyName: tenant.companyName,
-          subdomain: tenant.subdomain
-        },
-        tableCounts,
-        totalRecords,
-        tables
-      };
     }
-
-    const workspace = mockStore.exportWorkspaceBackup(tenant.id);
-    const totalRecords = Object.values(workspace).reduce((acc, v) => {
-      if (Array.isArray(v)) return acc + v.length;
-      if (v && typeof v === 'object') return acc + Object.keys(v).length;
-      return acc;
-    }, 0);
 
     if (actor) {
       await this.appendAuditLog({
@@ -2114,13 +1904,13 @@ class SaasService {
         tenantId: tenant.id,
         action: 'TENANT_BACKUP_EXPORTED',
         resource: 'tenant_backups',
-        details: { engine: 'memory', totalRecords }
+        details: { totalRecords, tablesExported: Object.keys(tables).length }
       });
     }
 
     return {
       format: 'solar-urja-tenant-backup-v1',
-      engine: 'memory',
+      engine: 'mysql',
       exportedAt: nowIso(),
       tenant: {
         id: tenant.id,
@@ -2128,8 +1918,9 @@ class SaasService {
         companyName: tenant.companyName,
         subdomain: tenant.subdomain
       },
+      tableCounts,
       totalRecords,
-      workspace
+      tables
     };
   }
 
@@ -2138,90 +1929,86 @@ class SaasService {
     payload: any,
     actor?: SaasOwnerRecord | null
   ): Promise<{ restoredTables: number; totalRecords: number }> {
+    const pool = await this.requireRawPool();
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) {
       throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
     }
-    if (!payload || payload.format !== 'solar-urja-tenant-backup-v1') {
-      throw Object.assign(new Error('Invalid backup format. Expected solar-urja-tenant-backup-v1 JSON.'), { statusCode: 400 });
+    if (!payload || payload.format !== 'solar-urja-tenant-backup-v1' || !payload.tables || typeof payload.tables !== 'object') {
+      throw Object.assign(new Error('Invalid backup format. Expected solar-urja-tenant-backup-v1 JSON with tables map.'), { statusCode: 400 });
     }
 
-    const pool = this.getRawPool();
-    if (pool && payload.tables && typeof payload.tables === 'object') {
-      let restoredTables = 0;
-      let totalRecords = 0;
-      const allowedSet = new Set(ALL_SOLAR_ERP_TABLES);
-      const colRegex = /^[a-zA-Z0-9_]+$/;
+    let restoredTables = 0;
+    let totalRecords = 0;
+    const allowedSet = new Set(ALL_SOLAR_ERP_TABLES);
+    const colRegex = /^[a-zA-Z0-9_]+$/;
 
-      await pool.query('SET FOREIGN_KEY_CHECKS = 0');
-      try {
-        for (const tableName of ALL_SOLAR_ERP_TABLES) {
-          if (tableName === 'solar_auth_sessions' || !allowedSet.has(tableName)) continue;
-          const rows = payload.tables[tableName];
-          if (!Array.isArray(rows)) continue;
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    try {
+      await conn.query('SET FOREIGN_KEY_CHECKS = 0');
+      await conn.beginTransaction();
+      txStarted = true;
 
-          await pool.query(`DELETE FROM \`${tableName}\` WHERE \`tenant_id\` = ?`, [tenant.id]).catch(() => {});
-          restoredTables++;
+      for (const tableName of ALL_SOLAR_ERP_TABLES) {
+        if (tableName === 'solar_auth_sessions' || !allowedSet.has(tableName)) continue;
+        const rows = payload.tables[tableName];
+        if (!Array.isArray(rows)) continue;
 
-          for (const rawRow of rows) {
-            if (!rawRow || typeof rawRow !== 'object') continue;
-            const forcedRow: Record<string, any> = { ...rawRow, tenant_id: tenant.id };
-            const cols = Object.keys(forcedRow).filter((c) => colRegex.test(c));
-            if (cols.length === 0) continue;
+        await conn.query(`DELETE FROM \`${tableName}\` WHERE \`tenant_id\` = ?`, [tenant.id]).catch(() => {});
+        restoredTables++;
 
-            const placeholders = cols.map(() => '?').join(', ');
-            const colSql = cols.map((c) => `\`${c}\``).join(', ');
-            const vals = cols.map((c) => {
-              const v = forcedRow[c];
-              if (v === undefined) return null;
-              if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
-                return toMysqlDatetime(v);
-              }
-              if (v && typeof v === 'object' && !Buffer.isBuffer(v)) {
-                return JSON.stringify(v);
-              }
-              return v;
-            });
+        for (const rawRow of rows) {
+          if (!rawRow || typeof rawRow !== 'object') continue;
+          const forcedRow: Record<string, any> = { ...rawRow, tenant_id: tenant.id };
+          const cols = Object.keys(forcedRow).filter((c) => colRegex.test(c));
+          if (cols.length === 0) continue;
 
-            await pool.query(
-              `INSERT INTO \`${tableName}\` (${colSql}) VALUES (${placeholders})`,
-              vals
-            );
-            totalRecords++;
-          }
+          const placeholders = cols.map(() => '?').join(', ');
+          const colSql = cols.map((c) => `\`${c}\``).join(', ');
+          const vals = cols.map((c) => {
+            const v = forcedRow[c];
+            if (v === undefined) return null;
+            if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(v)) {
+              return toMysqlDatetime(v);
+            }
+            if (v && typeof v === 'object' && !Buffer.isBuffer(v)) {
+              return JSON.stringify(v);
+            }
+            return v;
+          });
+
+          await conn.query(
+            `INSERT INTO \`${tableName}\` (${colSql}) VALUES (${placeholders})`,
+            vals
+          );
+          totalRecords++;
         }
-      } finally {
-        await pool.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
       }
 
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: tenant.id,
-        action: 'TENANT_BACKUP_RESTORED',
-        resource: 'tenant_backups',
-        details: { restoredTables, totalRecords }
-      });
-
-      return { restoredTables, totalRecords };
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) {
+        await conn.rollback().catch(() => {});
+      }
+      throw err;
+    } finally {
+      await conn.query('SET FOREIGN_KEY_CHECKS = 1').catch(() => {});
+      conn.release();
     }
 
-    if (payload.workspace && typeof payload.workspace === 'object') {
-      const res = mockStore.restoreWorkspaceBackup(tenant.id, payload.workspace);
-      await this.appendAuditLog({
-        actorScope: 'SAAS_OWNER',
-        actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
-        tenantId: tenant.id,
-        action: 'TENANT_BACKUP_RESTORED',
-        resource: 'tenant_backups',
-        details: res
-      });
-      return { restoredTables: res.restoredCollections, totalRecords: res.totalRecords };
-    }
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor?.id || 'system',
+      actorEmail: actor?.email || 'system@solarurja.com',
+      tenantId: tenant.id,
+      action: 'TENANT_BACKUP_RESTORED',
+      resource: 'tenant_backups',
+      details: { restoredTables, totalRecords }
+    });
 
-    throw Object.assign(new Error('Backup payload does not match active persistence engine.'), { statusCode: 400 });
+    return { restoredTables, totalRecords };
   }
 
   public async getDashboardSummary(): Promise<any> {
@@ -2291,56 +2078,38 @@ class SaasService {
   }): Promise<void> {
     const id = `aud-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
     const detailsJson = entry.details ? JSON.stringify(entry.details) : null;
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        `INSERT INTO \`saas_tenant_audit_logs\` (\`id\`, \`actor_scope\`, \`actor_id\`, \`actor_email\`, \`tenant_id\`, \`action\`, \`resource\`, \`details_json\`, \`ip_address\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [id, entry.actorScope, entry.actorId, entry.actorEmail, entry.tenantId || null, entry.action, entry.resource, detailsJson, entry.ipAddress || null]
-      ).catch(() => {});
-      return;
-    }
-    this.memAuditLogs.unshift({
-      id,
-      actorScope: entry.actorScope,
-      actorId: entry.actorId,
-      actorEmail: entry.actorEmail,
-      tenantId: entry.tenantId || null,
-      action: entry.action,
-      resource: entry.resource,
-      details: entry.details || null,
-      ipAddress: entry.ipAddress || null,
-      createdAt: nowIso()
-    });
-    if (this.memAuditLogs.length > 500) this.memAuditLogs.length = 500;
+    const pool = dbManager.getRawPool();
+    if (!pool) return;
+    await pool.query(
+      `INSERT INTO \`saas_tenant_audit_logs\` (\`id\`, \`actor_scope\`, \`actor_id\`, \`actor_email\`, \`tenant_id\`, \`action\`, \`resource\`, \`details_json\`, \`ip_address\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, entry.actorScope, entry.actorId, entry.actorEmail, entry.tenantId || null, entry.action, entry.resource, detailsJson, entry.ipAddress || null]
+    ).catch(() => {});
   }
 
   public async listAuditLogs(tenantId?: string, limit = 100): Promise<any[]> {
     const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
-    const pool = this.getRawPool();
-    if (pool) {
-      const sql = tenantId
-        ? 'SELECT * FROM `saas_tenant_audit_logs` WHERE `tenant_id` = ? ORDER BY `created_at` DESC LIMIT ?'
-        : 'SELECT * FROM `saas_tenant_audit_logs` ORDER BY `created_at` DESC LIMIT ?';
-      const [rows]: any = await pool.query(sql, tenantId ? [tenantId, safeLimit] : [safeLimit]);
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        actorScope: r.actor_scope,
-        actorId: r.actor_id,
-        actorEmail: r.actor_email,
-        tenantId: r.tenant_id,
-        action: r.action,
-        resource: r.resource,
-        details: r.details_json ? (() => { try { return JSON.parse(r.details_json); } catch { return r.details_json; } })() : null,
-        ipAddress: r.ip_address,
-        createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
-      }));
-    }
-    const list = tenantId ? this.memAuditLogs.filter((l) => l.tenantId === tenantId) : this.memAuditLogs;
-    return list.slice(0, safeLimit);
+    const pool = await this.requireRawPool();
+    const sql = tenantId
+      ? 'SELECT * FROM `saas_tenant_audit_logs` WHERE `tenant_id` = ? ORDER BY `created_at` DESC LIMIT ?'
+      : 'SELECT * FROM `saas_tenant_audit_logs` ORDER BY `created_at` DESC LIMIT ?';
+    const [rows]: any = await pool.query(sql, tenantId ? [tenantId, safeLimit] : [safeLimit]);
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      actorScope: r.actor_scope,
+      actorId: r.actor_id,
+      actorEmail: r.actor_email,
+      tenantId: r.tenant_id,
+      action: r.action,
+      resource: r.resource,
+      details: r.details_json ? (() => { try { return JSON.parse(r.details_json); } catch { return r.details_json; } })() : null,
+      ipAddress: r.ip_address,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
+    }));
   }
 
   public async createSaasNotification(input: { tenantId: string; type: string; severity?: string; title: string; message: string }): Promise<any> {
+    const pool = await this.requireRawPool();
     const notif = {
       id: `sntf-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       tenantId: input.tenantId,
@@ -2351,82 +2120,63 @@ class SaasService {
       isRead: false,
       createdAt: nowIso()
     };
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        'INSERT INTO `saas_notifications` (`id`, `tenant_id`, `notification_type`, `severity`, `title`, `message`, `is_read`) VALUES (?, ?, ?, ?, ?, ?, 0)',
-        [notif.id, notif.tenantId, notif.notificationType, notif.severity, notif.title, notif.message]
-      ).catch(() => {});
-      return notif;
-    }
-    this.memNotifications.unshift(notif);
+    await pool.query(
+      'INSERT INTO `saas_notifications` (`id`, `tenant_id`, `notification_type`, `severity`, `title`, `message`, `is_read`) VALUES (?, ?, ?, ?, ?, ?, 0)',
+      [notif.id, notif.tenantId, notif.notificationType, notif.severity, notif.title, notif.message]
+    ).catch(() => {});
     return notif;
   }
 
   public async listNotifications(): Promise<any[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const [rows]: any = await pool.query(
-        'SELECT n.*, t.company_name, t.subdomain FROM `saas_notifications` n LEFT JOIN `saas_tenants` t ON t.id = n.tenant_id ORDER BY n.created_at DESC LIMIT 100'
-      );
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        tenantId: r.tenant_id,
-        companyName: r.company_name || '',
-        subdomain: r.subdomain || '',
-        notificationType: r.notification_type,
-        severity: r.severity,
-        title: r.title,
-        message: r.message,
-        isRead: r.is_read === 1 || r.is_read === true,
-        createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
-      }));
-    }
-    return this.memNotifications.map((n) => {
-      const t = this.memTenants.find((x) => x.id === n.tenantId);
-      return { ...n, companyName: t?.companyName || '', subdomain: t?.subdomain || '' };
-    });
+    const pool = await this.requireRawPool();
+    const [rows]: any = await pool.query(
+      'SELECT n.*, t.company_name, t.subdomain FROM `saas_notifications` n LEFT JOIN `saas_tenants` t ON t.id = n.tenant_id ORDER BY n.created_at DESC LIMIT 100'
+    );
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      companyName: r.company_name || '',
+      subdomain: r.subdomain || '',
+      notificationType: r.notification_type,
+      severity: r.severity,
+      title: r.title,
+      message: r.message,
+      isRead: r.is_read === 1 || r.is_read === true,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
+    }));
   }
 
   public async markNotificationRead(id: string): Promise<void> {
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query('UPDATE `saas_notifications` SET `is_read` = 1 WHERE `id` = ?', [id]).catch(() => {});
-      return;
-    }
-    const found = this.memNotifications.find((n) => n.id === id);
-    if (found) found.isRead = true;
+    const pool = await this.requireRawPool();
+    await pool.query('UPDATE `saas_notifications` SET `is_read` = 1 WHERE `id` = ?', [id]);
   }
 
   // ==========================================================
   // CENTRALIZED SUPPORT TICKETS (TENANT <-> SAAS OWNER)
   // ==========================================================
   public async listSupportTickets(tenantId?: string): Promise<any[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const sql = tenantId
-        ? 'SELECT * FROM `saas_support_tickets` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
-        : 'SELECT * FROM `saas_support_tickets` ORDER BY `created_at` DESC';
-      const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        ticketCode: r.ticket_code,
-        tenantId: r.tenant_id,
-        companyName: r.company_name,
-        raisedByName: r.raised_by_name,
-        raisedByEmail: r.raised_by_email,
-        subject: r.subject,
-        description: r.description,
-        category: r.category,
-        priority: r.priority,
-        status: r.status,
-        adminNotes: r.admin_notes || '',
-        resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
-        createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso(),
-        updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : nowIso()
-      }));
-    }
-    return tenantId ? this.memSupportTickets.filter((t) => t.tenantId === tenantId) : [...this.memSupportTickets];
+    const pool = await this.requireRawPool();
+    const sql = tenantId
+      ? 'SELECT * FROM `saas_support_tickets` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
+      : 'SELECT * FROM `saas_support_tickets` ORDER BY `created_at` DESC';
+    const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      ticketCode: r.ticket_code,
+      tenantId: r.tenant_id,
+      companyName: r.company_name,
+      raisedByName: r.raised_by_name,
+      raisedByEmail: r.raised_by_email,
+      subject: r.subject,
+      description: r.description,
+      category: r.category,
+      priority: r.priority,
+      status: r.status,
+      adminNotes: r.admin_notes || '',
+      resolvedAt: r.resolved_at ? new Date(r.resolved_at).toISOString() : null,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso(),
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : nowIso()
+    }));
   }
 
   public async createSupportTicket(input: {
@@ -2438,6 +2188,7 @@ class SaasService {
     category?: string;
     priority?: string;
   }): Promise<any> {
+    const pool = await this.requireRawPool();
     const subject = String(input.subject || '').trim();
     const description = String(input.description || '').trim();
     if (!subject || !description) {
@@ -2462,20 +2213,16 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        `INSERT INTO \`saas_support_tickets\` (\`id\`, \`ticket_code\`, \`tenant_id\`, \`company_name\`, \`raised_by_name\`, \`raised_by_email\`, \`subject\`, \`description\`, \`category\`, \`priority\`, \`status\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
-        [ticket.id, ticket.ticketCode, ticket.tenantId, ticket.companyName, ticket.raisedByName, ticket.raisedByEmail, ticket.subject, ticket.description, ticket.category, ticket.priority]
-      );
-    } else {
-      this.memSupportTickets.unshift(ticket);
-    }
+    await pool.query(
+      `INSERT INTO \`saas_support_tickets\` (\`id\`, \`ticket_code\`, \`tenant_id\`, \`company_name\`, \`raised_by_name\`, \`raised_by_email\`, \`subject\`, \`description\`, \`category\`, \`priority\`, \`status\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
+      [ticket.id, ticket.ticketCode, ticket.tenantId, ticket.companyName, ticket.raisedByName, ticket.raisedByEmail, ticket.subject, ticket.description, ticket.category, ticket.priority]
+    );
     return ticket;
   }
 
   public async updateSupportTicket(id: string, updates: { status?: string; adminNotes?: string; priority?: string }, actor?: SaasOwnerRecord): Promise<any> {
+    const pool = await this.requireRawPool();
     const tickets = await this.listSupportTickets();
     const existing = tickets.find((t) => t.id === id);
     if (!existing) throw Object.assign(new Error('Support ticket not found.'), { statusCode: 404 });
@@ -2491,16 +2238,10 @@ class SaasService {
       updatedAt: nowIso()
     };
 
-    const pool = this.getRawPool();
-    if (pool) {
-      await pool.query(
-        'UPDATE `saas_support_tickets` SET `status` = ?, `priority` = ?, `admin_notes` = ?, `resolved_at` = ? WHERE `id` = ?',
-        [updated.status, updated.priority, updated.adminNotes, updated.resolvedAt ? toMysqlDatetime(updated.resolvedAt) : null, updated.id]
-      );
-    } else {
-      const idx = this.memSupportTickets.findIndex((t) => t.id === id);
-      if (idx >= 0) this.memSupportTickets[idx] = updated;
-    }
+    await pool.query(
+      'UPDATE `saas_support_tickets` SET `status` = ?, `priority` = ?, `admin_notes` = ?, `resolved_at` = ? WHERE `id` = ?',
+      [updated.status, updated.priority, updated.adminNotes, updated.resolvedAt ? toMysqlDatetime(updated.resolvedAt) : null, updated.id]
+    );
 
     if (actor) {
       await this.appendAuditLog({
@@ -2517,34 +2258,31 @@ class SaasService {
   }
 
   public async listSubscriptionsHistory(tenantId?: string): Promise<any[]> {
-    const pool = this.getRawPool();
-    if (pool) {
-      const sql = tenantId
-        ? 'SELECT * FROM `saas_tenant_subscriptions` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
-        : 'SELECT * FROM `saas_tenant_subscriptions` ORDER BY `created_at` DESC LIMIT 200';
-      const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
-      return (rows || []).map((r: any) => ({
-        id: r.id,
-        tenantId: r.tenant_id,
-        planId: r.plan_id,
-        planName: r.plan_name,
-        billingCycle: r.billing_cycle,
-        actionType: r.action_type,
-        amount: Number(r.amount || 0),
-        currency: r.currency || 'INR',
-        startDate: r.start_date ? new Date(r.start_date).toISOString() : nowIso(),
-        endDate: r.end_date ? new Date(r.end_date).toISOString() : nowIso(),
-        gracePeriodDays: Number(r.grace_period_days ?? 7),
-        maxUsers: Number(r.max_users || 15),
-        maxStorageMb: Number(r.max_storage_mb || 2048),
-        enabledModules: safeJsonArray(r.enabled_modules_json, [...ALL_ERP_MODULES]),
-        status: r.status,
-        createdBy: r.created_by || '',
-        notes: r.notes || '',
-        createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
-      }));
-    }
-    return tenantId ? this.memSubscriptions.filter((s) => s.tenantId === tenantId) : [...this.memSubscriptions];
+    const pool = await this.requireRawPool();
+    const sql = tenantId
+      ? 'SELECT * FROM `saas_tenant_subscriptions` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
+      : 'SELECT * FROM `saas_tenant_subscriptions` ORDER BY `created_at` DESC LIMIT 200';
+    const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
+    return (rows || []).map((r: any) => ({
+      id: r.id,
+      tenantId: r.tenant_id,
+      planId: r.plan_id,
+      planName: r.plan_name,
+      billingCycle: r.billing_cycle,
+      actionType: r.action_type,
+      amount: Number(r.amount || 0),
+      currency: r.currency || 'INR',
+      startDate: r.start_date ? new Date(r.start_date).toISOString() : nowIso(),
+      endDate: r.end_date ? new Date(r.end_date).toISOString() : nowIso(),
+      gracePeriodDays: Number(r.grace_period_days ?? 7),
+      maxUsers: Number(r.max_users || 15),
+      maxStorageMb: Number(r.max_storage_mb || 2048),
+      enabledModules: safeJsonArray(r.enabled_modules_json, [...ALL_ERP_MODULES]),
+      status: r.status,
+      createdBy: r.created_by || '',
+      notes: r.notes || '',
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
+    }));
   }
 }
 

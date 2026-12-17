@@ -1,10 +1,10 @@
 import { Router, Request, Response } from 'express';
 import fs from 'fs';
 import path from 'path';
-import { dbManager, getDbConfigFromEnv } from '../mysqlDatabase';
+import { dbManager, DbConnectionError, getDbConfigFromEnv } from '../mysqlDatabase';
 import { accountingService } from '../services/accountingService';
 import { authService } from '../services/authService';
-import { generateToken, isOpaqueSessionToken, isTokenRevoked, revokeToken, verifyToken } from '../services/tokenService';
+import { isOpaqueSessionToken, isTokenRevoked, revokeToken, verifyToken } from '../services/tokenService';
 import {
   apiRateLimiter,
   authRateLimiter,
@@ -274,25 +274,26 @@ export async function authenticateSessionMiddleware(req: Request, _res: Response
 
     await dbManager.ensureConnected().catch(() => false);
     const pool = dbManager.getPool();
+    if (!pool) {
+      return next();
+    }
 
-    if (pool) {
-      try {
-        if (await authService.isTokenRevokedInDb(pool, token)) {
-          (req as any).authFailureReason = 'REVOKED';
-          return next();
-        }
-        const val = await authService.validateSession(pool, token, expectedTenantId);
-        if (val.valid && val.user) {
-          (req as any).user = { ...val.user, tenantId: val.user.tenantId || expectedTenantId };
-          return next();
-        }
-        if (val.reason === 'DISABLED' || val.reason === 'EXPIRED' || val.reason === 'TENANT_MISMATCH' || isOpaqueSessionToken(token)) {
-          (req as any).authFailureReason = val.reason || 'NOT_FOUND';
-          return next();
-        }
-      } catch (sessErr: any) {
-        console.warn(`[Auth Middleware][reqId=${(req as any).requestId || 'n/a'}] Session lookup error:`, sessErr?.code || sessErr?.message || sessErr);
+    try {
+      if (await authService.isTokenRevokedInDb(pool, token)) {
+        (req as any).authFailureReason = 'REVOKED';
+        return next();
       }
+      const val = await authService.validateSession(pool, token, expectedTenantId);
+      if (val.valid && val.user) {
+        (req as any).user = { ...val.user, tenantId: val.user.tenantId || expectedTenantId };
+        return next();
+      }
+      if (val.reason === 'DISABLED' || val.reason === 'EXPIRED' || val.reason === 'TENANT_MISMATCH' || isOpaqueSessionToken(token)) {
+        (req as any).authFailureReason = val.reason || 'NOT_FOUND';
+        return next();
+      }
+    } catch (sessErr: any) {
+      console.warn(`[Auth Middleware][reqId=${(req as any).requestId || 'n/a'}] Session lookup error:`, sessErr?.code || sessErr?.message || sessErr);
     }
 
     const jwtVal = verifyToken(token);
@@ -305,7 +306,7 @@ export async function authenticateSessionMiddleware(req: Request, _res: Response
         (req as any).authFailureReason = 'TENANT_MISMATCH';
         return next();
       }
-      if (pool && (await authService.isJwtIssuedBeforePasswordChange(pool, jwtVal.payload))) {
+      if (await authService.isJwtIssuedBeforePasswordChange(pool, jwtVal.payload)) {
         (req as any).authFailureReason = 'REVOKED';
         return next();
       }
@@ -329,10 +330,15 @@ apiRouter.use(apiRateLimiter);
 
 apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Response) => {
   try {
-    const ctx = req.portalContext || (await saasService.resolvePortalContext(req));
-    const saasAuth = ctx.portalMode === 'SAAS_MAIN' ? await saasService.getRegistrationStatus() : undefined;
+    const dbOk = await dbManager.ensureConnected();
+    if (!dbOk || !dbManager.getRawPool()) {
+      throw new DbConnectionError('MySQL database connection is unavailable. Unable to verify platform initialization status.');
+    }
+    const ctx = await saasService.resolvePortalContext(req);
+    const saasAuth = ctx.portalMode === 'SAAS_MAIN' ? await saasService.getInitializationStatus() : undefined;
     res.json({
       success: true,
+      dbConnected: true,
       portalMode: ctx.portalMode,
       found: ctx.found,
       mainDomain: ctx.mainDomain,
@@ -1305,23 +1311,20 @@ apiRouter.post(['/auth/register', '/auth/register/'], authRateLimiter, async (re
     );
 
     const pool = dbManager.getPool();
-    let sessionToken = '';
-    if (pool) {
-      sessionToken = await authService.createSession(pool, {
-        tenantId,
-        userId: user.id,
-        email: user.email,
-        role: user.role || 'Admin',
-        accountType: 'ADMIN',
-        linkedEntityId: user.id,
-        ipAddress: req.ip,
-        userAgent: req.headers['user-agent']
-      });
-      authService.setSessionCookie(res, req, sessionToken);
-    } else {
-      sessionToken = generateToken({ ...user, scope: 'TENANT_ERP', tenantId, subdomain });
-      authService.setSessionCookie(res, req, sessionToken);
+    if (!pool) {
+      throw new DbConnectionError('MySQL database connection is unavailable. Cannot create administrator session.');
     }
+    const sessionToken = await authService.createSession(pool, {
+      tenantId,
+      userId: user.id,
+      email: user.email,
+      role: user.role || 'Admin',
+      accountType: 'ADMIN',
+      linkedEntityId: user.id,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent']
+    });
+    authService.setSessionCookie(res, req, sessionToken);
 
     res.status(201).json({
       success: true,
@@ -1365,31 +1368,32 @@ apiRouter.post(['/auth/login', '/auth/login/'], authRateLimiter, async (req: Req
 
     const cleanEmail = email.trim().toLowerCase();
     const cleanPass = password.trim();
-    await dbManager.ensureConnected().catch(() => false);
+    const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
+    if (!dbOk || !pool) {
+      throw new DbConnectionError('MySQL database connection is unavailable.');
+    }
 
     let authResult: { user: any; sessionToken: string } | null = null;
 
-    if (pool) {
-      try {
-        authResult = await authService.authenticate(pool, cleanEmail, cleanPass, {
-          tenantId,
-          ip: req.ip,
-          userAgent: req.headers['user-agent']
-        });
-      } catch (authErr: any) {
-        if (String(authErr?.message || '').toLowerCase().includes('disabled')) {
-          res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: authErr.message });
-          return;
-        }
-        if (isDbUnavailableError(authErr)) {
-          throw authErr;
-        }
-        console.warn(`[Login][reqId=${requestId}] Centralized auth check notice:`, authErr?.message || authErr);
+    try {
+      authResult = await authService.authenticate(pool, cleanEmail, cleanPass, {
+        tenantId,
+        ip: req.ip,
+        userAgent: req.headers['user-agent']
+      });
+    } catch (authErr: any) {
+      if (String(authErr?.message || '').toLowerCase().includes('disabled')) {
+        res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: authErr.message });
+        return;
       }
+      if (isDbUnavailableError(authErr)) {
+        throw authErr;
+      }
+      console.warn(`[Login][reqId=${requestId}] Centralized auth check notice:`, authErr?.message || authErr);
     }
 
-    // Fallback authentication via dbManager if needed
+    // Fallback authentication via dbManager against MySQL if needed
     if (!authResult) {
       let legacyUser: any = null;
       try {
@@ -1407,22 +1411,16 @@ apiRouter.post(['/auth/login', '/auth/login/'], authRateLimiter, async (req: Req
           upperRole === 'CUSTOMER'
             ? 'CUSTOMER'
             : (upperRole === 'ADMIN' || upperRole === 'SUPER ADMIN' ? 'ADMIN' : 'EMPLOYEE');
-        let sessToken = '';
-        const activePool = dbManager.getPool();
-        if (activePool) {
-          sessToken = await authService.createSession(activePool, {
-            tenantId,
-            userId: legacyUser.id,
-            email: legacyUser.email,
-            role: legacyUser.role || 'Admin',
-            accountType: derivedAccountType,
-            linkedEntityId: legacyUser.customerId || legacyUser.employeeId || legacyUser.id,
-            ipAddress: req.ip,
-            userAgent: req.headers['user-agent']
-          });
-        } else {
-          sessToken = generateToken({ ...legacyUser, scope: 'TENANT_ERP', tenantId, subdomain });
-        }
+        const sessToken = await authService.createSession(pool, {
+          tenantId,
+          userId: legacyUser.id,
+          email: legacyUser.email,
+          role: legacyUser.role || 'Admin',
+          accountType: derivedAccountType,
+          linkedEntityId: legacyUser.customerId || legacyUser.employeeId || legacyUser.id,
+          ipAddress: req.ip,
+          userAgent: req.headers['user-agent']
+        });
         authResult = { user: legacyUser, sessionToken: sessToken };
       }
     }
@@ -1502,40 +1500,41 @@ apiRouter.get(['/auth/me', '/auth/me/', '/auth/verify', '/auth/verify/'], async 
       }
     }
 
-    await dbManager.ensureConnected().catch(() => false);
+    const dbOk = await dbManager.ensureConnected();
     const pool = dbManager.getPool();
+    if (!dbOk || !pool) {
+      throw new DbConnectionError('MySQL database connection is unavailable.');
+    }
 
     // 1. Authoritative check via solar_auth_sessions table in MySQL
-    if (pool) {
-      if (await authService.isTokenRevokedInDb(pool, token)) {
-        res.status(401).json({ success: false, code: 'SESSION_REVOKED', requestId, message: 'Session has been logged out or revoked.' });
-        return;
-      }
-      const sessVerification = await authService.validateSession(pool, token, expectedTenantId);
-      if (sessVerification.valid && sessVerification.user) {
-        // Touch cookie freshness and preserve session cookie in browser
-        authService.setSessionCookie(res, req, token);
-        res.json({
-          success: true,
-          user: { ...sessVerification.user, tenantId: expectedTenantId },
-          token,
-          subscription: portalCtx.subscription,
-          branding: portalCtx.branding
-        });
-        return;
-      }
-      if (sessVerification.reason === 'TENANT_MISMATCH') {
-        res.status(403).json({ success: false, code: 'TENANT_MISMATCH', requestId, message: 'Session belongs to a different tenant workspace.' });
-        return;
-      }
-      if (sessVerification.reason === 'DISABLED') {
-        res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: sessVerification.error || 'Account has been disabled. Please contact system administrator.' });
-        return;
-      }
-      if (sessVerification.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
-        res.status(401).json({ success: false, code: 'SESSION_INVALID', requestId, message: sessVerification.error || 'Session expired or invalid.' });
-        return;
-      }
+    if (await authService.isTokenRevokedInDb(pool, token)) {
+      res.status(401).json({ success: false, code: 'SESSION_REVOKED', requestId, message: 'Session has been logged out or revoked.' });
+      return;
+    }
+    const sessVerification = await authService.validateSession(pool, token, expectedTenantId);
+    if (sessVerification.valid && sessVerification.user) {
+      // Touch cookie freshness and preserve session cookie in browser
+      authService.setSessionCookie(res, req, token);
+      res.json({
+        success: true,
+        user: { ...sessVerification.user, tenantId: expectedTenantId },
+        token,
+        subscription: portalCtx.subscription,
+        branding: portalCtx.branding
+      });
+      return;
+    }
+    if (sessVerification.reason === 'TENANT_MISMATCH') {
+      res.status(403).json({ success: false, code: 'TENANT_MISMATCH', requestId, message: 'Session belongs to a different tenant workspace.' });
+      return;
+    }
+    if (sessVerification.reason === 'DISABLED') {
+      res.status(403).json({ success: false, code: 'ACCOUNT_DISABLED', requestId, message: sessVerification.error || 'Account has been disabled. Please contact system administrator.' });
+      return;
+    }
+    if (sessVerification.reason === 'EXPIRED' || isOpaqueSessionToken(token)) {
+      res.status(401).json({ success: false, code: 'SESSION_INVALID', requestId, message: sessVerification.error || 'Session expired or invalid.' });
+      return;
     }
 
     // 2. Fallback verification via HMAC token (only when non-revoked JWT and not rejected by MySQL session store)
@@ -5803,10 +5802,7 @@ const requireFinanceManager = (req: Request, res: Response, next: () => void) =>
 const getRequiredPool = () => {
   const pool = dbManager.getPool();
   if (!pool) {
-    if (typeof (dbManager as any).isMockMode === 'function' && (dbManager as any).isMockMode()) {
-      return { __isMock: true } as any;
-    }
-    throw new Error('MySQL database connection is unavailable.');
+    throw new DbConnectionError('MySQL database connection is unavailable.');
   }
   return pool;
 };

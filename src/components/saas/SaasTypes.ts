@@ -71,8 +71,19 @@ export interface TenantBranding {
   companyPhone?: string;
 }
 
+export interface SaasInitStatusResponse {
+  success: boolean;
+  dbConnected: boolean;
+  initialized: boolean;
+  allowPublicRegistration: boolean;
+  ownerCount: number;
+  code?: string;
+  message?: string;
+}
+
 export interface PortalContextResponse {
   success: boolean;
+  dbConnected?: boolean;
   portalMode: PortalMode;
   found: boolean;
   mainDomain: string;
@@ -82,6 +93,8 @@ export interface PortalContextResponse {
   branding: TenantBranding;
   subscription?: EffectiveSubscriptionInfo | null;
   saasAuth?: {
+    dbConnected: boolean;
+    initialized: boolean;
     allowPublicRegistration: boolean;
     ownerCount: number;
   };

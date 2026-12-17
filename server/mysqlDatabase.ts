@@ -7,7 +7,6 @@ import fs from 'fs';
 import path from 'path';
 import bcrypt from 'bcryptjs';
 import { ensureLocalMySqlRunning } from './mysqlDaemon';
-import { mockStore } from './mockStore';
 import { authService } from './services/authService';
 import { accountingService } from './services/accountingService';
 import { ensureMultiTenantSchema } from './migrations/multiTenantMigration';
@@ -87,7 +86,6 @@ class MySqlDatabaseManager {
   private rawPool: mysql.Pool | null = null;
   private pool: mysql.Pool | null = null;
   private isConnected: boolean = false;
-  private mockMode: boolean = !validateDbConfig(getDbConfigFromEnv()).valid;
   private reconnectPromise: Promise<boolean> | null = null;
   private employeeTableName: 'solar_employee' | 'solar_employees' | null = null;
   private collections: Map<string, any[]> = new Map();
@@ -124,9 +122,9 @@ class MySqlDatabaseManager {
     const cfgCheck = validateDbConfig(this.config);
     if (!cfgCheck.valid) {
       this.isConnected = false;
+      this.rawPool = null;
       this.pool = null;
-      this.mockMode = true;
-      console.warn(`[MySQL] Database environment variables are unset (${cfgCheck.missing.join(', ')}). Running in in-memory mock mode.`);
+      console.error(`[MySQL] Database environment variables are unset (${cfgCheck.missing.join(', ')}). MySQL is required.`);
       return {
         connected: false,
         error: `Missing required database environment variables: ${cfgCheck.missing.join(', ')}`
@@ -139,9 +137,9 @@ class MySqlDatabaseManager {
       const isRunning = await ensureLocalMySqlRunning(this.config.host || '127.0.0.1', this.config.port);
       if (!isRunning) {
         this.isConnected = false;
+        this.rawPool = null;
         this.pool = null;
-        this.mockMode = true;
-        console.warn(`[MySQL] Unavailable (${this.config.host}:${this.config.port} unreachable). Running in in-memory mock mode.`);
+        console.error(`[MySQL] Unavailable (${this.config.host}:${this.config.port} unreachable). Failing closed until MySQL is online.`);
         return { connected: false, error: 'Local MySQL daemon is not running' };
       }
     }
@@ -206,7 +204,6 @@ class MySqlDatabaseManager {
       connection.release();
 
       this.isConnected = true;
-      this.mockMode = false;
       console.log(`[MySQL] Successfully connected to MySQL database "${this.config.database}" on ${this.config.host}:${this.config.port}`);
 
       // Ensure all tables, baseline schema, and multi-tenant SaaS schema exist using rawPool
@@ -220,8 +217,7 @@ class MySqlDatabaseManager {
       this.isConnected = false;
       this.rawPool = null;
       this.pool = null;
-      this.mockMode = true;
-      console.warn(`[MySQL] Connection unavailable (${this.config.host}:${this.config.port}) — running in in-memory mock mode:`, err?.message || err);
+      console.error(`[MySQL] Connection unavailable (${this.config.host}:${this.config.port}) — failing closed:`, err?.message || err);
       return { connected: false, error: err.message };
     }
   }
@@ -1450,16 +1446,13 @@ class MySqlDatabaseManager {
   }
 
   public isMockMode(): boolean {
-    return this.mockMode;
+    return false;
   }
 
   public getStatus() {
-    if (this.mockMode) {
-      return mockStore.getStatus();
-    }
     return {
       connected: this.isConnected,
-      host: this.config.host || '127.0.0.1',
+      host: this.config.host || '',
       database: this.config.database,
       port: this.config.port,
       user: this.config.user,
@@ -1470,12 +1463,10 @@ class MySqlDatabaseManager {
   }
 
   public getPool(): mysql.Pool | null {
-    if (this.mockMode) return null;
     return this.isConnected ? this.pool : null;
   }
 
   public getRawPool(): mysql.Pool | null {
-    if (this.mockMode) return null;
     return this.isConnected ? this.rawPool : null;
   }
 
@@ -1514,10 +1505,7 @@ class MySqlDatabaseManager {
   }
 
   public async ensureConnected(): Promise<boolean> {
-    if (this.mockMode) {
-      return true;
-    }
-    if (this.isConnected && this.pool) {
+    if (this.isConnected && this.pool && this.rawPool) {
       return true;
     }
     if (!this.reconnectPromise) {
@@ -16083,18 +16071,17 @@ class MySqlDatabaseManager {
   }
 
   public async getAdminRegistrationStatus(): Promise<{ allowPublicRegistration: boolean; adminCount: number }> {
+    await this.ensureConnected();
     this.assertDbConnected();
-    const [admins]: any = await this.pool!.query(
-      "SELECT id, email FROM `solar_users` WHERE role IN ('Admin', 'Super Admin') AND status = 'ACTIVE'"
+    const tenantId = getCurrentTenantId();
+    const [rows]: any = await this.pool!.query(
+      "SELECT COUNT(*) AS cnt FROM `solar_users` WHERE `tenant_id` = ? AND `role` IN ('Admin', 'Super Admin')",
+      [tenantId]
     );
-    const adminList = Array.isArray(admins) ? admins : [];
-    const nonDemoAdmins = adminList.filter(
-      a => !a.email.toLowerCase().includes('admin@rejoysolar.com') && !a.email.toLowerCase().includes('admin@solarurja.com') && !a.id.startsWith('demo-')
-    );
-    const allowPublicRegistration = nonDemoAdmins.length === 0;
+    const adminCount = Number(rows?.[0]?.cnt || 0);
     return {
-      allowPublicRegistration,
-      adminCount: adminList.length
+      allowPublicRegistration: adminCount === 0,
+      adminCount
     };
   }
 
@@ -16113,124 +16100,149 @@ class MySqlDatabaseManager {
     const cleanName = String(data.name || '').trim();
     const cleanPass = String(data.password || '').trim();
 
-    if (!cleanName) {
+    if (!cleanName || cleanName.length < 2) {
       throw new Error('Full name is required for administrator registration.');
     }
-    if (!cleanEmail || !cleanEmail.includes('@')) {
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       throw new Error('A valid email address is required.');
     }
     if (!cleanPass || cleanPass.length < 6) {
       throw new Error('Password must be at least 6 characters in length.');
     }
 
+    await this.ensureConnected();
     this.assertDbConnected();
+    const tenantId = getCurrentTenantId();
+    const lockName = `solarurja_tenant_admin_init_${tenantId}`.slice(0, 64);
 
-    const status = await this.getAdminRegistrationStatus();
-    if (!status.allowPublicRegistration && !isAuthorizedByAdmin) {
-      throw new Error(
-        'Public administrator registration is closed. Additional administrators must be created by an existing authorized Administrator.'
-      );
-    }
-
-    // Check duplicate email in users and customers
-    const [existingUsers]: any = await this.pool!.query(
-      'SELECT id, email FROM `solar_users` WHERE LOWER(email) = ?',
-      [cleanEmail]
-    );
-    if (Array.isArray(existingUsers) && existingUsers.length > 0) {
-      throw new Error('An account with this email address already exists in MySQL.');
-    }
-
-    const [existingCustomers]: any = await this.pool!.query(
-      'SELECT id, email FROM `solar_customers` WHERE LOWER(email) = ?',
-      [cleanEmail]
-    );
-    if (Array.isArray(existingCustomers) && existingCustomers.length > 0) {
-      throw new Error('This email is already registered as an ERP customer.');
-    }
-
-    // Hash password with bcrypt before storing into MySQL
-    const hashedPassword = await bcrypt.hash(cleanPass, 10);
-    const userId = `usr-admin-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const empCode = `EMP-ADM-${Math.floor(100 + Math.random() * 900)}`;
-
-    const userObj = {
-      id: userId,
-      name: cleanName,
-      email: cleanEmail,
-      password: hashedPassword,
-      role: 'Admin',
-      phone: (data.phone || '+91 98250 11223').trim(),
-      department: (data.department || 'Administration').trim(),
-      designation: (data.designation || 'Lead Administrator').trim(),
-      employee_id: empCode,
-      is_field_worker: 0,
-      status: 'ACTIVE'
-    };
-
-    await this.pool!.query(
-      'INSERT INTO `solar_users` (`id`, `name`, `email`, `password`, `role`, `phone`, `department`, `designation`, `employee_id`, `is_field_worker`, `status`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [
-        userObj.id,
-        userObj.name,
-        userObj.email,
-        userObj.password,
-        userObj.role,
-        userObj.phone,
-        userObj.department,
-        userObj.designation,
-        userObj.employee_id,
-        userObj.is_field_worker,
-        userObj.status
-      ]
-    );
-
+    const conn = await this.pool!.getConnection();
+    let lockAcquired = false;
     try {
-      await this.pool!.query(
-        'INSERT INTO `solar_employee` (`id`, `employee_code`, `name`, `email`, `phone`, `department`, `designation`, `system_role`, `assigned_role`, `login_enabled`, `auth_uid`, `account_status`, `status`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+      const [lockRows]: any = await conn.query('SELECT GET_LOCK(?, 10) AS acquired', [lockName]);
+      lockAcquired = Number(lockRows?.[0]?.acquired || 0) === 1;
+      if (!lockAcquired) {
+        throw Object.assign(new Error('Administrator initialization is currently in progress. Please retry shortly.'), { statusCode: 409 });
+      }
+
+      await conn.beginTransaction();
+
+      const [adminCountRows]: any = await conn.query(
+        "SELECT COUNT(*) AS cnt FROM `solar_users` WHERE `tenant_id` = ? AND `role` IN ('Admin', 'Super Admin') FOR UPDATE",
+        [tenantId]
+      );
+      const adminCount = Number(adminCountRows?.[0]?.cnt || 0);
+      if (adminCount > 0 && !isAuthorizedByAdmin) {
+        throw new Error(
+          'Public administrator registration is closed. Additional administrators must be created by an existing authorized Administrator.'
+        );
+      }
+
+      const [existingUsers]: any = await conn.query(
+        'SELECT id, email FROM `solar_users` WHERE `tenant_id` = ? AND LOWER(email) = ? LIMIT 1',
+        [tenantId, cleanEmail]
+      );
+      if (Array.isArray(existingUsers) && existingUsers.length > 0) {
+        throw new Error('An account with this email address already exists in MySQL.');
+      }
+
+      const [existingCustomers]: any = await conn.query(
+        'SELECT id, email FROM `solar_customers` WHERE `tenant_id` = ? AND LOWER(email) = ? LIMIT 1',
+        [tenantId, cleanEmail]
+      );
+      if (Array.isArray(existingCustomers) && existingCustomers.length > 0) {
+        throw new Error('This email is already registered as an ERP customer.');
+      }
+
+      const hashedPassword = await bcrypt.hash(cleanPass, 12);
+      const userId = `usr-admin-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const empCode = `EMP-ADM-${crypto.randomInt(100, 999)}`;
+
+      const userObj = {
+        id: userId,
+        name: cleanName,
+        email: cleanEmail,
+        password: hashedPassword,
+        role: 'Admin',
+        phone: (data.phone || '').trim(),
+        department: (data.department || 'Administration').trim(),
+        designation: (data.designation || 'Lead Administrator').trim(),
+        employee_id: empCode,
+        is_field_worker: 0,
+        status: 'ACTIVE'
+      };
+
+      await conn.query(
+        'INSERT INTO `solar_users` (`tenant_id`, `id`, `name`, `email`, `password`, `role`, `phone`, `department`, `designation`, `employee_id`, `is_field_worker`, `status`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
         [
+          tenantId,
           userObj.id,
-          empCode,
           userObj.name,
           userObj.email,
+          userObj.password,
+          userObj.role,
           userObj.phone,
           userObj.department,
           userObj.designation,
-          'Admin',
-          'Admin',
-          userObj.id,
-          'ACTIVE',
-          'ACTIVE'
+          userObj.employee_id,
+          userObj.is_field_worker,
+          userObj.status
         ]
       );
-    } catch {}
 
-    // Synchronize admin credential to solar_auth_credentials
-    try {
-      await authService.setCredential(this.pool!, {
+      try {
+        await conn.query(
+          'INSERT INTO `solar_employee` (`tenant_id`, `id`, `employee_code`, `name`, `email`, `phone`, `department`, `designation`, `system_role`, `assigned_role`, `login_enabled`, `auth_uid`, `account_status`, `status`) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)',
+          [
+            tenantId,
+            userObj.id,
+            empCode,
+            userObj.name,
+            userObj.email,
+            userObj.phone,
+            userObj.department,
+            userObj.designation,
+            'Admin',
+            'Admin',
+            userObj.id,
+            'ACTIVE',
+            'ACTIVE'
+          ]
+        );
+      } catch {}
+
+      await authService.setCredential(conn as any, {
+        tenantId,
         userId: userObj.id,
         email: userObj.email,
-        password: cleanPass,
+        password: hashedPassword,
         role: 'Admin',
         accountType: 'ADMIN',
         linkedEntityId: userObj.id,
         status: 'ACTIVE'
       });
-    } catch (err: any) {
-      console.warn('[DB Manager] Notice syncing admin credential:', err.message);
-    }
 
-    return {
-      id: userObj.id,
-      name: userObj.name,
-      email: userObj.email,
-      role: userObj.role,
-      phone: userObj.phone,
-      department: userObj.department,
-      designation: userObj.designation,
-      employeeId: userObj.employee_id,
-      isFieldWorker: false
-    };
+      await conn.commit();
+
+      return {
+        id: userObj.id,
+        name: userObj.name,
+        email: userObj.email,
+        role: userObj.role,
+        phone: userObj.phone,
+        department: userObj.department,
+        designation: userObj.designation,
+        employeeId: userObj.employee_id,
+        isFieldWorker: false
+      };
+    } catch (err) {
+      await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      if (lockAcquired) {
+        await conn.query('SELECT RELEASE_LOCK(?)', [lockName]).catch(() => {});
+      }
+      conn.release();
+    }
   }
 
   public async verifyCredentials(email: string, pass: string): Promise<any | null> {
@@ -17519,28 +17531,4 @@ class MySqlDatabaseManager {
 
 const rawDbManager = new MySqlDatabaseManager();
 
-const MANAGER_LOCAL_METHODS = new Set<string | symbol>([
-  'init',
-  'testConnection',
-  'ensureConnected',
-  'getPool',
-  'getRawPool',
-  'getStatus',
-  'isMockMode'
-]);
-
-export const dbManager: MySqlDatabaseManager = new Proxy(rawDbManager, {
-  get(target, prop, receiver) {
-    if (target.isMockMode() && !MANAGER_LOCAL_METHODS.has(prop)) {
-      const mockVal = (mockStore as any)[prop];
-      if (typeof mockVal === 'function') {
-        return mockVal.bind(mockStore);
-      }
-      if (mockVal !== undefined) {
-        return mockVal;
-      }
-    }
-    const value = Reflect.get(target, prop, receiver);
-    return typeof value === 'function' ? value.bind(target) : value;
-  }
-});
+export const dbManager: MySqlDatabaseManager = rawDbManager;

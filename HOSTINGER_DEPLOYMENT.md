@@ -84,18 +84,25 @@ pm2 save
 
 ## 5. Multi-Tenant Provisioning & Verification Checklist
 
-1. **Main Domain (`https://solarurja.com`)**:
-   - Opens the **Solar Urja SaaS Owner Portal** login/registration screen.
-   - Register the initial SaaS Owner account (`POST /api/saas/auth/register`), which permanently closes public SaaS Owner registration.
+1. **Main Domain (`https://solarurja.com`) — First-Time Super Administrator Initialization**:
+   - Opens the **Solar Urja SaaS Owner Portal**.
+   - On fresh databases with `0` active `saas_owners`, `GET /api/saas/init-status` and `GET /api/public/portal-context` report `initialized: false`, and the UI displays **"First-time setup: Initialize Platform Super Administrator"**.
+   - Submitting the form invokes `POST /api/saas/initialize` inside a locked MySQL transaction (`GET_LOCK` + `FOR UPDATE`), creating **exactly one** Platform Super Administrator (`role = 'SUPER_ADMIN'`) with a bcrypt-12 password hash and permanently closing public initialization (`403`).
+   - Subsequent platform admins can only be viewed or created by an authenticated active `SUPER_ADMIN` (`GET /api/saas/owners`, `POST /api/saas/owners`).
 2. **Provision Client Tenant**:
    - Inside SaaS Owner Portal → **Tenants → New Tenant**:
      - Enter Company Name, Subdomain (e.g., `client1`), Subscription Plan (`TRIAL`, `MONTHLY`, `QUARTERLY`, `HALF_YEARLY`, `ANNUAL`, `CUSTOM`), and initial Tenant Admin credentials.
-   - The backend provisions an isolated `tenant_id`, assigns subscription dates & module limits, creates an invoice, and seeds the tenant's Super Admin user.
+   - The backend provisions an isolated `tenant_id`, assigns subscription dates & module limits, creates an invoice, and seeds the tenant's Super Admin user inside a MySQL transaction.
 3. **Client Subdomain Access (`https://client1.solarurja.com`)**:
    - Resolves immediately via wildcard DNS + `Host` header to Client 1's branded Solar Urja ERP login.
    - Enforces user seat caps, storage quotas, enabled module routes, grace periods, and non-destructive suspension.
-4. **Automated Security & Isolation Audit**:
+4. **Reverse Proxy & API Routing Check (Apache / LiteSpeed / Nginx)**:
+   - `/api/*` requests MUST reach the Node.js Express server and return `application/json` (never `public/api/index.php` and never `index.html`).
+   - Verify with `curl -i https://solarurja.com/api/saas/init-status` and `curl -i https://solarurja.com/api/health`.
+   - When Apache/LiteSpeed sits in front of Node on port `3000`, `public/.htaccess` enables `mod_proxy` forwarding (`ProxyPreserveHost On`) and blocks `.php` / SPA rewrites on `/api/*`.
+5. **Automated Security & Isolation Audit**:
    Run the end-to-end verification suite against the running server:
    ```bash
    npx tsx scripts/verify-multi-tenant-isolation.ts
    ```
+

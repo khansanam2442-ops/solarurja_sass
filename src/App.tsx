@@ -14,7 +14,7 @@ import { LoginView } from './components/auth/LoginView';
 import { SaasLoginView } from './components/saas/SaasLoginView';
 import { SaasPortalApp } from './components/saas/SaasPortalApp';
 import { useWorkforcePresence } from './hooks/useWorkforcePresence';
-import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock } from 'lucide-react';
+import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
 
 const DashboardView = React.lazy(() => import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })));
 const CustomerControlCenterView = React.lazy(() =>
@@ -233,6 +233,8 @@ const ProtectedApp: React.FC = () => {
     loading,
     portalMode,
     portalContext,
+    portalError,
+    retryPortalInit,
     tenantBranding,
     tenantSubscription,
     saasOwner,
@@ -244,6 +246,7 @@ const ProtectedApp: React.FC = () => {
 
   useEffect(() => {
     if (typeof window === 'undefined' || loading) return;
+    if (portalError) return;
     if (portalMode !== 'TENANT') return;
     if (portalContext && (!portalContext.found || (tenantSubscription && !tenantSubscription.accessAllowed))) return;
 
@@ -259,7 +262,7 @@ const ProtectedApp: React.FC = () => {
         window.history.replaceState(null, '', `/login${search}`);
       }
     }
-  }, [isAuthenticated, currentUser, loading, portalMode, portalContext, tenantSubscription]);
+  }, [isAuthenticated, currentUser, loading, portalError, portalMode, portalContext, tenantSubscription]);
 
   if (loading) {
     return (
@@ -275,6 +278,39 @@ const ProtectedApp: React.FC = () => {
     );
   }
 
+  // 0. Backend API or MySQL Initialization Failure (Never silently fall back to Login screen)
+  if (portalError) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-5 shadow-2xl">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
+            <Database className="w-7 h-7" />
+          </div>
+          <span className="inline-block px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold uppercase tracking-wider">
+            {portalError.code || 'SERVICE_UNAVAILABLE'}
+          </span>
+          <h1 className="text-xl font-black">Backend or Database Connection Unavailable</h1>
+          <p className="text-xs text-slate-300 leading-relaxed break-words">
+            {portalError.message}
+          </p>
+          <div className="bg-slate-950/70 rounded-2xl p-4 border border-slate-800 text-left text-[11px] text-slate-400 space-y-1.5">
+            <p className="font-semibold text-slate-200">Production Checklist:</p>
+            <p>1. Verify MySQL credentials in your server .env configuration and confirm the MySQL service is running.</p>
+            <p>2. Verify /api/* requests route to the Node.js application rather than returning HTML or PHP responses.</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void retryPortalInit()}
+            className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold transition-colors cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+            <span>Retry Connection</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   // 1. Main Domain -> Isolated SaaS Owner Super Administrator Portal
   if (portalMode === 'SAAS_MAIN') {
     const mainDomain = portalContext?.mainDomain || 'solarurja.com';
@@ -282,8 +318,10 @@ const ProtectedApp: React.FC = () => {
       return (
         <SaasLoginView
           mainDomain={mainDomain}
+          initialized={portalContext?.saasAuth?.initialized}
           allowPublicRegistration={Boolean(portalContext?.saasAuth?.allowPublicRegistration)}
           onAuthenticated={(owner, token) => setSaasAuthenticated(owner, token)}
+          onRetryInit={retryPortalInit}
         />
       );
     }
