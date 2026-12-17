@@ -597,22 +597,28 @@ class ApiClient {
 
   private async handleResponse<T = any>(res: Response): Promise<T> {
     const respReqId = res.headers.get('X-Request-Id') || undefined;
-    let data: any = {};
-    try {
-      data = await res.json();
-    } catch {
-      if (!res.ok) {
-        throw this.buildApiError(`HTTP ${res.status}: ${res.statusText || 'Server error'}`, {
-          status: res.status,
-          requestId: respReqId
-        });
-      }
+    if (res.status === 204) {
+      return {} as T;
+    }
+    const { okJson, data, isHtmlOrPhp } = await this.parseAuthJsonSafe(res);
+    if (!okJson) {
+      const msg = isHtmlOrPhp
+        ? `API routing error: ${res.url || this.baseUrl} returned HTML/PHP instead of JSON (HTTP ${res.status}). Ensure /api/* routes proxy to the Node.js server.`
+        : `API returned invalid or non-JSON response from ${res.url || this.baseUrl} (HTTP ${res.status}).`;
+      throw this.buildApiError(msg, {
+        status: res.status || 502,
+        code: 'NON_JSON_API_RESPONSE',
+        requestId: respReqId,
+        category: 'SERVER',
+        url: res.url || undefined
+      });
     }
     if (!res.ok || data.success === false) {
       const err = this.buildApiError(data.error || data.message || `Request failed with HTTP ${res.status}`, {
         status: res.status,
         code: data?.code,
-        requestId: data?.requestId || respReqId
+        requestId: data?.requestId || respReqId,
+        url: res.url || undefined
       });
       if (data?.field) (err as any).field = data.field;
       throw err;

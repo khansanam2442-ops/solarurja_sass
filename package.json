@@ -6,7 +6,7 @@
   "main": "dist/server.cjs",
   "scripts": {
     "dev": "VITE_DEV=true tsx server.ts",
-    "build": "vite build && rm -rf dist/api && esbuild server/serverApp.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
+    "build": "vite build && node -e \"require('fs').rmSync('dist/api',{recursive:true,force:true})\" && esbuild server/serverApp.ts --bundle --platform=node --format=cjs --packages=external --sourcemap --outfile=dist/server.cjs",
     "start": "node dist/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

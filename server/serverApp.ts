@@ -227,7 +227,14 @@ async function createServerApp(httpServer?: http.Server) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
 
-    if (req.path.startsWith('/api') || req.path.startsWith('/auth')) {
+    if (
+      req.path.startsWith('/api') ||
+      req.path.startsWith('/auth') ||
+      req.path.startsWith('/public') ||
+      req.path.startsWith('/saas') ||
+      req.path.startsWith('/health') ||
+      req.path.startsWith('/accounting')
+    ) {
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
       res.setHeader('Pragma', 'no-cache');
       res.setHeader('Expires', '0');
@@ -484,7 +491,15 @@ async function createServerApp(httpServer?: http.Server) {
 
   app.use('/api', apiRouter);
 
-  // Fallback mount for reverse proxies that strip the /api prefix before forwarding
+  // Fallback mounts for reverse proxies that strip the /api prefix before forwarding
+  app.use('/public', (req, res, next) => {
+    req.url = '/public' + (req.url === '/' ? '' : req.url);
+    apiRouter(req, res, next);
+  });
+  app.use('/saas', (req, res, next) => {
+    req.url = '/saas' + (req.url === '/' ? '' : req.url);
+    apiRouter(req, res, next);
+  });
   app.use('/auth', (req, res, next) => {
     req.url = '/auth' + (req.url === '/' ? '' : req.url);
     apiRouter(req, res, next);
@@ -519,7 +534,7 @@ async function createServerApp(httpServer?: http.Server) {
   });
 
   // API Health & Live Database Ping Check
-  app.get(['/api/health', '/api/status', '/api/status.php'], async (req, res) => {
+  app.get(['/api/health', '/api/status', '/api/status.php', '/health', '/status'], async (req, res) => {
     const portalCtx = (req as RequestWithTenant).portalContext;
     const ping = await dbManager.ping(2500);
     res.json({
@@ -545,7 +560,7 @@ async function createServerApp(httpServer?: http.Server) {
   });
 
   // Authoritative MySQL Connectivity Health Endpoint (runs real SELECT 1 against MySQL pool)
-  app.get('/api/health/db', async (req, res) => {
+  app.get(['/api/health/db', '/health/db'], async (req, res) => {
     const requestId = (req as any).requestId || String(res.getHeader('X-Request-Id') || '');
     const ping = await dbManager.ping(3000);
     if (!ping.ok) {
@@ -1669,8 +1684,8 @@ async function createServerApp(httpServer?: http.Server) {
   });
 
   // Explicit 404 handler for unknown API routes (registered after all API routes, before static/SPA)
-  // Ensures any unmatched /api or /api/* (or stripped /auth/*, /accounting/*) requests return a genuine JSON error response, never index.html
-  app.all(['/api', '/api/*', '/auth', '/auth/*', '/accounting', '/accounting/*'], (req, res) => {
+  // Ensures any unmatched /api or /api/* (or stripped /public/*, /saas/*, /auth/*, /accounting/*) requests return a genuine JSON error response, never index.html
+  app.all(['/api', '/api/*', '/public', '/public/*', '/saas', '/saas/*', '/health', '/health/*', '/auth', '/auth/*', '/accounting', '/accounting/*'], (req, res) => {
     res.status(404).json({
       success: false,
       code: 'NOT_FOUND',
