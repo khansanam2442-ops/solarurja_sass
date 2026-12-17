@@ -13,6 +13,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { useAuth } from '../../context/AuthContext';
 import {
   EffectiveSubscriptionInfo,
   MODULE_LABELS,
@@ -31,6 +32,7 @@ const formatInr = (val: number, currency = 'INR') =>
   }).format(Number(val || 0));
 
 export const TenantSubscriptionPanel: React.FC = () => {
+  const { portalContext } = useAuth();
   const [loading, setLoading] = useState(true);
   const [tenant, setTenant] = useState<Partial<TenantRecord> | null>(null);
   const [subscription, setSubscription] = useState<EffectiveSubscriptionInfo | null>(null);
@@ -358,7 +360,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
         <SaasInvoiceModal
           invoice={viewingInvoice}
           tenant={tenant}
-          mainDomain="solarurja.com"
+          mainDomain={portalContext?.mainDomain || 'cloud.klyiatechnology.com'}
           onClose={() => setViewingInvoice(null)}
         />
       )}

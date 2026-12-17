@@ -30,16 +30,10 @@ Options -MultiViews
     RequestHeader set X-Forwarded-Proto "%{SOLAR_ORIG_PROTO}e" env=SOLAR_ORIG_PROTO
   </IfModule>
 
-  # 1. Node.js Reverse Proxy Routing (Apache / LiteSpeed in front of Solar Urja Express Server)
-  # Requires both mod_proxy and mod_proxy_http; preserves query string via [P,L,QSA].
-  <IfModule mod_proxy.c>
-    <IfModule mod_proxy_http.c>
-      RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
-      RewriteRule ^(.*)$ http://127.0.0.1:3000/$1 [P,L,QSA]
-    </IfModule>
-  </IfModule>
-
-  # 2. Never rewrite API, uploads, auth, or accounting endpoints to index.html or legacy PHP
+  # 1. Never rewrite API, uploads, auth, or accounting endpoints to index.html or legacy PHP,
+  #    and never use external/unmapped [P] proxy URLs inside .htaccess (Hostinger LiteSpeed turns
+  #    unmapped [P] rules into browser 302 redirects). Hostinger Node.js App or server-level
+  #    VirtualHost ProxyPass forwards requests internally to the running Express application.
   RewriteCond %{REQUEST_URI} ^/(api|uploads|auth|accounting)(/.*)?$ [NC]
   RewriteRule ^ - [L]
 

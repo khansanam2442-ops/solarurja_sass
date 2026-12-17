@@ -176,20 +176,22 @@ class MySqlDatabaseManager {
     }
 
     try {
-      // Ensure database exists
-      try {
-        const adminConn = await mysql.createConnection({
-          host: this.config.host,
-          port: this.config.port,
-          user: this.config.user,
-          password: this.config.password,
-          charset: 'utf8mb4_unicode_ci',
-          connectTimeout: 10000
-        });
-        await adminConn.query(`CREATE DATABASE IF NOT EXISTS \`${this.config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
-        await adminConn.end();
-      } catch (adminErr: any) {
-        console.warn('[MySQL] Notice during database creation check:', adminErr?.message || adminErr);
+      // Ensure database exists only in non-production environments (production Hostinger DB is pre-provisioned)
+      if (process.env.NODE_ENV !== 'production') {
+        try {
+          const adminConn = await mysql.createConnection({
+            host: this.config.host,
+            port: this.config.port,
+            user: this.config.user,
+            password: this.config.password,
+            charset: 'utf8mb4_unicode_ci',
+            connectTimeout: 5000
+          });
+          await adminConn.query(`CREATE DATABASE IF NOT EXISTS \`${this.config.database}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci`);
+          await adminConn.end();
+        } catch (adminErr: any) {
+          console.warn('[MySQL] Notice during database creation check:', adminErr?.message || adminErr);
+        }
       }
 
       if (this.rawPool) {
@@ -200,7 +202,11 @@ class MySqlDatabaseManager {
         this.pool = null;
       }
 
-      const poolLimit = Math.max(15, Number(process.env.DB_POOL_LIMIT) || 25);
+      const parsedPoolLimit = Number(process.env.DB_POOL_LIMIT);
+      const poolLimit =
+        Number.isFinite(parsedPoolLimit) && parsedPoolLimit >= 2
+          ? Math.min(100, Math.floor(parsedPoolLimit))
+          : 15;
       this.rawPool = mysql.createPool({
         host: this.config.host,
         port: this.config.port,
@@ -308,10 +314,24 @@ class MySqlDatabaseManager {
     if (!this.pool || !this.isConnected) return;
     try {
       const dumpPath = path.join(process.cwd(), 'database.sql');
-      if (fs.existsSync(dumpPath)) {
+      let baselineExists = false;
+      try {
+        const [tblCheck]: any = await this.pool.query(
+          `SELECT COUNT(*) AS cnt FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN ('solar_users', 'solar_acc_suspense_transfers')`,
+          [this.config.database]
+        );
+        baselineExists = Number(tblCheck?.[0]?.cnt || 0) >= 2;
+      } catch {}
+
+      if (!baselineExists && fs.existsSync(dumpPath)) {
         const sql = fs.readFileSync(dumpPath, 'utf-8');
-        await this.pool.query(sql);
-        console.log('[MySQL] Schema and production baseline verified in MySQL database.');
+        const schemaConn = await (this.rawPool || this.pool).getConnection();
+        try {
+          await schemaConn.query(sql);
+          console.log('[MySQL] Schema and production baseline verified in MySQL database.');
+        } finally {
+          schemaConn.destroy();
+        }
       }
 
       // Check and migrate columns on solar_customers if table already existed with older schema

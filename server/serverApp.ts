@@ -8,7 +8,6 @@ import http from 'http';
 import path from 'path';
 import fs from 'fs';
 import zlib from 'zlib';
-import { createServer as createViteServer } from 'vite';
 import Pusher from 'pusher';
 import { GoogleGenAI } from '@google/genai';
 import { apiRouter, extractSessionToken, isCustomerUser } from './routes/apiRouter';
@@ -158,7 +157,7 @@ async function createServerApp(httpServer?: http.Server) {
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
         const hostname = parsed.hostname.toLowerCase();
 
-        // Support wildcard patterns in ALLOWED_ORIGINS such as https://*.solarurja.com or *.solarurja.com
+        // Support wildcard patterns in ALLOWED_ORIGINS such as https://*.cloud.klyiatechnology.com or *.cloud.klyiatechnology.com
         for (const pat of allowedWildcardPatterns) {
           const schemeSplit = pat.split('://');
           const patScheme = schemeSplit.length === 2 ? `${schemeSplit[0]}:` : null;
@@ -1753,6 +1752,7 @@ async function createServerApp(httpServer?: http.Server) {
 
   // Vite middleware for development vs static & SPA fallback for production
   if (!isProduction) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,

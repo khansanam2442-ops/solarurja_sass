@@ -371,7 +371,7 @@ const ProtectedApp: React.FC = () => {
 
   // 1. Main Domain -> Isolated SaaS Owner Super Administrator Portal
   if (portalMode === 'SAAS_MAIN') {
-    const mainDomain = portalContext?.mainDomain || 'solarurja.com';
+    const mainDomain = portalContext?.mainDomain || 'cloud.klyiatechnology.com';
     if (!saasOwner) {
       return (
         <SaasLoginView

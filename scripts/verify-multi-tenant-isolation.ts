@@ -111,7 +111,7 @@ async function run() {
   );
 
   // 2. Wildcard CORS Checks
-  const mainDomain = mainCtx.json?.mainDomain || 'solarurja.com';
+  const mainDomain = mainCtx.json?.mainDomain || 'cloud.klyiatechnology.com';
   const corsAllowed = await fetch(`${BASE_URL}/api/public/portal-context`, {
     method: 'OPTIONS',
     headers: { Origin: `https://${alphaSub}.${mainDomain}` }

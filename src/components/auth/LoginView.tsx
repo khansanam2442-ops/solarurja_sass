@@ -24,7 +24,7 @@ export const LoginView: React.FC = () => {
   const displayCompanyName = tenantBranding?.companyName || 'Solar Urja ERP';
   const displayLogo = tenantBranding?.logoUrl || '/logo-dark.png';
   const workspaceHost = portalContext?.subdomain
-    ? `${portalContext.subdomain}.${portalContext.mainDomain || 'solarurja.com'}`
+    ? `${portalContext.subdomain}.${portalContext.mainDomain || 'cloud.klyiatechnology.com'}`
     : null;
 
   // Login inputs

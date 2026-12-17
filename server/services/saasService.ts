@@ -207,7 +207,7 @@ class SaasService {
   }
 
   public getMainDomain(): string {
-    return String(process.env.MAIN_DOMAIN || 'solarurja.com').trim().toLowerCase().replace(/:\d+$/, '');
+    return String(process.env.MAIN_DOMAIN || 'cloud.klyiatechnology.com').trim().toLowerCase().replace(/:\d+$/, '');
   }
 
   private async tryGetRawPool(): Promise<mysql.Pool> {
@@ -1192,7 +1192,7 @@ class SaasService {
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
       tenantId: tenant.id,
       action: 'TENANT_CREATED',
       resource: 'saas_tenants',
@@ -1401,7 +1401,7 @@ class SaasService {
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
       tenantId: updated.id,
       action: `TENANT_${status}`,
       resource: 'saas_tenants',
@@ -1581,7 +1581,7 @@ class SaasService {
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
       tenantId: tenant.id,
       action: `SUBSCRIPTION_${actionType}`,
       resource: 'saas_tenant_subscriptions',
@@ -1611,7 +1611,7 @@ class SaasService {
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
       tenantId: updated.id,
       action: 'SUBSCRIPTION_CANCELLED',
       resource: 'saas_tenants',
@@ -1750,7 +1750,7 @@ class SaasService {
       await this.appendAuditLog({
         actorScope: 'SAAS_OWNER',
         actorId: actor?.id || 'system',
-        actorEmail: actor?.email || 'system@solarurja.com',
+        actorEmail: actor?.email || `system@${this.getMainDomain()}`,
         tenantId: tenantIdForInv,
         action: 'SUBSCRIPTION_PAYMENT_RECORDED',
         resource: 'saas_subscription_payments',
@@ -2036,7 +2036,7 @@ class SaasService {
     await this.appendAuditLog({
       actorScope: 'SAAS_OWNER',
       actorId: actor?.id || 'system',
-      actorEmail: actor?.email || 'system@solarurja.com',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
       tenantId: tenant.id,
       action: 'TENANT_BACKUP_RESTORED',
       resource: 'tenant_backups',
