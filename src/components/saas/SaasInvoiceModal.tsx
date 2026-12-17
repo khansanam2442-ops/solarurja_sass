@@ -104,7 +104,7 @@ export const SaasInvoiceModal: React.FC<SaasInvoiceModalProps> = ({
                 {tenant?.companyName || invoice.companyName || 'Tenant Workspace'}
               </p>
               <p className="text-slate-600 font-mono mt-0.5">
-                {tenant?.subdomain || invoice.subdomain || 'workspace'}.{mainDomain}
+                {mainDomain}/{tenant?.subdomain || invoice.subdomain || 'workspace'}
               </p>
               {tenant?.ownerEmail && <p className="text-slate-500 mt-0.5">{tenant.ownerEmail}</p>}
               {tenant?.gstNumber && <p className="text-slate-600 font-mono mt-0.5">GSTIN: {tenant.gstNumber}</p>}

@@ -29,8 +29,15 @@ export const LoginView: React.FC = () => {
     .replace(/^https?:\/\//, '')
     .split(/[/?#]/)[0]
     .replace(/:\d+$/, '') || 'cloud.klyiatechnology.com';
+  const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const isSubdomainAccess = Boolean(
+    portalContext?.subdomain &&
+      currentHost === `${portalContext.subdomain.toLowerCase()}.${cleanMainDomain}`
+  );
   const workspaceHost = portalContext?.subdomain
-    ? `${portalContext.subdomain}.${cleanMainDomain}`
+    ? (isSubdomainAccess
+        ? `${portalContext.subdomain}.${cleanMainDomain}`
+        : `${cleanMainDomain}/${portalContext.subdomain}`)
     : null;
 
   // Login inputs

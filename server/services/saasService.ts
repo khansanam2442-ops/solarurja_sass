@@ -20,6 +20,14 @@ import {
 import { wrapPoolWithTenantIsolation } from '../utils/tenantSqlProxy';
 import { ALL_SOLAR_ERP_TABLES, ensureMultiTenantSchema } from '../migrations/multiTenantMigration';
 import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
+import {
+  isValidTenantSlug,
+  normalizeDomainHost,
+  parseTenantPathFromPathname,
+  RESERVED_TENANT_SLUGS,
+  slugifyCompanyName,
+  TENANT_SLUG_REGEX
+} from '../../shared/tenantSlugRules';
 
 export const ALL_ERP_MODULES = [
   'dashboard',
@@ -134,6 +142,7 @@ export interface PortalResolution {
   mainDomain: string;
   requestedSubdomain?: string;
   subdomain?: string;
+  resolvedFromAlias?: string | null;
   tenantId?: string;
   tenant?: TenantRecord | null;
   subscription?: EffectiveSubscriptionInfo | null;
@@ -145,24 +154,8 @@ export interface PortalResolution {
   };
 }
 
-const RESERVED_SUBDOMAINS = new Set([
-  'www',
-  'app',
-  'admin',
-  'saas',
-  'api',
-  'portal',
-  'mail',
-  'smtp',
-  'cdn',
-  'static',
-  'assets',
-  'owner',
-  'root',
-  'superadmin'
-]);
-
-const SUBDOMAIN_REGEX = /^[a-z0-9][a-z0-9-]{1,48}[a-z0-9]$/;
+const RESERVED_SUBDOMAINS = RESERVED_TENANT_SLUGS;
+const SUBDOMAIN_REGEX = TENANT_SLUG_REGEX;
 
 const nowIso = () => new Date().toISOString();
 const addDaysIso = (baseDate: Date, days: number) =>
@@ -207,12 +200,7 @@ class SaasService {
   }
 
   public getMainDomain(): string {
-    const raw = String(process.env.MAIN_DOMAIN || 'cloud.klyiatechnology.com').trim().toLowerCase();
-    if (!raw) return 'cloud.klyiatechnology.com';
-    const withoutScheme = raw.replace(/^https?:\/\//, '');
-    const hostOnly = withoutScheme.split(/[/?#]/)[0] || '';
-    const cleanHost = hostOnly.replace(/:\d+$/, '').replace(/\.+$/, '');
-    return cleanHost || 'cloud.klyiatechnology.com';
+    return normalizeDomainHost(process.env.MAIN_DOMAIN, 'cloud.klyiatechnology.com');
   }
 
   private async tryGetRawPool(): Promise<mysql.Pool> {
@@ -396,12 +384,17 @@ class SaasService {
       }
     }
 
-    // Header / Query fallback allowed ONLY when not already bound to a dedicated subdomain host
+    // Header / Query / Explicit Path fallback allowed ONLY when not already bound to a dedicated subdomain host
     let overrideSlug: string | null = null;
     if (!hostSubdomain) {
       const rawHeaderSlug = String(req.headers['x-tenant-slug'] || '').trim().toLowerCase();
       const rawQuerySlug = typeof req.query?.tenant === 'string' ? req.query.tenant.trim().toLowerCase() : '';
-      const candidate = rawHeaderSlug || rawQuerySlug;
+      const rawQueryPath =
+        typeof req.query?.path === 'string'
+          ? req.query.path.trim()
+          : String(req.headers['x-tenant-path'] || '').trim();
+      const pathSlug = rawQueryPath ? parseTenantPathFromPathname(rawQueryPath).slug : null;
+      const candidate = rawHeaderSlug || rawQuerySlug || pathSlug || '';
       if (candidate && /^[a-z0-9][a-z0-9-]{0,62}$/.test(candidate)) {
         overrideSlug = candidate;
       }
@@ -445,6 +438,14 @@ class SaasService {
       };
     }
 
+    const normalizedTarget = targetSlug.trim().toLowerCase();
+    const resolvedFromAlias =
+      normalizedTarget !== tenant.subdomain.toLowerCase() &&
+      normalizedTarget !== tenant.id.toLowerCase() &&
+      normalizedTarget !== String(tenant.customDomain || '').toLowerCase()
+        ? normalizedTarget
+        : null;
+
     const plans = await this.listPlans();
     const plan = plans.find((p) => p.id === tenant.currentPlanId) || null;
     const subscription = this.evaluateSubscription(tenant, plan);
@@ -454,6 +455,7 @@ class SaasService {
       found: true,
       mainDomain,
       subdomain: tenant.subdomain,
+      ...(resolvedFromAlias ? { resolvedFromAlias } : {}),
       tenantId: tenant.id,
       tenant,
       subscription,
@@ -933,8 +935,162 @@ class SaasService {
       'SELECT * FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? OR LOWER(`id`) = ? OR LOWER(`custom_domain`) = ? LIMIT 1',
       [clean, clean, clean]
     );
-    if (!Array.isArray(rows) || rows.length === 0) return null;
-    return this.mapTenantRow(rows[0]);
+    if (Array.isArray(rows) && rows.length > 0) {
+      return this.mapTenantRow(rows[0]);
+    }
+
+    // Backward-compatible alias resolution for previously issued/renamed slugs
+    try {
+      const [aliasRows]: any = await pool.query(
+        `SELECT t.* FROM \`saas_tenant_slug_aliases\` a
+         INNER JOIN \`saas_tenants\` t ON t.\`id\` = a.\`tenant_id\`
+         WHERE LOWER(a.\`slug\`) = ?
+         LIMIT 1`,
+        [clean]
+      );
+      if (Array.isArray(aliasRows) && aliasRows.length > 0) {
+        return this.mapTenantRow(aliasRows[0]);
+      }
+    } catch {
+      // Alias table may not exist in older fixtures; fail gracefully
+    }
+    return null;
+  }
+
+  public async isSlugClaimedByOther(
+    slug: string,
+    excludeTenantId?: string,
+    connOrPool?: mysql.Pool | mysql.PoolConnection
+  ): Promise<boolean> {
+    const clean = String(slug || '').trim().toLowerCase();
+    if (!clean) return false;
+    if (RESERVED_SUBDOMAINS.has(clean)) return true;
+    const db = connOrPool || (await this.tryGetRawPool());
+
+    const [tRows]: any = await db.query(
+      excludeTenantId
+        ? 'SELECT `id` FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? AND `id` <> ? LIMIT 1'
+        : 'SELECT `id` FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? LIMIT 1',
+      excludeTenantId ? [clean, excludeTenantId] : [clean]
+    );
+    if (Array.isArray(tRows) && tRows.length > 0) return true;
+
+    try {
+      const [aRows]: any = await db.query(
+        excludeTenantId
+          ? 'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? AND `tenant_id` <> ? LIMIT 1'
+          : 'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? LIMIT 1',
+        excludeTenantId ? [clean, excludeTenantId] : [clean]
+      );
+      if (Array.isArray(aRows) && aRows.length > 0) return true;
+    } catch {}
+    return false;
+  }
+
+  public async generateUniqueSlug(companyName: string, excludeTenantId?: string): Promise<string> {
+    const base = slugifyCompanyName(companyName || 'solar-tenant');
+    let candidate = base;
+    let suffix = 2;
+    while (
+      (!isValidTenantSlug(candidate) || (await this.isSlugClaimedByOther(candidate, excludeTenantId))) &&
+      suffix < 1000
+    ) {
+      const trimmedBase = base.slice(0, Math.max(3, 49 - String(suffix).length)).replace(/-+$/g, '');
+      candidate = `${trimmedBase}-${suffix}`;
+      suffix++;
+    }
+    if (!isValidTenantSlug(candidate)) {
+      return `tenant-${crypto.randomBytes(3).toString('hex')}`;
+    }
+    return candidate;
+  }
+
+  public async checkSlugAvailability(params: {
+    slug?: string;
+    companyName?: string;
+    excludeTenantId?: string;
+  }): Promise<{
+    requestedSlug: string;
+    normalizedSlug: string;
+    valid: boolean;
+    available: boolean;
+    reserved: boolean;
+    reason?: string;
+    suggestedSlug: string;
+    tenantUrl: string;
+  }> {
+    const mainDomain = this.getMainDomain();
+    const rawSlug = String(params.slug || '').trim().toLowerCase();
+    const companyName = String(params.companyName || '').trim();
+    const normalizedSlug = rawSlug
+      ? rawSlug.replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').replace(/-{2,}/g, '-')
+      : '';
+
+    const suggestedSlug = await this.generateUniqueSlug(companyName || normalizedSlug || 'solar-tenant', params.excludeTenantId);
+
+    if (!normalizedSlug) {
+      return {
+        requestedSlug: rawSlug,
+        normalizedSlug: suggestedSlug,
+        valid: isValidTenantSlug(suggestedSlug),
+        available: true,
+        reserved: false,
+        suggestedSlug,
+        tenantUrl: `https://${mainDomain}/${suggestedSlug}`
+      };
+    }
+
+    const reserved = RESERVED_SUBDOMAINS.has(normalizedSlug);
+    const formatOk = SUBDOMAIN_REGEX.test(normalizedSlug);
+    if (!formatOk) {
+      return {
+        requestedSlug: rawSlug,
+        normalizedSlug,
+        valid: false,
+        available: false,
+        reserved,
+        reason: 'Slug must be 3–50 lowercase letters, numbers, or hyphens (cannot start or end with a hyphen).',
+        suggestedSlug,
+        tenantUrl: `https://${mainDomain}/${suggestedSlug}`
+      };
+    }
+    if (reserved) {
+      return {
+        requestedSlug: rawSlug,
+        normalizedSlug,
+        valid: false,
+        available: false,
+        reserved: true,
+        reason: `"${normalizedSlug}" is a reserved platform route and cannot be used as a tenant URL.`,
+        suggestedSlug,
+        tenantUrl: `https://${mainDomain}/${suggestedSlug}`
+      };
+    }
+
+    const claimed = await this.isSlugClaimedByOther(normalizedSlug, params.excludeTenantId);
+    if (claimed) {
+      const altFromRequested = await this.generateUniqueSlug(normalizedSlug, params.excludeTenantId);
+      return {
+        requestedSlug: rawSlug,
+        normalizedSlug,
+        valid: true,
+        available: false,
+        reserved: false,
+        reason: `"/${normalizedSlug}" is already assigned to another tenant workspace.`,
+        suggestedSlug: altFromRequested,
+        tenantUrl: `https://${mainDomain}/${altFromRequested}`
+      };
+    }
+
+    return {
+      requestedSlug: rawSlug,
+      normalizedSlug,
+      valid: true,
+      available: true,
+      reserved: false,
+      suggestedSlug: normalizedSlug,
+      tenantUrl: `https://${mainDomain}/${normalizedSlug}`
+    };
   }
 
   public async listTenants(): Promise<Array<TenantRecord & { subscription: EffectiveSubscriptionInfo; usage: { usersCount: number; storageUsedMb: number; customersCount: number; projectsCount: number; invoicesCount: number } }>> {
@@ -967,7 +1123,7 @@ class SaasService {
   public async createTenant(
     input: {
       companyName: string;
-      subdomain: string;
+      subdomain?: string;
       ownerName: string;
       ownerEmail: string;
       ownerPhone?: string;
@@ -992,14 +1148,15 @@ class SaasService {
     actor?: SaasOwnerRecord | null
   ): Promise<{ tenant: TenantRecord; subscription: EffectiveSubscriptionInfo; invoice: any }> {
     const companyName = String(input.companyName || '').trim();
-    const subdomain = String(input.subdomain || '').trim().toLowerCase();
+    const rawRequestedSlug = String(input.subdomain || '').trim().toLowerCase();
+    const subdomain = rawRequestedSlug || (await this.generateUniqueSlug(companyName));
     const ownerName = String(input.ownerName || '').trim();
     const ownerEmail = String(input.ownerEmail || '').trim().toLowerCase();
     const adminPassword = String(input.adminPassword || '').trim();
 
     if (!companyName) throw Object.assign(new Error('Company name is required.'), { statusCode: 400 });
     if (!SUBDOMAIN_REGEX.test(subdomain) || RESERVED_SUBDOMAINS.has(subdomain)) {
-      throw Object.assign(new Error('Subdomain must be 3–50 lowercase alphanumeric/hyphen characters and not a reserved prefix.'), { statusCode: 400 });
+      throw Object.assign(new Error('Tenant URL slug must be 3–50 lowercase alphanumeric/hyphen characters and cannot match a reserved platform route.'), { statusCode: 400, code: 'INVALID_TENANT_SLUG' });
     }
     if (!ownerName) throw Object.assign(new Error('Tenant owner/admin name is required.'), { statusCode: 400 });
     if (!ownerEmail || !ownerEmail.includes('@')) throw Object.assign(new Error('Valid tenant admin email is required.'), { statusCode: 400 });
@@ -1122,7 +1279,14 @@ class SaasService {
         [subdomain]
       );
       if (Array.isArray(existingRows) && existingRows.length > 0) {
-        throw Object.assign(new Error(`Subdomain "${subdomain}" is already registered to another tenant.`), { statusCode: 409 });
+        throw Object.assign(new Error(`Tenant URL slug "${subdomain}" is already registered to another tenant.`), { statusCode: 409, code: 'DUPLICATE_TENANT_SLUG' });
+      }
+      const [existingAliasRows]: any = await conn.query(
+        'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? LIMIT 1 FOR UPDATE',
+        [subdomain]
+      ).catch(() => [[]]);
+      if (Array.isArray(existingAliasRows) && existingAliasRows.length > 0) {
+        throw Object.assign(new Error(`Tenant URL slug "${subdomain}" was previously assigned to another tenant and cannot be reused.`), { statusCode: 409, code: 'DUPLICATE_TENANT_SLUG' });
       }
 
       await conn.query(
@@ -1139,6 +1303,13 @@ class SaasService {
           tenant.notes
         ]
       );
+
+      await conn.query(
+        `INSERT INTO \`saas_tenant_slug_aliases\` (\`slug\`, \`tenant_id\`, \`is_primary\`, \`created_by\`)
+         VALUES (?, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE \`is_primary\` = 1`,
+        [tenant.subdomain, tenant.id, actor?.email || 'saas-admin']
+      ).catch(() => {});
 
       await conn.query(
         `INSERT INTO \`saas_tenant_subscriptions\`
@@ -1201,7 +1372,7 @@ class SaasService {
       tenantId: tenant.id,
       action: 'TENANT_CREATED',
       resource: 'saas_tenants',
-      details: { subdomain: tenant.subdomain, planId: plan.id, companyName: tenant.companyName }
+      details: { subdomain: tenant.subdomain, tenantUrl: `https://${this.getMainDomain()}/${tenant.subdomain}`, planId: plan.id, companyName: tenant.companyName }
     });
 
     await this.createSaasNotification({
@@ -1209,7 +1380,7 @@ class SaasService {
       type: 'TENANT_ONBOARDED',
       severity: 'INFO',
       title: `New Tenant Provisioned: ${tenant.companyName}`,
-      message: `Subdomain ${tenant.subdomain}.${this.getMainDomain()} provisioned on ${plan.name}.`
+      message: `Workspace https://${this.getMainDomain()}/${tenant.subdomain} provisioned on ${plan.name}.`
     });
 
     return {
@@ -1277,26 +1448,118 @@ class SaasService {
     });
   }
 
-  public async updateTenant(
+  public async changeTenantSlug(
     tenantId: string,
-    updates: Partial<TenantRecord>,
+    rawNewSlug: string,
     actor?: SaasOwnerRecord | null
-  ): Promise<TenantRecord> {
+  ): Promise<{ tenant: TenantRecord; previousSlug: string; newSlug: string }> {
     const pool = await this.tryGetRawPool();
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
 
+    const newSlug = String(rawNewSlug || '').trim().toLowerCase();
+    if (!SUBDOMAIN_REGEX.test(newSlug) || RESERVED_SUBDOMAINS.has(newSlug)) {
+      throw Object.assign(
+        new Error('Tenant URL slug must be 3–50 lowercase letters, numbers, or hyphens and cannot match a reserved platform route.'),
+        { statusCode: 400, code: 'INVALID_TENANT_SLUG' }
+      );
+    }
+
+    const previousSlug = existing.subdomain;
+    if (newSlug === previousSlug) {
+      return { tenant: existing, previousSlug, newSlug };
+    }
+
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      const [tConflict]: any = await conn.query(
+        'SELECT `id` FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? AND `id` <> ? LIMIT 1 FOR UPDATE',
+        [newSlug, existing.id]
+      );
+      if (Array.isArray(tConflict) && tConflict.length > 0) {
+        throw Object.assign(new Error(`Tenant URL slug "/${newSlug}" is already assigned to another workspace.`), {
+          statusCode: 409,
+          code: 'DUPLICATE_TENANT_SLUG'
+        });
+      }
+
+      const [aConflict]: any = await conn.query(
+        'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? AND `tenant_id` <> ? LIMIT 1 FOR UPDATE',
+        [newSlug, existing.id]
+      ).catch(() => [[]]);
+      if (Array.isArray(aConflict) && aConflict.length > 0) {
+        throw Object.assign(new Error(`Tenant URL slug "/${newSlug}" is reserved by another workspace's URL history.`), {
+          statusCode: 409,
+          code: 'DUPLICATE_TENANT_SLUG'
+        });
+      }
+
+      await conn.query(
+        'UPDATE `saas_tenants` SET `subdomain` = ? WHERE `id` = ?',
+        [newSlug, existing.id]
+      );
+
+      try {
+        await conn.query('UPDATE `saas_tenant_slug_aliases` SET `is_primary` = 0 WHERE `tenant_id` = ?', [existing.id]);
+        await conn.query(
+          'INSERT IGNORE INTO `saas_tenant_slug_aliases` (`slug`, `tenant_id`, `is_primary`, `created_by`) VALUES (?, ?, 0, ?)',
+          [previousSlug, existing.id, actor?.email || 'saas-admin']
+        );
+        await conn.query(
+          `INSERT INTO \`saas_tenant_slug_aliases\` (\`slug\`, \`tenant_id\`, \`is_primary\`, \`created_by\`)
+           VALUES (?, ?, 1, ?)
+           ON DUPLICATE KEY UPDATE \`tenant_id\` = VALUES(\`tenant_id\`), \`is_primary\` = 1`,
+          [newSlug, existing.id, actor?.email || 'saas-admin']
+        );
+      } catch {}
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    const updatedTenant = (await this.getTenantBySubdomainOrId(existing.id)) || { ...existing, subdomain: newSlug, updatedAt: nowIso() };
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor?.id || 'system',
+      actorEmail: actor?.email || `system@${this.getMainDomain()}`,
+      tenantId: existing.id,
+      action: 'TENANT_SLUG_CHANGED',
+      resource: 'saas_tenants',
+      details: { previousSlug, newSlug, canonicalUrl: `https://${this.getMainDomain()}/${newSlug}` }
+    }).catch(() => {});
+
+    return { tenant: updatedTenant, previousSlug, newSlug };
+  }
+
+  public async updateTenant(
+    tenantId: string,
+    updates: Partial<TenantRecord> & { confirmSlugChange?: boolean },
+    actor?: SaasOwnerRecord | null
+  ): Promise<TenantRecord> {
+    const pool = await this.tryGetRawPool();
+    let existing = await this.getTenantBySubdomainOrId(tenantId);
+    if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
+
     let nextSubdomain = existing.subdomain;
     if (updates.subdomain && updates.subdomain.trim().toLowerCase() !== existing.subdomain) {
-      const cand = updates.subdomain.trim().toLowerCase();
-      if (!SUBDOMAIN_REGEX.test(cand) || RESERVED_SUBDOMAINS.has(cand)) {
-        throw Object.assign(new Error('Invalid or reserved subdomain.'), { statusCode: 400 });
+      if (updates.confirmSlugChange !== true) {
+        throw Object.assign(
+          new Error('Tenant URL slug is immutable by default. Confirm controlled slug change to rename a workspace URL safely.'),
+          { statusCode: 400, code: 'SLUG_IMMUTABLE' }
+        );
       }
-      const conflict = await this.getTenantBySubdomainOrId(cand);
-      if (conflict && conflict.id !== existing.id) {
-        throw Object.assign(new Error(`Subdomain "${cand}" is already assigned.`), { statusCode: 409 });
-      }
-      nextSubdomain = cand;
+      const renamed = await this.changeTenantSlug(existing.id, updates.subdomain, actor);
+      existing = renamed.tenant;
+      nextSubdomain = renamed.newSlug;
     }
 
     const updated: TenantRecord = {

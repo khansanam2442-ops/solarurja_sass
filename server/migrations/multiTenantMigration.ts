@@ -1,5 +1,6 @@
 import mysql from 'mysql2/promise';
 import { DEFAULT_TENANT_ID } from '../utils/tenantRequestContext';
+import { isValidTenantSlug, slugifyCompanyName } from '../../shared/tenantSlugRules';
 
 export const ALL_SOLAR_ERP_TABLES = [
   'solar_users',
@@ -296,6 +297,17 @@ export async function ensureMultiTenantSchema(rawPool: mysql.Pool): Promise<void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
+  await rawPool.query(`
+    CREATE TABLE IF NOT EXISTS \`saas_tenant_slug_aliases\` (
+      \`slug\` VARCHAR(64) PRIMARY KEY,
+      \`tenant_id\` VARCHAR(64) NOT NULL,
+      \`is_primary\` TINYINT(1) NOT NULL DEFAULT 0,
+      \`created_by\` VARCHAR(191) DEFAULT NULL,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX \`idx_saas_slug_aliases_tenant\` (\`tenant_id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+
   // 2. Seed baseline plans & default tenant non-destructively
   await rawPool.query(`
     INSERT IGNORE INTO \`saas_subscription_plans\`
@@ -315,6 +327,72 @@ export async function ensureMultiTenantSchema(rawPool: mysql.Pool): Promise<void
     VALUES
     (?, 'TEN-0001', 'Solar Urja ERP', 'default', 'Primary Organization Admin', 'admin@solarurja.com', '+91 98250 12345', 'Primary Operations Center', 'Bhilai', 'Chhattisgarh', '', '/logo-dark.png', 'ACTIVE', 'plan-annual', 'ACTIVE', NOW(), DATE_ADD(NOW(), INTERVAL 365 DAY), 14)
   `, [DEFAULT_TENANT_ID]);
+
+  // 2b. Migrate existing tenant slugs non-destructively & register slug aliases
+  try {
+    const [tenantRows]: any = await rawPool.query(
+      'SELECT `id`, `company_name`, `subdomain` FROM `saas_tenants` ORDER BY `created_at` ASC'
+    );
+    const [aliasRows]: any = await rawPool.query(
+      'SELECT `slug`, `tenant_id` FROM `saas_tenant_slug_aliases`'
+    ).catch(() => [[]]);
+    const claimedSlugs = new Map<string, string>();
+    if (Array.isArray(aliasRows)) {
+      for (const a of aliasRows) {
+        if (a?.slug) claimedSlugs.set(String(a.slug).toLowerCase(), String(a.tenant_id));
+      }
+    }
+    if (Array.isArray(tenantRows)) {
+      for (const row of tenantRows) {
+        const tId = String(row.id);
+        const existingSub = String(row.subdomain || '').trim().toLowerCase();
+        let activeSlug = existingSub;
+
+        // Preserve 'default' or valid existing tenant slugs untouched; generate only if missing or invalid/reserved
+        const needsSlugRepair = !existingSub || (!isValidTenantSlug(existingSub) && existingSub !== 'default');
+        if (needsSlugRepair) {
+          const base = slugifyCompanyName(String(row.company_name || tId || 'tenant'));
+          let candidate = base;
+          let suffix = 2;
+          while (
+            (!isValidTenantSlug(candidate) || (claimedSlugs.has(candidate) && claimedSlugs.get(candidate) !== tId)) &&
+            suffix < 1000
+          ) {
+            const trimmedBase = base.slice(0, Math.max(3, 49 - String(suffix).length)).replace(/-+$/g, '');
+            candidate = `${trimmedBase}-${suffix}`;
+            suffix++;
+          }
+          activeSlug = candidate;
+          await rawPool.query(
+            'UPDATE `saas_tenants` SET `subdomain` = ? WHERE `id` = ?',
+            [activeSlug, tId]
+          );
+          if (existingSub && isValidTenantSlug(existingSub)) {
+            await rawPool.query(
+              'INSERT IGNORE INTO `saas_tenant_slug_aliases` (`slug`, `tenant_id`, `is_primary`, `created_by`) VALUES (?, ?, 0, ?)',
+              [existingSub, tId, 'migration']
+            );
+            claimedSlugs.set(existingSub, tId);
+          }
+        } else if (existingSub !== String(row.subdomain || '')) {
+          await rawPool.query(
+            'UPDATE `saas_tenants` SET `subdomain` = ? WHERE `id` = ?',
+            [activeSlug, tId]
+          );
+        }
+
+        if (activeSlug) {
+          claimedSlugs.set(activeSlug, tId);
+          await rawPool.query(
+            'INSERT IGNORE INTO `saas_tenant_slug_aliases` (`slug`, `tenant_id`, `is_primary`, `created_by`) VALUES (?, ?, 1, ?)',
+            [activeSlug, tId, 'migration']
+          );
+        }
+      }
+    }
+  } catch (slugMigErr: any) {
+    console.warn('[Multi-Tenant Migration] Tenant slug backfill notice:', slugMigErr?.message || slugMigErr);
+  }
 
   // 3. Add tenant_id column and index to all existing solar_* base tables
   const [tableRows]: any = await rawPool.query(

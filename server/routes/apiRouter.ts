@@ -382,6 +382,7 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
       found: ctx.found,
       mainDomain: ctx.mainDomain,
       ...(ctx.found && ctx.subdomain ? { subdomain: ctx.subdomain } : {}),
+      ...(ctx.found && ctx.resolvedFromAlias ? { resolvedFromAlias: ctx.resolvedFromAlias } : {}),
       ...(!ctx.found && ctx.requestedSubdomain ? { requestedSubdomain: ctx.requestedSubdomain } : {}),
       branding: {
         companyName: ctx.branding?.companyName || 'Solar Urja ERP',

@@ -97,6 +97,7 @@ export interface PortalContextResponse {
   mainDomain: string;
   requestedSubdomain?: string | null;
   subdomain?: string | null;
+  resolvedFromAlias?: string | null;
   branding: TenantBranding;
   subscription?: EffectiveSubscriptionInfo | null;
   accessStatus?: {
@@ -109,6 +110,17 @@ export interface PortalContextResponse {
     initialized: boolean;
     allowPublicRegistration: boolean;
   };
+}
+
+export interface SlugAvailabilityResult {
+  requestedSlug: string;
+  normalizedSlug: string;
+  valid: boolean;
+  available: boolean;
+  reserved: boolean;
+  reason?: string;
+  suggestedSlug: string;
+  tenantUrl: string;
 }
 
 export interface TenantUsageStats {

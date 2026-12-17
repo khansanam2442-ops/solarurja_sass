@@ -24,11 +24,13 @@ import type {
   SaasOwner,
   SaasPayment,
   SaasSupportTicket,
+  SlugAvailabilityResult,
   SubscriptionPlan,
   TenantRecord,
   EffectiveSubscriptionInfo,
   TenantUsageStats
 } from '../components/saas/SaasTypes';
+import { parseTenantPathFromPathname } from '../../shared/tenantSlugRules';
 
 export type ApiErrorCategory = 'AUTH' | 'DB' | 'NETWORK' | 'TIMEOUT' | 'SERVER';
 
@@ -144,8 +146,11 @@ class ApiClient {
   }
 
   /**
-   * Resolves tenant slug from `?tenant=<slug>` query param or `/t/<slug>` path prefix
-   * when running in preview or localhost environments without wildcard DNS.
+   * Resolves tenant slug in order:
+   *   1. Verified portalContext override (`overrideTenantSlug`)
+   *   2. Legacy query param `?tenant=<slug>`
+   *   3. Legacy path prefix `/t/<slug>` OR short root path `/{tenant-slug}/...`
+   * Root `/` and all reserved SaaS/ERP routes always return `null`.
    */
   public getActiveTenantSlug(): string | null {
     if (this.overrideTenantSlug) return this.overrideTenantSlug;
@@ -156,9 +161,13 @@ class ApiClient {
       if (qTenant && /^[a-z0-9-]+$/i.test(qTenant.trim())) {
         return qTenant.trim().toLowerCase();
       }
-      const match = window.location.pathname.match(/^\/t\/([a-z0-9-]+)/i);
-      if (match && match[1]) {
-        return match[1].toLowerCase();
+      const baseUrl =
+        typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL
+          ? String(import.meta.env.BASE_URL)
+          : '/';
+      const parsed = parseTenantPathFromPathname(window.location.pathname, baseUrl);
+      if (parsed.slug) {
+        return parsed.slug;
       }
     } catch {}
     return null;
@@ -3782,7 +3791,20 @@ class ApiClient {
     return await this.handleResponse(res);
   }
 
-  async createSaasTenant(payload: any): Promise<{ data: TenantRecord; subscription: EffectiveSubscriptionInfo; invoice: SaasInvoice; message?: string }> {
+  async checkSaasTenantSlug(params: {
+    slug?: string;
+    name?: string;
+    excludeTenantId?: string;
+  }): Promise<SlugAvailabilityResult> {
+    const qs = new URLSearchParams();
+    if (params.slug) qs.set('slug', params.slug);
+    if (params.name) qs.set('name', params.name);
+    if (params.excludeTenantId) qs.set('excludeTenantId', params.excludeTenantId);
+    const res = await this.saasRequest(`/tenants/check-slug?${qs.toString()}`);
+    return await this.handleResponse(res);
+  }
+
+  async createSaasTenant(payload: any): Promise<{ data: TenantRecord; subscription: EffectiveSubscriptionInfo; invoice: SaasInvoice; tenantUrl?: string; message?: string }> {
     const res = await this.saasRequest('/tenants', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -3791,13 +3813,25 @@ class ApiClient {
     return await this.parseJsonStrict(res, 'Failed to provision tenant');
   }
 
-  async updateSaasTenant(id: string, payload: Partial<TenantRecord>): Promise<TenantRecord> {
+  async updateSaasTenant(id: string, payload: Partial<TenantRecord> & { confirmSlugChange?: boolean }): Promise<TenantRecord> {
     const res = await this.saasRequest(`/tenants/${encodeURIComponent(id)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload)
     });
     return await this.handleResponse(res);
+  }
+
+  async changeSaasTenantSlug(
+    id: string,
+    payload: { subdomain: string; confirmSlugChange: true }
+  ): Promise<{ data: TenantRecord; previousSlug: string; newSlug: string; tenantUrl: string; message?: string }> {
+    const res = await this.saasRequest(`/tenants/${encodeURIComponent(id)}/slug`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to update tenant URL slug');
   }
 
   async updateSaasTenantStatus(id: string, status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED', reason?: string): Promise<TenantRecord> {

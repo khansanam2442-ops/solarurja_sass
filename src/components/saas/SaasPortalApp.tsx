@@ -30,9 +30,15 @@ import {
   ArrowUpRight,
   Check,
   Download,
-  Upload
+  Upload,
+  Copy,
+  Share2,
+  Lock,
+  Unlock,
+  Link2
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { isValidTenantSlug, normalizeDomainHost, slugifyCompanyName } from '../../../shared/tenantSlugRules';
 import {
   BillingCycle,
   MODULE_LABELS,
@@ -117,6 +123,12 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [paymentModalInvoice, setPaymentModalInvoice] = useState<SaasInvoice | null>(null);
   const [editingTicket, setEditingTicket] = useState<SaasSupportTicket | null>(null);
   const [backupBusy, setBackupBusy] = useState(false);
+  const [copiedTenantId, setCopiedTenantId] = useState<string | null>(null);
+
+  const cleanMainDomain = useMemo(
+    () => normalizeDomainHost(mainDomain, 'cloud.klyiatechnology.com'),
+    [mainDomain]
+  );
 
   const notify = (text: string, type: 'success' | 'error' | 'info' = 'success') => {
     setToast({ text, type });
@@ -208,19 +220,70 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
     }
   };
 
+  const getCanonicalTenantUrl = (slug: string) => {
+    const cleanSlug = encodeURIComponent(String(slug || '').trim().toLowerCase());
+    return `https://${cleanMainDomain}/${cleanSlug}`;
+  };
+
   const getTenantLaunchUrl = (subdomain: string) => {
-    if (typeof window === 'undefined') return `?tenant=${encodeURIComponent(subdomain)}`;
+    const cleanSlug = encodeURIComponent(String(subdomain || '').trim().toLowerCase());
+    if (typeof window === 'undefined') return `https://${cleanMainDomain}/${cleanSlug}`;
     const host = window.location.hostname.toLowerCase();
-    const cleanMain = String(mainDomain || '')
-      .trim()
-      .toLowerCase()
-      .replace(/^https?:\/\//, '')
-      .split(/[/?#]/)[0]
-      .replace(/:\d+$/, '');
-    if (cleanMain && (host === cleanMain || host === `www.${cleanMain}`)) {
-      return `${window.location.protocol}//${subdomain}.${cleanMain}`;
+    if (host === cleanMainDomain || host === `www.${cleanMainDomain}`) {
+      return `https://${cleanMainDomain}/${cleanSlug}`;
     }
-    return `${window.location.pathname}?tenant=${encodeURIComponent(subdomain)}`;
+    return `${window.location.origin}/${cleanSlug}`;
+  };
+
+  const copyTextToClipboard = async (text: string): Promise<boolean> => {
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch {
+      return false;
+    }
+  };
+
+  const handleCopyTenantUrl = async (tenantId: string, slug: string) => {
+    const url = getCanonicalTenantUrl(slug);
+    const ok = await copyTextToClipboard(url);
+    if (ok) {
+      setCopiedTenantId(tenantId);
+      setTimeout(() => setCopiedTenantId((prev) => (prev === tenantId ? null : prev)), 2200);
+      notify(`Copied URL: ${url}`);
+    } else {
+      notify(`Tenant URL: ${url}`, 'info');
+    }
+  };
+
+  const handleShareTenantUrl = async (tenant: TenantRecord) => {
+    const url = getCanonicalTenantUrl(tenant.subdomain);
+    try {
+      if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        await navigator.share({
+          title: `${tenant.companyName} — Solar Urja ERP`,
+          text: `Open ${tenant.companyName} ERP Workspace:`,
+          url
+        });
+        return;
+      }
+    } catch (err: any) {
+      if (err?.name === 'AbortError') return;
+    }
+    await handleCopyTenantUrl(tenant.id, tenant.subdomain);
   };
 
   const handleRunExpiryScan = async () => {
@@ -367,7 +430,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
           {(
             [
               { id: 'OVERVIEW', label: 'Dashboard Overview', icon: LayoutDashboard },
-              { id: 'TENANTS', label: `Tenants & Subdomains (${tenants.length})`, icon: Building2 },
+              { id: 'TENANTS', label: `Tenants & URLs (${tenants.length})`, icon: Building2 },
               { id: 'PLANS', label: `Plans (${plans.length})`, icon: Layers },
               { id: 'BILLING', label: `Billing & Invoices (${invoices.length})`, icon: CreditCard },
               {
@@ -506,7 +569,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                             <div className="min-w-0">
                               <p className="text-xs font-bold text-slate-900 truncate">{t.companyName}</p>
                               <p className="text-[11px] text-slate-500 font-mono truncate">
-                                {t.subdomain}.{mainDomain} • {t.subscription.planName}
+                                {cleanMainDomain}/{t.subdomain} • {t.subscription.planName}
                               </p>
                             </div>
                             <div className="text-right shrink-0">
@@ -645,18 +708,39 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                             </span>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
-                            <a
-                              href={getTenantLaunchUrl(tenant.subdomain)}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 font-mono font-bold text-amber-700 hover:underline"
-                            >
-                              <span>
-                                {tenant.subdomain}.{mainDomain}
-                              </span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs text-slate-600">
+                            <div className="inline-flex items-center gap-1.5 bg-amber-50 border border-amber-200/80 rounded-lg px-2.5 py-1">
+                              <Link2 className="w-3 h-3 text-amber-700 shrink-0" />
+                              <a
+                                href={getTenantLaunchUrl(tenant.subdomain)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 font-mono font-bold text-amber-800 hover:underline"
+                              >
+                                <span>{cleanMainDomain}/{tenant.subdomain}</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyTenantUrl(tenant.id, tenant.subdomain)}
+                                className="p-1 rounded hover:bg-amber-200/60 text-amber-800 cursor-pointer"
+                                title={`Copy ${getCanonicalTenantUrl(tenant.subdomain)}`}
+                              >
+                                {copiedTenantId === tenant.id ? (
+                                  <Check className="w-3.5 h-3.5 text-emerald-700" />
+                                ) : (
+                                  <Copy className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleShareTenantUrl(tenant)}
+                                className="p-1 rounded hover:bg-amber-200/60 text-amber-800 cursor-pointer"
+                                title="Share tenant workspace URL"
+                              >
+                                <Share2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                             <span>Owner: {tenant.ownerName} ({tenant.ownerEmail})</span>
                             <span>
                               Plan: <strong className="text-slate-900">{sub.planName}</strong> • Ends{' '}
@@ -1225,6 +1309,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       {editingTenant && (
         <EditTenantModal
           tenant={editingTenant}
+          mainDomain={cleanMainDomain}
           onClose={() => setEditingTenant(null)}
           onSaved={async () => {
             setEditingTenant(null);
@@ -1315,6 +1400,34 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
               <div className="py-12 text-center text-xs text-slate-400">Loading tenant workspace telemetry...</div>
             ) : (
               <div className="space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded-xl p-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] font-bold uppercase tracking-wider text-amber-800">Workspace URL</p>
+                    <p className="font-mono font-bold text-slate-900 truncate mt-0.5">
+                      {getCanonicalTenantUrl(detailData.subdomain)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyTenantUrl(detailData.id, detailData.subdomain)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white hover:bg-amber-100 border border-amber-200 text-amber-900 text-[11px] font-bold cursor-pointer"
+                    >
+                      {copiedTenantId === detailData.id ? <Check className="w-3.5 h-3.5 text-emerald-700" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedTenantId === detailData.id ? 'Copied' : 'Copy URL'}</span>
+                    </button>
+                    <a
+                      href={getTenantLaunchUrl(detailData.subdomain)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold"
+                    >
+                      <span>Open ERP</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   <div className="bg-slate-50 p-3 rounded-xl border border-slate-100">
                     <p className="text-slate-400 font-semibold">Tenant ID</p>
@@ -1440,8 +1553,16 @@ const CreateTenantModal: React.FC<{
   onCreated: (msg: string) => void;
   onError: (msg: string) => void;
 }> = ({ plans, mainDomain, onClose, onCreated, onError }) => {
+  const cleanMain = normalizeDomainHost(mainDomain, 'cloud.klyiatechnology.com');
   const [companyName, setCompanyName] = useState('');
   const [subdomain, setSubdomain] = useState('');
+  const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
+  const [slugCheck, setSlugCheck] = useState<{
+    checking: boolean;
+    available?: boolean;
+    reason?: string;
+    suggestedSlug?: string;
+  }>({ checking: false });
   const [ownerName, setOwnerName] = useState('');
   const [ownerEmail, setOwnerEmail] = useState('');
   const [ownerPhone, setOwnerPhone] = useState('');
@@ -1457,15 +1578,39 @@ const CreateTenantModal: React.FC<{
 
   const handleCompanyChange = (val: string) => {
     setCompanyName(val);
-    if (!subdomain) {
-      const slug = val
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 28);
-      setSubdomain(slug);
+    if (!slugManuallyEdited) {
+      setSubdomain(val.trim() ? slugifyCompanyName(val) : '');
     }
   };
+
+  useEffect(() => {
+    const clean = subdomain.trim().toLowerCase();
+    if (!clean) {
+      setSlugCheck({ checking: false });
+      return;
+    }
+    let cancelled = false;
+    setSlugCheck((prev) => ({ ...prev, checking: true }));
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiClient.checkSaasTenantSlug({ slug: clean, name: companyName });
+        if (!cancelled) {
+          setSlugCheck({
+            checking: false,
+            available: res.valid && res.available,
+            reason: res.reason,
+            suggestedSlug: res.suggestedSlug
+          });
+        }
+      } catch {
+        if (!cancelled) setSlugCheck({ checking: false });
+      }
+    }, 260);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [subdomain, companyName]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1473,7 +1618,7 @@ const CreateTenantModal: React.FC<{
     try {
       const res = await apiClient.createSaasTenant({
         companyName,
-        subdomain,
+        subdomain: subdomain.trim().toLowerCase() || undefined,
         ownerName,
         ownerEmail,
         ownerPhone,
@@ -1484,7 +1629,8 @@ const CreateTenantModal: React.FC<{
         markPaid,
         paymentMode
       });
-      onCreated(res.message || `Provisioned ${companyName} at ${subdomain}.${mainDomain}`);
+      const finalUrl = res.tenantUrl || `https://${cleanMain}/${res.data?.subdomain || subdomain}`;
+      onCreated(res.message || `Provisioned ${companyName} at ${finalUrl}`);
     } catch (err: any) {
       onError(err.message || 'Failed to provision tenant.');
     } finally {
@@ -1512,22 +1658,61 @@ const CreateTenantModal: React.FC<{
               required
               value={companyName}
               onChange={(e) => handleCompanyChange(e.target.value)}
-              placeholder="e.g. SunPower EPC Solutions"
+              placeholder="e.g. Rejoy Solar Pvt. Ltd."
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
           <div>
-            <label className="block font-bold text-slate-700 mb-1">ERP Subdomain *</label>
+            <div className="flex items-center justify-between mb-1">
+              <label className="font-bold text-slate-700">Tenant URL Slug *</label>
+              {slugManuallyEdited && companyName.trim() && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSlugManuallyEdited(false);
+                    setSubdomain(slugifyCompanyName(companyName));
+                  }}
+                  className="text-[10px] font-bold text-amber-700 hover:underline cursor-pointer"
+                >
+                  Auto-generate
+                </button>
+              )}
+            </div>
             <input
               required
               value={subdomain}
-              onChange={(e) => setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''))}
-              placeholder="sunpower"
+              onChange={(e) => {
+                setSlugManuallyEdited(true);
+                setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+              }}
+              placeholder="rejoy-solar"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
             />
-            <p className="text-[10px] text-amber-700 mt-0.5 font-mono">
-              https://{subdomain || 'client'}.{mainDomain}
+            <p className="text-[10px] text-amber-700 mt-0.5 font-mono truncate">
+              https://{cleanMain}/{subdomain || 'company-slug'}
             </p>
+            {subdomain && !slugCheck.checking && slugCheck.available === true && (
+              <p className="text-[10px] text-emerald-700 font-semibold mt-0.5">
+                Slug available
+              </p>
+            )}
+            {subdomain && !slugCheck.checking && slugCheck.available === false && (
+              <div className="text-[10px] text-rose-600 font-semibold mt-0.5 space-y-0.5">
+                <p>{slugCheck.reason || 'Slug unavailable or reserved.'}</p>
+                {slugCheck.suggestedSlug && slugCheck.suggestedSlug !== subdomain && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSlugManuallyEdited(true);
+                      setSubdomain(slugCheck.suggestedSlug!);
+                    }}
+                    className="text-amber-700 underline font-mono cursor-pointer"
+                  >
+                    Use /{slugCheck.suggestedSlug}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           <div>
@@ -1547,7 +1732,7 @@ const CreateTenantModal: React.FC<{
               required
               value={ownerEmail}
               onChange={(e) => setOwnerEmail(e.target.value)}
-              placeholder="admin@sunpower.com"
+              placeholder="admin@company.com"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -1557,10 +1742,10 @@ const CreateTenantModal: React.FC<{
             <input
               type="password"
               required
-              minLength={6}
+              minLength={8}
               value={adminPassword}
               onChange={(e) => setAdminPassword(e.target.value)}
-              placeholder="Minimum 6 characters"
+              placeholder="Minimum 8 characters"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -1640,7 +1825,7 @@ const CreateTenantModal: React.FC<{
           </button>
           <button
             type="submit"
-            disabled={submitting}
+            disabled={submitting || (subdomain.length > 0 && slugCheck.available === false)}
             className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
           >
             {submitting ? 'Provisioning...' : 'Provision Tenant Workspace'}
@@ -1653,10 +1838,12 @@ const CreateTenantModal: React.FC<{
 
 const EditTenantModal: React.FC<{
   tenant: TenantRecord;
+  mainDomain: string;
   onClose: () => void;
   onSaved: () => void;
   onError: (msg: string) => void;
-}> = ({ tenant, onClose, onSaved, onError }) => {
+}> = ({ tenant, mainDomain, onClose, onSaved, onError }) => {
+  const cleanMain = normalizeDomainHost(mainDomain, 'cloud.klyiatechnology.com');
   const [companyName, setCompanyName] = useState(tenant.companyName);
   const [ownerName, setOwnerName] = useState(tenant.ownerName);
   const [ownerPhone, setOwnerPhone] = useState(tenant.ownerPhone);
@@ -1670,10 +1857,59 @@ const EditTenantModal: React.FC<{
       ? String(tenant.storageLimitMbOverride)
       : ''
   );
+  const [unlockSlugEdit, setUnlockSlugEdit] = useState(false);
+  const [nextSlug, setNextSlug] = useState(tenant.subdomain);
+  const [confirmSlugChange, setConfirmSlugChange] = useState(false);
+  const [slugCheck, setSlugCheck] = useState<{ checking: boolean; available?: boolean; reason?: string }>({
+    checking: false
+  });
   const [saving, setSaving] = useState(false);
+
+  const normalizedNextSlug = nextSlug.trim().toLowerCase();
+  const slugChanged = unlockSlugEdit && normalizedNextSlug !== tenant.subdomain.toLowerCase();
+
+  useEffect(() => {
+    if (!unlockSlugEdit || !slugChanged || !normalizedNextSlug) {
+      setSlugCheck({ checking: false });
+      return;
+    }
+    let cancelled = false;
+    setSlugCheck({ checking: true });
+    const timer = setTimeout(async () => {
+      try {
+        const res = await apiClient.checkSaasTenantSlug({
+          slug: normalizedNextSlug,
+          excludeTenantId: tenant.id
+        });
+        if (!cancelled) {
+          setSlugCheck({
+            checking: false,
+            available: res.valid && res.available,
+            reason: res.reason
+          });
+        }
+      } catch {
+        if (!cancelled) setSlugCheck({ checking: false });
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [unlockSlugEdit, slugChanged, normalizedNextSlug, tenant.id]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (slugChanged) {
+      if (!isValidTenantSlug(normalizedNextSlug)) {
+        onError('New tenant URL slug must be 3–50 lowercase alphanumeric/hyphen characters and cannot use a reserved platform route.');
+        return;
+      }
+      if (!confirmSlugChange) {
+        onError('Please confirm controlled slug change before saving a modified workspace URL.');
+        return;
+      }
+    }
     setSaving(true);
     try {
       await apiClient.updateSaasTenant(tenant.id, {
@@ -1683,7 +1919,8 @@ const EditTenantModal: React.FC<{
         gstNumber,
         address,
         userLimitOverride: userLimitOverride ? Number(userLimitOverride) : null,
-        storageLimitMbOverride: storageLimitMbOverride ? Number(storageLimitMbOverride) : null
+        storageLimitMbOverride: storageLimitMbOverride ? Number(storageLimitMbOverride) : null,
+        ...(slugChanged ? { subdomain: normalizedNextSlug, confirmSlugChange: true } : {})
       });
       onSaved();
     } catch (err: any) {
@@ -1694,14 +1931,72 @@ const EditTenantModal: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs">
-      <form onSubmit={handleSubmit} className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto">
+      <form onSubmit={handleSubmit} className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs my-6">
         <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 className="text-base font-black text-slate-900">Edit Tenant: {tenant.subdomain}</h3>
+          <h3 className="text-base font-black text-slate-900">Edit Tenant: /{tenant.subdomain}</h3>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
+
+        {/* Controlled Slug Immutability Box */}
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 font-bold text-slate-800">
+              {unlockSlugEdit ? <Unlock className="w-3.5 h-3.5 text-amber-600" /> : <Lock className="w-3.5 h-3.5 text-slate-500" />}
+              <span>Workspace URL Slug ({unlockSlugEdit ? 'Unlocked' : 'Immutable by Default'})</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setUnlockSlugEdit((v) => !v);
+                setNextSlug(tenant.subdomain);
+                setConfirmSlugChange(false);
+              }}
+              className="text-[11px] font-bold text-amber-700 hover:underline cursor-pointer"
+            >
+              {unlockSlugEdit ? 'Lock Slug' : 'Controlled Rename'}
+            </button>
+          </div>
+          {!unlockSlugEdit ? (
+            <p className="font-mono text-[11px] text-slate-600">
+              https://{cleanMain}/{tenant.subdomain}
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <input
+                value={nextSlug}
+                onChange={(e) => {
+                  setNextSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                  setConfirmSlugChange(false);
+                }}
+                className="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl font-mono"
+              />
+              <p className="font-mono text-[10px] text-amber-700">
+                https://{cleanMain}/{normalizedNextSlug || tenant.subdomain}
+              </p>
+              {slugChanged && !slugCheck.checking && slugCheck.available === false && (
+                <p className="text-[10px] text-rose-600 font-semibold">{slugCheck.reason}</p>
+              )}
+              {slugChanged && (
+                <label className="flex items-start gap-2 text-[11px] text-slate-700 cursor-pointer bg-amber-50/70 p-2 rounded-xl border border-amber-200">
+                  <input
+                    type="checkbox"
+                    checked={confirmSlugChange}
+                    onChange={(e) => setConfirmSlugChange(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    Confirm rename from <strong>/{tenant.subdomain}</strong> to <strong>/{normalizedNextSlug}</strong>.
+                    Existing tenant ID, users, data, and previous bookmark links remain preserved cleanly.
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
             <label className="block font-bold text-slate-700 mb-1">Company Name</label>
@@ -1774,8 +2069,8 @@ const EditTenantModal: React.FC<{
           </button>
           <button
             type="submit"
-            disabled={saving}
-            className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold cursor-pointer"
+            disabled={saving || (slugChanged && (slugCheck.available === false || !confirmSlugChange))}
+            className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
           >
             {saving ? 'Saving...' : 'Save Tenant Changes'}
           </button>

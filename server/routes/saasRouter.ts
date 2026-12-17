@@ -293,6 +293,18 @@ saasRouter.get('/tenants', async (_req: Request, res: Response) => {
   }
 });
 
+saasRouter.get('/tenants/check-slug', async (req: Request, res: Response) => {
+  try {
+    const slug = typeof req.query.slug === 'string' ? req.query.slug : undefined;
+    const companyName = typeof req.query.name === 'string' ? req.query.name : undefined;
+    const excludeTenantId = typeof req.query.excludeTenantId === 'string' ? req.query.excludeTenantId : undefined;
+    const result = await saasService.checkSlugAvailability({ slug, companyName, excludeTenantId });
+    res.json({ success: true, data: result });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to validate tenant URL slug.');
+  }
+});
+
 saasRouter.get('/tenants/:id', async (req: Request, res: Response) => {
   try {
     const tenant = await saasService.getTenantBySubdomainOrId(req.params.id);
@@ -331,12 +343,14 @@ saasRouter.get('/tenants/:id', async (req: Request, res: Response) => {
 saasRouter.post('/tenants', async (req: RequestWithTenant, res: Response) => {
   try {
     const result = await saasService.createTenant(req.body || {}, req.saasOwner);
+    const tenantUrl = `https://${saasService.getMainDomain()}/${result.tenant.subdomain}`;
     res.status(201).json({
       success: true,
       data: result.tenant,
       subscription: result.subscription,
       invoice: result.invoice,
-      message: `Tenant "${result.tenant.companyName}" provisioned at ${result.tenant.subdomain}.${saasService.getMainDomain()}.`
+      tenantUrl,
+      message: `Tenant "${result.tenant.companyName}" provisioned at ${tenantUrl}.`
     });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to provision tenant.');
@@ -349,6 +363,32 @@ saasRouter.put('/tenants/:id', async (req: RequestWithTenant, res: Response) => 
     res.json({ success: true, data: updated, message: 'Tenant account updated.' });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to update tenant account.');
+  }
+});
+
+saasRouter.post('/tenants/:id/slug', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (req.body?.confirmSlugChange !== true) {
+      res.status(400).json({
+        success: false,
+        code: 'CONFIRMATION_REQUIRED',
+        message: 'Controlled slug rename requires confirmSlugChange: true.'
+      });
+      return;
+    }
+    const desiredSlug = String(req.body?.subdomain || req.body?.slug || '').trim().toLowerCase();
+    const renamed = await saasService.changeTenantSlug(req.params.id, desiredSlug, req.saasOwner);
+    const tenantUrl = `https://${saasService.getMainDomain()}/${renamed.newSlug}`;
+    res.json({
+      success: true,
+      data: renamed.tenant,
+      previousSlug: renamed.previousSlug,
+      newSlug: renamed.newSlug,
+      tenantUrl,
+      message: `Tenant URL slug updated to /${renamed.newSlug} (previous /${renamed.previousSlug} preserved as alias).`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to update tenant URL slug.');
   }
 });
 

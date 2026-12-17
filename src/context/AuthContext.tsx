@@ -11,6 +11,7 @@ import type {
   SaasOwner,
   TenantBranding
 } from '../components/saas/SaasTypes';
+import { parseTenantPathFromPathname } from '../../shared/tenantSlugRules';
 
 export interface RoleDefinition {
   role: UserRole;
@@ -625,8 +626,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (typeof window !== 'undefined') {
         const search = window.location.search || '';
-        const tenantPrefixMatch = window.location.pathname.match(/^(\/t\/[a-z0-9-]+)/i);
-        const tenantPrefix = tenantPrefixMatch?.[1] ? tenantPrefixMatch[1].toLowerCase() : '';
+        const parsed = parseTenantPathFromPathname(window.location.pathname, import.meta.env.BASE_URL || '/');
+        const tenantPrefix = parsed.prefix;
         window.history.replaceState(null, '', `${tenantPrefix}/login${search}`);
       }
     } finally {

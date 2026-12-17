@@ -4,6 +4,7 @@ import { storageService } from '../services/storage';
 import { ExportModule } from '../services/exportImport';
 import { ReportCategory } from '../types/reports';
 import type { EmailDispatchType } from '../components/common/EmailDispatchModal';
+import { parseTenantPathFromPathname } from '../../shared/tenantSlugRules';
 
 export type SettingsTab = 'general' | 'subscription' | 'tally' | 'whatsapp' | 'acl' | 'users' | 'email';
 
@@ -125,8 +126,9 @@ interface AppContextType {
 
 const getTenantPathPrefix = (): string => {
   if (typeof window === 'undefined') return '';
-  const match = window.location.pathname.match(/^(\/t\/[a-z0-9-]+)/i);
-  return match?.[1] ? match[1].toLowerCase() : '';
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const parsed = parseTenantPathFromPathname(window.location.pathname, baseUrl);
+  return parsed.prefix;
 };
 
 const withPreservedSearch = (targetPath: string): string => {
@@ -136,15 +138,9 @@ const withPreservedSearch = (targetPath: string): string => {
 };
 
 const getNormalizedPath = (pathname: string): string => {
-  let p = pathname.toLowerCase();
-  // Strip import.meta.env.BASE_URL if set (e.g. /erp/)
-  const baseUrl = (import.meta.env.BASE_URL || '/').toLowerCase().replace(/\/+$/, '');
-  if (baseUrl && baseUrl !== '/' && p.startsWith(baseUrl)) {
-    p = p.slice(baseUrl.length) || '/';
-  }
-  // Strip path-based tenant prefix (/t/<slug>) if active
-  p = p.replace(/^\/t\/[a-z0-9-]+(?=\/|$)/i, '') || '/';
-  return p.replace(/\/+$/, '') || '/';
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const parsed = parseTenantPathFromPathname(pathname, baseUrl);
+  return parsed.strippedPath.toLowerCase().replace(/\/+$/, '') || '/';
 };
 
 const FINANCE_PATH_TO_TAB: Record<string, FinanceTab> = {

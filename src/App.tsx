@@ -15,6 +15,7 @@ import { SaasLoginView } from './components/saas/SaasLoginView';
 import { SaasPortalApp } from './components/saas/SaasPortalApp';
 import { useWorkforcePresence } from './hooks/useWorkforcePresence';
 import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
+import { normalizeDomainHost, parseTenantPathFromPathname } from '../shared/tenantSlugRules';
 
 const DashboardView = React.lazy(() => import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })));
 const CustomerControlCenterView = React.lazy(() =>
@@ -253,18 +254,31 @@ const ProtectedApp: React.FC = () => {
       Boolean(tenantSubscription && !tenantSubscription.accessAllowed);
     if (portalContext && (!portalContext.found || isTenantAccessBlocked)) return;
 
-    const rawPath = window.location.pathname.toLowerCase();
-    const tenantPrefixMatch = rawPath.match(/^(\/t\/[a-z0-9-]+)/i);
-    const tenantPrefix = tenantPrefixMatch?.[1] ? tenantPrefixMatch[1].toLowerCase() : '';
-    const path = (tenantPrefix ? rawPath.slice(tenantPrefix.length) : rawPath) || '/';
+    const parsed = parseTenantPathFromPathname(window.location.pathname, import.meta.env.BASE_URL || '/');
+    let tenantPrefix = parsed.prefix;
+    if (
+      portalContext?.subdomain &&
+      parsed.mode !== 'none' &&
+      parsed.slug &&
+      parsed.slug !== portalContext.subdomain.toLowerCase()
+    ) {
+      tenantPrefix = parsed.mode === 'legacy_prefix' ? `/t/${portalContext.subdomain.toLowerCase()}` : `/${portalContext.subdomain.toLowerCase()}`;
+    }
+    const path = parsed.strippedPath.toLowerCase();
     const search = window.location.search || '';
+
     if (isAuthenticated && currentUser) {
       if (path === '/login' || path.endsWith('/login')) {
         const targetPath = getRoleDefaultPath(currentUser.role);
         window.history.replaceState(null, '', `${tenantPrefix}${targetPath}${search}`);
+      } else if (tenantPrefix !== parsed.prefix) {
+        const cleanRest = parsed.strippedPath === '/' ? '' : parsed.strippedPath;
+        window.history.replaceState(null, '', `${tenantPrefix}${cleanRest}${search}`);
       }
     } else if (!isAuthenticated) {
       if (path !== '/login' && !path.endsWith('/login')) {
+        window.history.replaceState(null, '', `${tenantPrefix}/login${search}`);
+      } else if (tenantPrefix !== parsed.prefix) {
         window.history.replaceState(null, '', `${tenantPrefix}/login${search}`);
       }
     }
@@ -389,24 +403,29 @@ const ProtectedApp: React.FC = () => {
     return <SaasPortalApp owner={saasOwner} mainDomain={mainDomain} onLogout={logoutSaasOwner} />;
   }
 
-  // 2. Unregistered Client Subdomain
+  // 2. Unregistered Client Workspace Slug or Subdomain
   if (portalContext && !portalContext.found) {
+    const cleanMain = normalizeDomainHost(portalContext.mainDomain, 'cloud.klyiatechnology.com');
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const onMainHost = !currentHost || currentHost === cleanMain || currentHost === `www.${cleanMain}` || currentHost === 'localhost' || currentHost === '127.0.0.1';
+    const rootPortalHref = onMainHost ? '/' : `${typeof window !== 'undefined' ? window.location.protocol : 'https:'}//${cleanMain}/`;
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-rose-500/15 text-rose-400 border border-rose-500/30 flex items-center justify-center mx-auto">
             <ShieldAlert className="w-7 h-7" />
           </div>
-          <h1 className="text-xl font-black">Workspace Subdomain Not Found</h1>
+          <h1 className="text-xl font-black">Workspace URL Not Found</h1>
           <p className="text-xs text-slate-400 leading-relaxed">
             No registered Solar Urja ERP tenant workspace exists for{' '}
             <span className="font-mono text-amber-400">
-              {portalContext.requestedSubdomain || 'this subdomain'}
+              /{portalContext.requestedSubdomain || 'this workspace'}
             </span>
             . Contact your SaaS administrator to provision this workspace.
           </p>
           <a
-            href={window.location.pathname}
+            href={rootPortalHref}
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold"
           >
             <ArrowLeft className="w-4 h-4" />
