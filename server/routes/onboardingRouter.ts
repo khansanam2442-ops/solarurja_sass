@@ -66,6 +66,7 @@ function sendOnboardingError(res: Response, err: any, fallback: string, routeLab
   let status: number;
   let code: string;
   let safeMsg: string;
+  let origin: 'RAZORPAY' | 'BACKEND' = 'BACKEND';
 
   if (isGatewayError) {
     status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
@@ -73,6 +74,7 @@ function sendOnboardingError(res: Response, err: any, fallback: string, routeLab
       : 502;
     code = errCode || 'PAYMENT_GATEWAY_ERROR';
     safeMsg = String(err?.safeMessage || fallback);
+    origin = err?.origin === 'RAZORPAY' ? 'RAZORPAY' : 'BACKEND';
   } else if (isDbUnavailable) {
     status = 503;
     code = 'DB_UNAVAILABLE';
@@ -97,14 +99,28 @@ function sendOnboardingError(res: Response, err: any, fallback: string, routeLab
     safeMsg = scrubClientErrorMessage(err, fallback, status);
   }
 
+  const sanitizedGatewayError = isGatewayError && err?.gatewayError && typeof err.gatewayError === 'object'
+    ? {
+        ...(err.gatewayError.code ? { code: String(err.gatewayError.code) } : {}),
+        ...(err.gatewayError.description ? { description: String(err.gatewayError.description) } : {}),
+        ...(err.gatewayError.field ? { field: String(err.gatewayError.field) } : {}),
+        ...(err.gatewayError.reason ? { reason: String(err.gatewayError.reason) } : {}),
+        ...(err.gatewayError.step ? { step: String(err.gatewayError.step) } : {}),
+        ...(err.gatewayError.source ? { source: String(err.gatewayError.source) } : {})
+      }
+    : undefined;
+
+  const hasGatewayDiagnostics = Boolean(sanitizedGatewayError && Object.keys(sanitizedGatewayError).length > 0);
+
   // Log server-side error details securely (never log request bodies, passwords, cookies, secrets, or tokens)
   const logPayload = {
+    origin,
     status,
     code: errCode || code,
     message: err?.sqlMessage || err?.message || fallback,
     ...(isGatewayError && err?.gatewayStatus ? { gatewayStatus: err.gatewayStatus } : {}),
-    ...(isGatewayError && err?.gatewayErrorCode ? { gatewayErrorCode: err.gatewayErrorCode } : {}),
-    ...(isGatewayError && err?.gatewayErrorReason ? { gatewayErrorReason: err.gatewayErrorReason } : {}),
+    ...(hasGatewayDiagnostics ? { gatewayError: sanitizedGatewayError } : {}),
+    ...(isGatewayError && err?.gatewayRequest ? { gatewayRequest: err.gatewayRequest } : {}),
     ...(Array.isArray(err?.failures) ? { failures: err.failures } : {})
   };
   if (status >= 500) {
@@ -115,10 +131,13 @@ function sendOnboardingError(res: Response, err: any, fallback: string, routeLab
 
   res.status(status).json({
     success: false,
+    origin,
     code,
     message: safeMsg,
     error: safeMsg,
-    requestId
+    requestId,
+    ...(isGatewayError && err?.gatewayStatus ? { gatewayStatus: err.gatewayStatus } : {}),
+    ...(hasGatewayDiagnostics ? { diagnostics: sanitizedGatewayError } : {})
   });
 }
 

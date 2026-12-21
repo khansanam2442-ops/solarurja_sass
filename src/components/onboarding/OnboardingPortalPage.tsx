@@ -64,6 +64,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const [unauth, setUnauth] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [errorRefId, setErrorRefId] = useState<string | null>(null);
+  const [errorMeta, setErrorMeta] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showPackagePicker, setShowPackagePicker] = useState(false);
@@ -87,6 +88,18 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const setFormattedError = useCallback((err: any, fallback: string) => {
     setErrorMsg(err?.message || fallback);
     setErrorRefId(err?.requestId ? String(err.requestId) : null);
+    const metaParts: string[] = [];
+    if (err?.origin) metaParts.push(`Source: ${String(err.origin)}`);
+    if (err?.gatewayStatus) metaParts.push(`Gateway HTTP: ${String(err.gatewayStatus)}`);
+    const diag = err?.diagnostics;
+    if (diag && typeof diag === 'object') {
+      if (diag.code) metaParts.push(`Code: ${String(diag.code)}`);
+      if (diag.field) metaParts.push(`Field: ${String(diag.field)}`);
+      if (diag.reason) metaParts.push(`Reason: ${String(diag.reason)}`);
+      if (diag.step) metaParts.push(`Step: ${String(diag.step)}`);
+      if (diag.source) metaParts.push(`Gateway Source: ${String(diag.source)}`);
+    }
+    setErrorMeta(metaParts.length > 0 ? metaParts.join(' • ') : null);
   }, []);
 
   // Quick sign-in if session expired
@@ -146,6 +159,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     const planId = plan.id || plan.code;
     setErrorMsg(null);
     setErrorRefId(null);
+    setErrorMeta(null);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -165,6 +179,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     if (!context?.selectedPlan || busy) return;
     setErrorMsg(null);
     setErrorRefId(null);
+    setErrorMeta(null);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -284,7 +299,18 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
 
       rzp.open();
     } catch (err: any) {
-      if (err?.code === 'IDEMPOTENCY_ORDER_FAILED' || err?.code === 'IDEMPOTENCY_KEY_CONFLICT') {
+      if (
+        [
+          'IDEMPOTENCY_ORDER_FAILED',
+          'IDEMPOTENCY_KEY_CONFLICT',
+          'PAYMENT_GATEWAY_BAD_REQUEST',
+          'PAYMENT_GATEWAY_ORDER_FAILED',
+          'PAYMENT_GATEWAY_INVALID_RESPONSE',
+          'PAYMENT_GATEWAY_RESPONSE_MISMATCH',
+          'PAYMENT_GATEWAY_AUTH_FAILED',
+          'PAYMENT_GATEWAY_FORBIDDEN'
+        ].includes(String(err?.code || ''))
+      ) {
         idempotencyKeyRef.current = null;
       }
       setFormattedError(err, 'Unable to start payment checkout.');
@@ -437,6 +463,11 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
             <div className="space-y-1">
               <p>{errorMsg}</p>
+              {errorMeta && (
+                <p className="text-[11px] font-mono font-normal text-rose-700 break-words">
+                  {errorMeta}
+                </p>
+              )}
               {errorRefId && (
                 <p className="text-[11px] font-mono font-normal text-rose-600">
                   Reference ID: {errorRefId}

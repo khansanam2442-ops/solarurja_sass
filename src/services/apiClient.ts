@@ -202,12 +202,25 @@ class ApiClient {
 
   private buildApiError(
     message: string,
-    opts: { status?: number; code?: string; requestId?: string; category?: ApiErrorCategory; url?: string; method?: string } = {}
+    opts: {
+      status?: number;
+      code?: string;
+      requestId?: string;
+      origin?: string;
+      gatewayStatus?: number;
+      diagnostics?: Record<string, string>;
+      category?: ApiErrorCategory;
+      url?: string;
+      method?: string;
+    } = {}
   ): Error {
     const err = new Error(message);
     (err as any).status = opts.status;
     (err as any).code = opts.code;
     (err as any).requestId = opts.requestId;
+    (err as any).origin = opts.origin;
+    (err as any).gatewayStatus = opts.gatewayStatus;
+    (err as any).diagnostics = opts.diagnostics;
     (err as any).url = opts.url;
     (err as any).method = opts.method;
     (err as any).category = opts.category || (
@@ -490,6 +503,9 @@ class ApiClient {
         status: res.status,
         code: data?.code,
         requestId: data?.requestId || respReqId,
+        origin: typeof data?.origin === 'string' ? data.origin : undefined,
+        gatewayStatus: typeof data?.gatewayStatus === 'number' ? data.gatewayStatus : undefined,
+        diagnostics: data?.diagnostics && typeof data.diagnostics === 'object' ? data.diagnostics : undefined,
         url: res.url || undefined
       });
     }

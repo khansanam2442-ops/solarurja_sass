@@ -3475,8 +3475,8 @@ class SaasService {
       }
 
       const planCurrency = String(plan.currency || 'INR').trim().toUpperCase();
-      if (!/^[A-Z]{3}$/.test(planCurrency)) {
-        throw Object.assign(new Error('Selected subscription package has an invalid currency configuration.'), {
+      if (planCurrency !== 'INR') {
+        throw Object.assign(new Error('Subscription payment currency must be INR for Razorpay checkout.'), {
           statusCode: 400,
           code: 'INVALID_PAYMENT_CURRENCY'
         });
@@ -3570,7 +3570,7 @@ class SaasService {
       }
 
       const orderId = `po-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
-      const orderRef = `SU-ORD-${new Date().getFullYear()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+      const orderRef = `SU-ORD-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase().slice(-6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
       // Free Trial (server-confirmed price === 0): still goes through PENDING_ADMIN_APPROVAL
       if (pricing.totalAmount === 0) {
@@ -3642,19 +3642,78 @@ class SaasService {
       }
 
       // Paid package: create order exclusively server-side with trusted package pricing
-      const gatewayOrder = await paymentGatewayService.createGatewayOrder({
-        amountInr: pricing.totalAmount,
-        currency: planCurrency,
-        receipt: orderRef,
-        notes: {
-          tenantId: tenant.id,
-          companyName: tenant.companyName.slice(0, 80),
-          planId: plan.id,
-          planCode: plan.code,
-          billingCycle: plan.billingCycle,
-          orderRef
+      let gatewayOrder;
+      try {
+        gatewayOrder = await paymentGatewayService.createGatewayOrder({
+          amountInr: pricing.totalAmount,
+          amountSubunits: pricing.totalAmountSubunits,
+          currency: planCurrency,
+          receipt: orderRef,
+          notes: {
+            tenantId: tenant.id,
+            companyName: String(tenant.companyName || '').slice(0, 80),
+            planId: plan.id,
+            planCode: plan.code,
+            billingCycle: plan.billingCycle,
+            orderRef
+          }
+        });
+      } catch (gwErr: any) {
+        const failureReason = String(gwErr?.safeMessage || gwErr?.message || 'Gateway order creation failed').slice(0, 450);
+        const failureMeta = JSON.stringify({
+          origin: gwErr?.origin || 'BACKEND',
+          code: gwErr?.code || 'PAYMENT_GATEWAY_ORDER_FAILED',
+          gatewayStatus: gwErr?.gatewayStatus || null,
+          gatewayError: gwErr?.gatewayError || null,
+          gatewayRequest: gwErr?.gatewayRequest || null
+        });
+        try {
+          await lockConn.query(
+            `INSERT INTO \`saas_payment_orders\`
+             (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
+              \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+              \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`, \`failure_reason\`, \`metadata_json\`)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RAZORPAY', NULL, 'FAILED', ?, ?)`,
+            [
+              orderId,
+              orderRef,
+              cleanIdemp,
+              tenant.id,
+              plan.id,
+              plan.name,
+              plan.billingCycle,
+              plan.durationDays,
+              pricing.subtotal,
+              pricing.gstRate,
+              pricing.gstAmount,
+              pricing.totalAmount,
+              planCurrency,
+              failureReason,
+              failureMeta
+            ]
+          );
+        } catch (persistErr: any) {
+          if (String(persistErr?.code || '').toUpperCase() !== 'ER_DUP_ENTRY') {
+            console.warn('[Payment Order] Could not persist failed gateway attempt:', persistErr?.message || persistErr);
+          }
         }
-      });
+        await this.appendAuditLog({
+          actorScope: 'TENANT_USER',
+          actorId: tenant.id,
+          actorEmail: actorEmail || tenant.ownerEmail,
+          tenantId: tenant.id,
+          action: 'ORG_PAYMENT_ORDER_FAILED',
+          resource: 'saas_payment_orders',
+          details: {
+            orderRef,
+            origin: gwErr?.origin || 'BACKEND',
+            code: gwErr?.code || 'PAYMENT_GATEWAY_ORDER_FAILED',
+            gatewayStatus: gwErr?.gatewayStatus || null,
+            gatewayError: gwErr?.gatewayError || null
+          }
+        }).catch(() => {});
+        throw gwErr;
+      }
 
       const orderMetadata = JSON.stringify({
         gatewayMode: gatewayOrder.mode,
