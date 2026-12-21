@@ -3,6 +3,8 @@ import { Search, Calendar, Filter, RotateCcw, Download, Printer, X, Warehouse as
 import { ReportCategoryMeta, ReportFilterState } from '../../types/reports';
 import { Warehouse } from '../../types/solar';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
+import { canExportReportsForContext } from '../../../shared/reportCatalog';
 
 interface ReportFilterBarProps {
   filters: ReportFilterState;
@@ -36,6 +38,12 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
   warehouses = []
 }) => {
   const { settings } = useApp();
+  const { tenantSubscription, isAdmin, hasPermission } = useAuth();
+  const canExportCsv = canExportReportsForContext({
+    enabledModules: tenantSubscription?.limits?.enabledModules || [],
+    isAdmin,
+    hasPermission
+  });
   const isFiltered = Boolean(
     filters.fromDate ||
     filters.toDate ||
@@ -150,14 +158,23 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
             <span>Print</span>
           </button>
 
-          <button
-            onClick={onExportCSV}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-600 rounded-xl transition-all shadow-2xs"
-            title="Export filtered records as CSV"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export CSV</span>
-          </button>
+          {canExportCsv ? (
+            <button
+              onClick={onExportCSV}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-600 rounded-xl transition-all shadow-2xs"
+              title="Export filtered records as CSV"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export CSV</span>
+            </button>
+          ) : (
+            <span
+              className="text-[11px] text-slate-400 px-2"
+              title="CSV export requires the Enterprise plan with Data Export enabled"
+            >
+              Export locked
+            </span>
+          )}
         </div>
       </div>
 

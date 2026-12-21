@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect } from 'react';
+import { BarChart3, Lock } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
@@ -7,20 +8,11 @@ import { useModuleData } from '../../hooks/useModuleData';
 import { AccountingWorkspace } from '../../types/solar';
 import { ReportCategory, REPORT_CATEGORIES, ReportFilterState } from '../../types/reports';
 import {
-  BarChart3,
-  TrendingUp,
-  FileSpreadsheet,
-  Receipt,
-  ShoppingCart,
-  Boxes,
-  Users,
-  Building2,
-  DollarSign,
-  Wallet,
-  CalendarCheck,
-  Target,
-  Sun
-} from 'lucide-react';
+  REPORT_GROUP_ORDER,
+  canExportReportsForContext,
+  getAuthorizedReports,
+  getReportDefinition
+} from '../../../shared/reportCatalog';
 
 import { SalesReport } from '../reports/SalesReport';
 import { PurchaseReport } from '../reports/PurchaseReport';
@@ -33,16 +25,55 @@ import { PayrollReport } from '../reports/PayrollReport';
 import { MonthlyAttendanceReport } from '../reports/MonthlyAttendanceReport';
 import { LeadsReport } from '../reports/LeadsReport';
 import { ProjectReport } from '../reports/ProjectReport';
+import { DynamicApiReport } from '../reports/DynamicApiReport';
 
 export const ReportsView: React.FC = () => {
   const { showToast, refreshTrigger, activeReportCategory, setActiveReportCategory } = useApp();
-  const { hasPermission } = useAuth();
+  const {
+    currentRole,
+    isAdmin,
+    isCustomer,
+    hasPermission,
+    tenantSubscription
+  } = useAuth();
 
-  const allowedCategories = REPORT_CATEGORIES.filter(cat => hasPermission(`reports.${cat.id}`));
+  const enabledModules = tenantSubscription?.limits?.enabledModules || [];
+  const planName = tenantSubscription?.planName || 'Subscription';
+
+  const authorizedDefs = useMemo(
+    () =>
+      getAuthorizedReports({
+        enabledModules,
+        planCode: tenantSubscription?.planCode,
+        role: currentRole,
+        isAdmin,
+        isCustomer,
+        hasPermission
+      }),
+    [enabledModules.join(','), tenantSubscription?.planCode, currentRole, isAdmin, isCustomer, hasPermission]
+  );
+
+  const canExport = useMemo(
+    () =>
+      canExportReportsForContext({
+        enabledModules,
+        isAdmin,
+        hasPermission
+      }),
+    [enabledModules.join(','), isAdmin, hasPermission]
+  );
+
+  const allowedCategories = useMemo(
+    () => REPORT_CATEGORIES.filter((cat) => authorizedDefs.some((d) => d.id === cat.id)),
+    [authorizedDefs]
+  );
+
   const effectiveCategory: ReportCategory | null =
-    allowedCategories.find(c => c.id === activeReportCategory)?.id ||
+    allowedCategories.find((c) => c.id === activeReportCategory)?.id ||
     allowedCategories[0]?.id ||
     null;
+
+  const activeDef = effectiveCategory ? getReportDefinition(effectiveCategory) : undefined;
 
   useEffect(() => {
     if (effectiveCategory && effectiveCategory !== activeReportCategory) {
@@ -50,7 +81,6 @@ export const ReportsView: React.FC = () => {
     }
   }, [effectiveCategory, activeReportCategory, setActiveReportCategory]);
 
-  // Consistent filter state across reporting center
   const [filters, setFilters] = useState<ReportFilterState>({
     fromDate: '',
     toDate: '',
@@ -59,7 +89,7 @@ export const ReportsView: React.FC = () => {
   });
 
   const handleFilterChange = (updated: Partial<ReportFilterState>) => {
-    setFilters(prev => ({ ...prev, ...updated }));
+    setFilters((prev) => ({ ...prev, ...updated }));
   };
 
   const handleFilterReset = () => {
@@ -72,55 +102,37 @@ export const ReportsView: React.FC = () => {
     showToast('Filters reset to default', 'info');
   };
 
-  // Change active category and reset status filter to ALL to prevent mismatched filters
   const handleSelectCategory = (cat: ReportCategory) => {
     setActiveReportCategory(cat);
-    setFilters(prev => ({ ...prev, status: 'ALL' }));
+    setFilters((prev) => ({ ...prev, status: 'ALL' }));
   };
 
+  // Strictly load ONLY collections required by the active entitled legacy report component
+  const reportCollections = useMemo(() => {
+    if (!activeDef || activeDef.dataSource !== 'LEGACY_COMPONENT') return [];
+    return activeDef.requiredCollections;
+  }, [activeDef?.id, activeDef?.dataSource]);
+
+  const { revision } = useModuleData(reportCollections);
   const [localSyncCounter, setLocalSyncCounter] = useState(0);
   const [accountingData, setAccountingData] = useState<Pick<AccountingWorkspace, 'vendorBills' | 'vendorPayments'>>({
     vendorBills: [],
     vendorPayments: []
   });
 
-  const reportCollections = useMemo(() => {
-    const base = ['sales_invoices', 'purchase_orders', 'customers', 'projects'];
-    switch (effectiveCategory) {
-      case 'product_stock':
-        return [...base, 'products'];
-      case 'customer_ledger':
-        return [...base, 'payments', 'sales_returns'];
-      case 'vendor_ledger':
-        return [...base, 'vendors', 'purchase_returns', 'vendor_sales_invoices'];
-      case 'income_summary':
-        return [...base, 'payments'];
-      case 'expense_summary':
-        return [...base, 'expenses'];
-      case 'payroll':
-        return [...base, 'payslips', 'employees'];
-      case 'monthly_attendance':
-        return [...base, 'attendance', 'employees'];
-      case 'leads':
-        return [...base, 'leads'];
-      default:
-        return base;
-    }
-  }, [effectiveCategory]);
-
-  const { revision } = useModuleData(reportCollections);
-
   useEffect(() => {
-    const handleStorageUpdate = () => setLocalSyncCounter(c => c + 1);
+    if (!activeDef || activeDef.dataSource !== 'LEGACY_COMPONENT') return;
+    const handleStorageUpdate = () => setLocalSyncCounter((c) => c + 1);
     window.addEventListener('solarpulse_storage_updated', handleStorageUpdate);
     return () => window.removeEventListener('solarpulse_storage_updated', handleStorageUpdate);
-  }, []);
+  }, [activeDef?.id, activeDef?.dataSource]);
 
   useEffect(() => {
-    if (effectiveCategory !== 'vendor_ledger') return;
+    if (effectiveCategory !== 'vendor_ledger' || !enabledModules.includes('finance')) return;
     let cancelled = false;
-    apiClient.getAccountingWorkspace()
-      .then(ws => {
+    apiClient
+      .getAccountingWorkspace()
+      .then((ws) => {
         if (cancelled || !ws) return;
         setAccountingData({
           vendorBills: Array.isArray(ws.vendorBills) ? ws.vendorBills : [],
@@ -131,270 +143,289 @@ export const ReportsView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [effectiveCategory]);
+  }, [effectiveCategory, enabledModules.join(',')]);
 
-  // Data fetching from central storageService
-  const salesInvoices = useMemo(() => storageService.getSalesInvoices(), [refreshTrigger, localSyncCounter, revision]);
-  const purchaseOrders = useMemo(() => storageService.getPurchaseOrders(), [refreshTrigger, localSyncCounter, revision]);
-  const products = useMemo(() => storageService.getProducts(), [refreshTrigger, localSyncCounter, revision]);
-  const customers = useMemo(() => storageService.getCustomers(), [refreshTrigger, localSyncCounter, revision]);
-  const vendors = useMemo(() => storageService.getVendors(), [refreshTrigger, localSyncCounter, revision]);
-  const payments = useMemo(() => storageService.getPayments(), [refreshTrigger, localSyncCounter, revision]);
-  const expenses = useMemo(() => storageService.getExpenses(), [refreshTrigger, localSyncCounter, revision]);
-  const payslips = useMemo(() => storageService.getPayslips(), [refreshTrigger, localSyncCounter, revision]);
-  const attendance = useMemo(() => storageService.getAttendance(), [refreshTrigger, localSyncCounter, revision]);
-  const employees = useMemo(() => storageService.getEmployees(), [refreshTrigger, localSyncCounter, revision]);
-  const leads = useMemo(() => storageService.getLeads(), [refreshTrigger, localSyncCounter, revision]);
-  const projects = useMemo(() => storageService.getProjects(), [refreshTrigger, localSyncCounter, revision]);
-  const salesReturns = useMemo(() => storageService.getSalesReturns(), [refreshTrigger, localSyncCounter, revision]);
-  const purchaseReturns = useMemo(() => storageService.getPurchaseReturns(), [refreshTrigger, localSyncCounter, revision]);
-  const vendorSalesInvoices = useMemo(() => storageService.getVendorSalesInvoices(), [refreshTrigger, localSyncCounter, revision]);
+  const needs = (col: string) => reportCollections.includes(col);
 
-  const currentMeta = useMemo(() => {
-    return (
-      allowedCategories.find(c => c.id === effectiveCategory) ||
-      REPORT_CATEGORIES.find(c => c.id === activeReportCategory) ||
-      REPORT_CATEGORIES[0]
-    );
-  }, [allowedCategories, effectiveCategory, activeReportCategory]);
+  const salesInvoices = useMemo(
+    () => (needs('sales_invoices') ? storageService.getSalesInvoices() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const purchaseOrders = useMemo(
+    () => (needs('purchase_orders') ? storageService.getPurchaseOrders() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const products = useMemo(
+    () => (needs('products') ? storageService.getProducts() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const customers = useMemo(
+    () => (needs('customers') ? storageService.getCustomers() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const vendors = useMemo(
+    () => (needs('vendors') ? storageService.getVendors() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const payments = useMemo(
+    () => (needs('payments') ? storageService.getPayments() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const expenses = useMemo(
+    () => (needs('expenses') ? storageService.getExpenses() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const payslips = useMemo(
+    () => (needs('payslips') ? storageService.getPayslips() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const attendance = useMemo(
+    () => (needs('attendance') ? storageService.getAttendance() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const employees = useMemo(
+    () => (needs('employees') ? storageService.getEmployees() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const leads = useMemo(
+    () => (needs('leads') ? storageService.getLeads() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const projects = useMemo(
+    () => (needs('projects') ? storageService.getProjects() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const salesReturns = useMemo(
+    () => (needs('sales_returns') ? storageService.getSalesReturns() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const purchaseReturns = useMemo(
+    () => (needs('purchase_returns') ? storageService.getPurchaseReturns() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
+  const vendorSalesInvoices = useMemo(
+    () => (needs('vendor_sales_invoices') ? storageService.getVendorSalesInvoices() : []),
+    [refreshTrigger, localSyncCounter, revision, effectiveCategory]
+  );
 
-  const getCategoryIcon = (id: ReportCategory) => {
-    switch (id) {
-      case 'sales':
-        return <DollarSign className="w-3.5 h-3.5" />;
-      case 'purchase':
-        return <ShoppingCart className="w-3.5 h-3.5" />;
-      case 'product_stock':
-        return <Boxes className="w-3.5 h-3.5" />;
-      case 'customer_ledger':
-        return <Users className="w-3.5 h-3.5" />;
-      case 'vendor_ledger':
-        return <Building2 className="w-3.5 h-3.5" />;
-      case 'income_summary':
-        return <TrendingUp className="w-3.5 h-3.5" />;
-      case 'expense_summary':
-        return <Receipt className="w-3.5 h-3.5" />;
-      case 'payroll':
-        return <Wallet className="w-3.5 h-3.5" />;
-      case 'monthly_attendance':
-        return <CalendarCheck className="w-3.5 h-3.5" />;
-      case 'leads':
-        return <Target className="w-3.5 h-3.5" />;
-      case 'projects':
-        return <Sun className="w-3.5 h-3.5" />;
-      default:
-        return <FileSpreadsheet className="w-3.5 h-3.5" />;
-    }
-  };
+  const currentMeta = allowedCategories.find((c) => c.id === effectiveCategory) || null;
 
   return (
-    <div className="space-y-6 animate-in fade-in duration-150">
-      {/* Top Header Card */}
-      <div className="bg-white rounded-2xl p-5 sm:p-6 border border-slate-200/80 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-6">
+      {/* Header Bar */}
+      <div className="border-b border-slate-200 pb-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md flex items-center gap-1.5">
-              <BarChart3 className="w-3.5 h-3.5" />
-              <span>Reporting Center</span>
-            </span>
-            <span className="text-xs text-slate-400">•</span>
-            <span className="text-xs text-slate-500 font-medium">{currentMeta.label}</span>
-          </div>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-1.5">
-            {currentMeta.label}
+          <p className="text-xs font-medium text-slate-500">
+            Reports · {planName} Plan · {currentRole} · {allowedCategories.length} available
+            {canExport ? ' · CSV export enabled' : ' · Export requires Enterprise'}
+          </p>
+          <h1 className="text-2xl font-semibold text-slate-900 tracking-tight mt-1">
+            {currentMeta ? currentMeta.label : 'Reporting Center'}
           </h1>
-          <p className="text-xs text-slate-500 mt-1 max-w-2xl">{currentMeta.description}</p>
-        </div>
-
-        {/* Global summary count badges */}
-        <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
-          <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-            <span className="text-slate-400 font-medium">Invoices: </span>
-            <span className="font-bold text-slate-900">{salesInvoices.length}</span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-            <span className="text-slate-400 font-medium">POs: </span>
-            <span className="font-bold text-slate-900">{purchaseOrders.length}</span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-            <span className="text-slate-400 font-medium">Clients: </span>
-            <span className="font-bold text-slate-900">{customers.length}</span>
-          </div>
-          <div className="px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-xl text-xs">
-            <span className="text-slate-400 font-medium">Projects: </span>
-            <span className="font-bold text-slate-900">{projects.length}</span>
-          </div>
+          <p className="text-xs text-slate-500 mt-1 max-w-2xl">
+            {currentMeta
+              ? currentMeta.description
+              : 'Access operational and analytical reports included in your active subscription and role permissions.'}
+          </p>
         </div>
       </div>
 
-      {/* Permitted Reports Navigation Pill Bar */}
-      {allowedCategories.length === 0 ? (
-        <div className="bg-white rounded-2xl p-10 text-center border border-slate-200/80 shadow-2xs">
-          <BarChart3 className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-          <h3 className="text-sm font-bold text-slate-900">No Report Categories Permitted</h3>
+      {allowedCategories.length === 0 || !effectiveCategory || !currentMeta || !activeDef ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
+          <div className="w-10 h-10 rounded-full bg-slate-100 flex items-center justify-center mx-auto mb-3">
+            {tenantSubscription ? (
+              <Lock className="w-5 h-5 text-slate-400" />
+            ) : (
+              <BarChart3 className="w-5 h-5 text-slate-400" />
+            )}
+          </div>
+          <h3 className="text-sm font-semibold text-slate-900">No Reports Available</h3>
           <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-            Your current role has general reporting visibility, but no individual report categories are enabled in Role-Based Access Control.
+            Your active subscription plan and role permissions do not currently grant access to any report categories. Contact your workspace administrator to review entitlements.
           </p>
         </div>
       ) : (
         <>
-          <div className="bg-white rounded-2xl p-2 border border-slate-200/80 shadow-2xs overflow-x-auto">
-            <div className="flex items-center gap-1 min-w-max">
-              {allowedCategories.map(cat => {
-                const isActive = effectiveCategory === cat.id;
+          {/* Grouped Authorized Report Navigation */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3 overflow-x-auto">
+            <div className="flex items-center gap-4 min-w-max">
+              {REPORT_GROUP_ORDER.map((group) => {
+                const groupItems = allowedCategories.filter((c) => c.group === group);
+                if (groupItems.length === 0) return null;
                 return (
-                  <button
-                    key={cat.id}
-                    onClick={() => handleSelectCategory(cat.id)}
-                    className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap ${
-                      isActive
-                        ? 'bg-amber-500 text-white shadow-xs'
-                        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
-                    }`}
-                  >
-                    {getCategoryIcon(cat.id)}
-                    <span>{cat.label}</span>
-                  </button>
+                  <div key={group} className="flex items-center gap-1 pr-4 border-r border-slate-100 last:border-r-0 last:pr-0">
+                    <span className="text-[10px] font-medium text-slate-400 uppercase tracking-wider mr-1.5 whitespace-nowrap">
+                      {group}
+                    </span>
+                    {groupItems.map((cat) => {
+                      const isActive = effectiveCategory === cat.id;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => handleSelectCategory(cat.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            isActive
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                          }`}
+                        >
+                          {cat.shortLabel}
+                        </button>
+                      );
+                    })}
+                  </div>
                 );
               })}
             </div>
           </div>
 
-          {/* Active Report Component */}
+          {/* Active Report Body */}
           <div>
+            {activeDef.dataSource === 'API' && (
+              <DynamicApiReport
+                reportId={effectiveCategory}
+                meta={currentMeta}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                showToast={showToast}
+              />
+            )}
+
             {effectiveCategory === 'sales' && (
-          <SalesReport
-            invoices={salesInvoices}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+              <SalesReport
+                invoices={salesInvoices}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'purchase' && (
-          <PurchaseReport
-            orders={purchaseOrders}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'purchase' && (
+              <PurchaseReport
+                orders={purchaseOrders}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'product_stock' && (
-          <ProductStockReport
-            products={products}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'product_stock' && (
+              <ProductStockReport
+                products={products}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'customer_ledger' && (
-          <CustomerLedgerReport
-            customers={customers}
-            invoices={salesInvoices}
-            payments={payments}
-            salesReturns={salesReturns}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'customer_ledger' && (
+              <CustomerLedgerReport
+                customers={customers}
+                invoices={salesInvoices}
+                payments={payments}
+                salesReturns={salesReturns}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'vendor_ledger' && (
-          <VendorLedgerReport
-            vendors={vendors}
-            purchaseOrders={purchaseOrders}
-            vendorBills={accountingData.vendorBills}
-            vendorPayments={accountingData.vendorPayments}
-            purchaseReturns={purchaseReturns}
-            vendorSalesInvoices={vendorSalesInvoices}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'vendor_ledger' && (
+              <VendorLedgerReport
+                vendors={vendors}
+                purchaseOrders={purchaseOrders}
+                vendorBills={accountingData.vendorBills}
+                vendorPayments={accountingData.vendorPayments}
+                purchaseReturns={purchaseReturns}
+                vendorSalesInvoices={vendorSalesInvoices}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'income_summary' && (
-          <IncomeSummaryReport
-            payments={payments}
-            customers={customers}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'income_summary' && (
+              <IncomeSummaryReport
+                payments={payments}
+                customers={customers}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'expense_summary' && (
-          <ExpenseSummaryReport
-            expenses={expenses}
-            projects={projects}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'expense_summary' && (
+              <ExpenseSummaryReport
+                expenses={expenses}
+                projects={projects}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'payroll' && (
-          <PayrollReport
-            payslips={payslips}
-            employees={employees}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'payroll' && (
+              <PayrollReport
+                payslips={payslips}
+                employees={employees}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'monthly_attendance' && (
-          <MonthlyAttendanceReport
-            attendance={attendance}
-            employees={employees}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'monthly_attendance' && (
+              <MonthlyAttendanceReport
+                attendance={attendance}
+                employees={employees}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'leads' && (
-          <LeadsReport
-            leads={leads}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'leads' && (
+              <LeadsReport
+                leads={leads}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
 
-        {effectiveCategory === 'projects' && (
-          <ProjectReport
-            projects={projects}
-            customers={customers}
-            filters={filters}
-            onFilterChange={handleFilterChange}
-            onFilterReset={handleFilterReset}
-            meta={currentMeta}
-            showToast={showToast}
-          />
-        )}
+            {effectiveCategory === 'projects' && (
+              <ProjectReport
+                projects={projects}
+                customers={customers}
+                filters={filters}
+                onFilterChange={handleFilterChange}
+                onFilterReset={handleFilterReset}
+                meta={currentMeta}
+                showToast={showToast}
+              />
+            )}
           </div>
         </>
       )}

@@ -34,6 +34,7 @@ import {
 } from '../services/emailService';
 import { saasService } from '../services/saasService';
 import { saasRouter } from './saasRouter';
+import { defaultDashboardReportsRouter } from './dashboardReportsRouter';
 import { handlePaymentWebhook, onboardingRouter } from './onboardingRouter';
 import { DEFAULT_TENANT_ID, getCurrentTenantId } from '../utils/tenantRequestContext';
 import {
@@ -600,6 +601,9 @@ apiRouter.use((req: RequestWithTenant, res: Response, next: () => void) => {
   }
   next();
 });
+
+// Mount centralized subscription-aware dashboard & reports API
+apiRouter.use(defaultDashboardReportsRouter);
 
 export function requireRole(allowedRoles: string[]) {
   return (req: Request, res: Response, next: () => void) => {

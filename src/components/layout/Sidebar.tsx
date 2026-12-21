@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useApp, AppView, FinanceTab } from '../../context/AppContext';
 import { useAuth } from '../../context/AuthContext';
+import { getAuthorizedReports, REPORT_GROUP_ORDER } from '../../../shared/reportCatalog';
 import {
   LayoutDashboard,
   Users,
@@ -45,7 +46,27 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
     activeHrmsTab,
     openHrmsTab
   } = useApp();
-  const { currentUser, isCustomer, isAdmin, isFieldStaff, canAccessModule, hasPermission, currentRole, logout } = useAuth();
+  const {
+    currentUser,
+    isCustomer,
+    isAdmin,
+    isFieldStaff,
+    canAccessModule,
+    hasPlanModuleAccess,
+    hasPermission,
+    currentRole,
+    tenantSubscription,
+    logout
+  } = useAuth();
+
+  const authorizedReports = getAuthorizedReports({
+    enabledModules: tenantSubscription?.limits?.enabledModules || [],
+    planCode: tenantSubscription?.planCode,
+    role: currentRole,
+    isAdmin,
+    isCustomer,
+    hasPermission
+  });
 
   const [crmOpen, setCrmOpen] = useState(true);
   const [salesPurchaseOpen, setSalesPurchaseOpen] = useState(true);
@@ -554,46 +575,29 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                     className={navItemClass(activeView === 'service')}
                   >
                     <Wrench className="w-4 h-4" />
-                    <span>Service & AMC Tickets</span>
+                    <span>{hasPlanModuleAccess('amc') ? 'Service & AMC Tickets' : 'Service Tickets'}</span>
                   </button>
                 </div>
               )}
 
-              {/* Reports */}
-              {canAccessModule('reports') && (
+              {/* Reports (dynamically scoped to plan entitlements, active modules & role ACL) */}
+              {authorizedReports.length > 0 && (
                 <div className="space-y-1">
                   <div
                     onClick={() => {
                       if (!reportsOpen) setReportsOpen(true);
-                      const reportOrder = [
-                        'sales',
-                        'purchase',
-                        'product_stock',
-                        'customer_ledger',
-                        'vendor_ledger',
-                        'income_summary',
-                        'expense_summary',
-                        'payroll',
-                        'monthly_attendance',
-                        'leads',
-                        'projects'
-                      ] as const;
                       const preferred =
-                        activeReportCategory && canAccessModule(`reports_${activeReportCategory}`)
+                        activeReportCategory && authorizedReports.some((r) => r.id === activeReportCategory)
                           ? activeReportCategory
-                          : reportOrder.find(cat => canAccessModule(`reports_${cat}`)) || 'sales';
+                          : authorizedReports[0].id;
                       openReport(preferred);
                     }}
-                    className={parentNavItemClass(
-                      activeView === 'reports',
-                      false
-                    )}
+                    className={parentNavItemClass(activeView === 'reports', false)}
                   >
-                    
-                      <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
+                    <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
                       <span>Reports</span>
-                      </div>
-                    
+                    </div>
+
                     <button
                       type="button"
                       onClick={(e) => {
@@ -608,128 +612,33 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                   </div>
 
                   {reportsOpen && (
-                    <div className="space-y-0.5">
-                      {canAccessModule('reports_sales') && (
-                        <button
-                          onClick={() => {
-                            openReport('sales');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'sales')}
-                        >
-                          <span>Sales Report</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_purchase') && (
-                        <button
-                          onClick={() => {
-                            openReport('purchase');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'purchase')}
-                        >
-                          <span>Purchase Report</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_product_stock') && (
-                        <button
-                          onClick={() => {
-                            openReport('product_stock');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'product_stock')}
-                        >
-                          <span>Product Stock Report</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_customer_ledger') && (
-                        <button
-                          onClick={() => {
-                            openReport('customer_ledger');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'customer_ledger')}
-                        >
-                          <span>Customer Ledger</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_vendor_ledger') && (
-                        <button
-                          onClick={() => {
-                            openReport('vendor_ledger');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'vendor_ledger')}
-                        >
-                          <span>Vendor Ledger</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_income_summary') && (
-                        <button
-                          onClick={() => {
-                            openReport('income_summary');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'income_summary')}
-                        >
-                          <span>Income Summary</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_expense_summary') && (
-                        <button
-                          onClick={() => {
-                            openReport('expense_summary');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'expense_summary')}
-                        >
-                          <span>Expense Summary</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_payroll') && (
-                        <button
-                          onClick={() => {
-                            openReport('payroll');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'payroll')}
-                        >
-                          <span>Payroll Report</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_monthly_attendance') && (
-                        <button
-                          onClick={() => {
-                            openReport('monthly_attendance');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'monthly_attendance')}
-                        >
-                          <span>Monthly Attendance</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_leads') && (
-                        <button
-                          onClick={() => {
-                            openReport('leads');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'leads')}
-                        >
-                          <span>Leads Report</span>
-                        </button>
-                      )}
-                      {canAccessModule('reports_projects') && (
-                        <button
-                          onClick={() => {
-                            openReport('projects');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'reports' && activeReportCategory === 'projects')}
-                        >
-                          <span>Project Report</span>
-                        </button>
-                      )}
+                    <div className="space-y-1.5">
+                      {REPORT_GROUP_ORDER.map((group) => {
+                        const groupReports = authorizedReports.filter((r) => r.group === group);
+                        if (groupReports.length === 0) return null;
+                        return (
+                          <div key={group} className="space-y-0.5">
+                            <div className="px-3 pt-1 text-[10px] font-medium text-slate-400 uppercase tracking-wider">
+                              {group}
+                            </div>
+                            {groupReports.map((report) => (
+                              <button
+                                key={report.id}
+                                type="button"
+                                onClick={() => {
+                                  openReport(report.id);
+                                  onCloseMobile();
+                                }}
+                                className={subNavItemClass(
+                                  activeView === 'reports' && activeReportCategory === report.id
+                                )}
+                              >
+                                <span>{report.shortLabel}</span>
+                              </button>
+                            ))}
+                          </div>
+                        );
+                      })}
                     </div>
                   )}
                 </div>

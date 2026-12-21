@@ -12,6 +12,12 @@ import type {
   TenantBranding
 } from '../components/saas/SaasTypes';
 import { parseTenantPathFromPathname } from '../../shared/tenantSlugRules';
+import {
+  canAccessReport,
+  getAuthorizedReports,
+  getReportDefinition,
+  hasPlanEntitlementForReport
+} from '../../shared/reportCatalog';
 
 export interface RoleDefinition {
   role: UserRole;
@@ -137,6 +143,8 @@ function mapFrontendModuleToPlanModule(moduleName: string): string | null {
   if (moduleName === 'settings' || moduleName === 'roles') return 'settings';
   if (moduleName === 'amc') return 'amc';
   if (moduleName === 'service' || moduleName === 'service_request') return 'service';
+  if (moduleName === 'data_export') return 'data_export';
+  if (moduleName === 'advanced_reports') return 'advanced_reports';
   if (moduleName === 'reports' || moduleName.startsWith('reports_')) return 'reports';
   if (moduleName === 'customer_portal' || moduleName === 'my_project' || moduleName === 'my_documents' || moduleName === 'my_payments') {
     return 'customer_portal';
@@ -723,6 +731,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const hasPlanModuleAccess = (moduleName: string): boolean => {
     if (!tenantSubscription) return true;
     const enabled = tenantSubscription.limits?.enabledModules || [];
+    if (moduleName.startsWith('reports_')) {
+      const reportDef = getReportDefinition(moduleName.slice('reports_'.length));
+      if (!reportDef) return false;
+      return hasPlanEntitlementForReport({
+        report: reportDef,
+        enabledModules: enabled,
+        planCode: tenantSubscription.planCode
+      });
+    }
     const planKey = mapFrontendModuleToPlanModule(moduleName);
     if (!planKey) return true;
     return enabled.includes(planKey);
@@ -771,8 +788,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (moduleName.startsWith('reports_')) {
-      const reportCat = moduleName.slice('reports_'.length);
-      return hasPermission(`reports.${reportCat}`);
+      const reportDef = getReportDefinition(moduleName.slice('reports_'.length));
+      if (!reportDef) return false;
+      const enabled = tenantSubscription?.limits?.enabledModules || [];
+      return canAccessReport({
+        report: reportDef,
+        enabledModules: enabled,
+        planCode: tenantSubscription?.planCode,
+        role: currentRole,
+        isAdmin,
+        isCustomer,
+        hasPermission
+      });
     }
 
     switch (moduleName) {
@@ -903,21 +930,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           hasPermission('service.tickets_resolve') ||
           hasPermission('service.amc_manage')
         );
-      case 'reports':
+      case 'reports': {
+        const enabled = tenantSubscription?.limits?.enabledModules || [];
         return (
-          hasPermission('reports.sales') ||
-          hasPermission('reports.purchase') ||
-          hasPermission('reports.product_stock') ||
-          hasPermission('reports.customer_ledger') ||
-          hasPermission('reports.vendor_ledger') ||
-          hasPermission('reports.income_summary') ||
-          hasPermission('reports.expense_summary') ||
-          hasPermission('reports.payroll') ||
-          hasPermission('reports.monthly_attendance') ||
-          hasPermission('reports.leads') ||
-          hasPermission('reports.projects') ||
-          hasPermission('reports.view')
+          getAuthorizedReports({
+            enabledModules: enabled,
+            planCode: tenantSubscription?.planCode,
+            role: currentRole,
+            isAdmin,
+            isCustomer,
+            hasPermission
+          }).length > 0
         );
+      }
       case 'users':
         return hasPermission('users.view') || hasPermission('users.manage');
       case 'settings':

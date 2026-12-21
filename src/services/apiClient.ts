@@ -4210,6 +4210,71 @@ class ApiClient {
     });
     return await this.parseJsonStrict(res, 'Failed to record payment status');
   }
+
+  async getDashboardSummary(): Promise<any> {
+    const res = await this.fetchWithTimeout(
+      `${this.getBaseUrl()}/dashboard/summary`,
+      { method: 'GET', credentials: 'include' },
+      this.getAuthHeaders()
+    );
+    return await this.parseJsonStrict(res, 'Failed to load dashboard summary');
+  }
+
+  async getReportsCatalog(): Promise<any> {
+    const res = await this.fetchWithTimeout(
+      `${this.getBaseUrl()}/reports/catalog`,
+      { method: 'GET', credentials: 'include' },
+      this.getAuthHeaders()
+    );
+    return await this.parseJsonStrict(res, 'Failed to load report catalog');
+  }
+
+  async getReportData(
+    reportId: string,
+    filters: { fromDate?: string; toDate?: string; name?: string; status?: string }
+  ): Promise<any> {
+    const params = new URLSearchParams();
+    if (filters.fromDate) params.set('fromDate', filters.fromDate);
+    if (filters.toDate) params.set('toDate', filters.toDate);
+    if (filters.name?.trim()) params.set('q', filters.name.trim());
+    if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
+    const qs = params.toString();
+    const res = await this.fetchWithTimeout(
+      `${this.getBaseUrl()}/reports/data/${encodeURIComponent(reportId)}${qs ? `?${qs}` : ''}`,
+      { method: 'GET', credentials: 'include' },
+      this.getAuthHeaders()
+    );
+    return await this.parseJsonStrict(res, 'Failed to load report data');
+  }
+
+  async downloadReportCsv(
+    reportId: string,
+    filters: { fromDate?: string; toDate?: string; name?: string; status?: string }
+  ): Promise<{ filename: string; blob: Blob }> {
+    const params = new URLSearchParams({ export: 'csv' });
+    if (filters.fromDate) params.set('fromDate', filters.fromDate);
+    if (filters.toDate) params.set('toDate', filters.toDate);
+    if (filters.name?.trim()) params.set('q', filters.name.trim());
+    if (filters.status && filters.status !== 'ALL') params.set('status', filters.status);
+    const res = await this.fetchWithTimeout(
+      `${this.getBaseUrl()}/reports/data/${encodeURIComponent(reportId)}?${params.toString()}`,
+      { method: 'GET', credentials: 'include' },
+      this.getAuthHeaders()
+    );
+    if (!res.ok) {
+      let message = `CSV export failed (HTTP ${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.message) message = data.message;
+      } catch {}
+      throw this.buildApiError(message, { status: res.status });
+    }
+    const blob = await res.blob();
+    return {
+      filename: `solarurja_${reportId}_report.csv`,
+      blob
+    };
+  }
 }
 
 export interface EmailSettingsInfo {
