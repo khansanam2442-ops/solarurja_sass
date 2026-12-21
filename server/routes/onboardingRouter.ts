@@ -295,6 +295,7 @@ onboardingRouter.post('/select-package', requireOnboardingSession, async (req: R
     const planId = String(req.body?.planId || '').trim();
     const billingCycle = req.body?.billingCycle ? String(req.body.billingCycle).trim().toUpperCase() : undefined;
     const quoteId = req.body?.quoteId ? String(req.body.quoteId).trim() : undefined;
+    const durationCount = req.body?.durationCount;
     if (!planId) {
       res.status(400).json({
         success: false,
@@ -303,7 +304,14 @@ onboardingRouter.post('/select-package', requireOnboardingSession, async (req: R
       });
       return;
     }
-    const context = await saasService.selectOnboardingPackage(tenant.id, planId, actorEmail, billingCycle, quoteId);
+    const context = await saasService.selectOnboardingPackage(
+      tenant.id,
+      planId,
+      actorEmail,
+      billingCycle,
+      quoteId,
+      durationCount
+    );
     res.json({
       success: true,
       data: context,

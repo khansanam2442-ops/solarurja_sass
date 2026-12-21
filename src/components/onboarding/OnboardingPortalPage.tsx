@@ -21,7 +21,14 @@ import {
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
-import { computeEquivalentMonthlyCost, formatBillingCycleLabel } from '../../../shared/pricingCatalog';
+import {
+  computeDurationPricing,
+  computeEquivalentMonthlyCost,
+  formatBillingCycleLabel,
+  formatDurationLabel,
+  MAX_ANNUAL_DURATION,
+  MAX_MONTHLY_DURATION
+} from '../../../shared/pricingCatalog';
 import { MODULE_LABELS, OnboardingContextResponse, PublicSubscriptionPlan } from '../saas/SaasTypes';
 
 declare global {
@@ -72,6 +79,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const [showPackagePicker, setShowPackagePicker] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
   const [billingCycleChoice, setBillingCycleChoice] = useState<'monthly' | 'annual'>('monthly');
+  const [durationCount, setDurationCount] = useState<number>(1);
   const [selectedPlanDraftId, setSelectedPlanDraftId] = useState<string | null>(null);
   const idempotencyKeyRef = useRef<{ scope: string; key: string } | null>(null);
 
@@ -120,10 +128,13 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         setUnauth(false);
         const st = res.data.organization?.onboardingStatus;
         const orgCycle = String(res.data.organization?.selectedBillingCycle || '').toUpperCase();
+        const orgDur = Math.max(1, Math.floor(Number(res.data.organization?.selectedDurationCount || 1)));
         if (orgCycle === 'YEARLY' || orgCycle === 'ANNUAL') {
           setBillingCycleChoice('annual');
+          setDurationCount(Math.min(MAX_ANNUAL_DURATION, orgDur));
         } else if (orgCycle === 'MONTHLY') {
           setBillingCycleChoice('monthly');
+          setDurationCount(Math.min(MAX_MONTHLY_DURATION, orgDur));
         }
         if (res.data.organization?.selectedPlanId) {
           setSelectedPlanDraftId(res.data.organization.selectedPlanId);
@@ -168,12 +179,21 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     window.location.assign('/register');
   };
 
+  const handleBillingCycleToggle = (nextCycle: 'monthly' | 'annual') => {
+    if (nextCycle === billingCycleChoice) return;
+    setBillingCycleChoice(nextCycle);
+    setDurationCount(1);
+    idempotencyKeyRef.current = null;
+  };
+
   const handleSelectPackage = async (plan: PublicSubscriptionPlan, overrideCycle?: 'monthly' | 'annual' | 'custom', quoteId?: string) => {
     const planId = plan.id || plan.code;
     const cycleToSend: 'monthly' | 'annual' | 'custom' = plan.isCustom
       ? 'custom'
       : (overrideCycle || billingCycleChoice);
+    const durationToSend = plan.isCustom ? undefined : durationCount;
     const cycleLabel = cycleToSend === 'annual' ? 'Annual Billing' : cycleToSend === 'monthly' ? 'Monthly Billing' : 'Custom Enterprise';
+    const durLabel = plan.isCustom ? '' : `, ${formatDurationLabel(durationCount, cycleToSend)}`;
     setSelectedPlanDraftId(planId);
     setErrorMsg(null);
     setErrorRefId(null);
@@ -181,7 +201,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     setInfoMsg(null);
     setBusy(true);
     try {
-      const res = await apiClient.selectOnboardingPackage(planId, cycleToSend, quoteId);
+      const res = await apiClient.selectOnboardingPackage(planId, cycleToSend, quoteId, durationToSend);
       idempotencyKeyRef.current = null;
       setContext(res.data);
       setSelectedPlanDraftId(res.data?.organization?.selectedPlanId || planId);
@@ -189,7 +209,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
       setInfoMsg(
         plan.isCustom
           ? `Approved Custom Enterprise quotation selected. Review your payable summary below to proceed.`
-          : `Package "${plan.name}" (${cycleLabel}) selected. Review your payable summary below to proceed.`
+          : `Package "${plan.name}" (${cycleLabel}${durLabel}) selected. Review your payable summary below to proceed.`
       );
     } catch (err: any) {
       setFormattedError(err, 'Could not select package.');
@@ -206,7 +226,9 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     setInfoMsg(null);
     setBusy(true);
     try {
-      const planKey = `${context.selectedPlan.id || context.selectedPlan.code}-${context.paymentSummary?.billingCycle || context.organization.selectedBillingCycle || 'MONTHLY'}`;
+      const summaryCycle = context.paymentSummary?.billingCycle || context.organization.selectedBillingCycle || 'MONTHLY';
+      const summaryDuration = context.paymentSummary?.durationCount || context.organization.selectedDurationCount || 1;
+      const planKey = `${context.selectedPlan.id || context.selectedPlan.code}-${summaryCycle}-${summaryDuration}`;
       const forceNewAttempt = context.organization.onboardingStatus === 'PAYMENT_FAILED';
       const idempotencyKey = getOrCreateIdempotencyKey(context.organization.id, planKey, forceNewAttempt);
       const orderRes = await apiClient.createOnboardingPaymentOrder(idempotencyKey);
@@ -250,7 +272,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         amount: payableSubunits,
         currency: order.currency || 'INR',
         name: 'Solar Urja ERP',
-        description: `${order.planName} (${order.billingCycle})`,
+        description: `${order.planName} (${order.billingCycle}${order.durationLabel ? ` • ${order.durationLabel}` : ''})`,
         order_id: order.gatewayOrderId,
         prefill: {
           name: context.organization.ownerName,
@@ -529,7 +551,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   <button
                     type="button"
                     aria-pressed={billingCycleChoice === 'monthly'}
-                    onClick={() => setBillingCycleChoice('monthly')}
+                    onClick={() => handleBillingCycleToggle('monthly')}
                     className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer text-center whitespace-nowrap ${
                       billingCycleChoice === 'monthly'
                         ? 'bg-slate-900 text-white shadow-sm'
@@ -541,7 +563,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   <button
                     type="button"
                     aria-pressed={billingCycleChoice === 'annual'}
-                    onClick={() => setBillingCycleChoice('annual')}
+                    onClick={() => handleBillingCycleToggle('annual')}
                     className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors cursor-pointer text-center whitespace-nowrap ${
                       billingCycleChoice === 'annual'
                         ? 'bg-amber-500 text-slate-950 shadow-sm'
@@ -564,10 +586,59 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
               </div>
             </div>
 
+            {/* Duration Selector */}
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-black text-slate-900">
+                  Subscription Duration ({billingCycleChoice === 'annual' ? '1–5 Years' : '1–12 Months'})
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  {billingCycleChoice === 'annual'
+                    ? 'Choose how many years to prepay. Totals multiply the official annual rate; GST is calculated at checkout.'
+                    : 'Choose how many months to prepay. Totals multiply the official monthly rate; GST is calculated at checkout.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1">
+                  {(billingCycleChoice === 'annual' ? [1, 2, 3, 5] : [1, 3, 6, 12]).map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDurationCount(preset)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer whitespace-nowrap ${
+                        durationCount === preset
+                          ? 'bg-slate-900 text-amber-400 border-slate-900'
+                          : 'bg-white text-slate-700 border-slate-200 hover:border-amber-400'
+                      }`}
+                    >
+                      {formatDurationLabel(preset, billingCycleChoice)}
+                    </button>
+                  ))}
+                </div>
+                <select
+                  aria-label="Select subscription duration"
+                  value={durationCount}
+                  onChange={(e) => setDurationCount(Number(e.target.value))}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-900 focus:outline-none focus:border-amber-500"
+                >
+                  {Array.from(
+                    { length: billingCycleChoice === 'annual' ? MAX_ANNUAL_DURATION : MAX_MONTHLY_DURATION },
+                    (_, i) => i + 1
+                  ).map((n) => (
+                    <option key={n} value={n}>
+                      {formatDurationLabel(n, billingCycleChoice)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             {billingCycleChoice === 'annual' && (
               <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-2.5 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-bold">Annual Billing selected — save 2 full months compared to Monthly Billing.</span>
-                <span className="text-[11px] font-semibold text-emerald-700">12-month subscription period • GST calculated at checkout</span>
+                <span className="font-bold">Annual Billing selected — save 2 full months every year compared to Monthly Billing.</span>
+                <span className="text-[11px] font-semibold text-emerald-700">
+                  {formatDurationLabel(durationCount, 'annual')} ({durationCount * 12} months) • GST calculated at checkout
+                </span>
               </div>
             )}
 
@@ -581,24 +652,35 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   (!selectedPlanDraftId && org.selectedPlanId === plan.id)
                 );
 
-                const activePricing = !isCustomPlan
-                  ? (billingCycleChoice === 'annual' ? plan.yearlyPricing : plan.monthlyPricing)
+                const unitBasePrice = !isCustomPlan
+                  ? Number((billingCycleChoice === 'annual' ? plan.yearlyPrice : plan.monthlyPrice) ?? plan.price ?? 0)
+                  : 0;
+                const activeGstRate = !isCustomPlan
+                  ? Number((billingCycleChoice === 'annual' ? plan.yearlyPricing?.gstRate : plan.monthlyPricing?.gstRate) ?? plan.gstRate ?? context.gstRatePercent ?? 18)
+                  : 18;
+                const dp = !isCustomPlan
+                  ? computeDurationPricing({
+                      unitPrice: unitBasePrice,
+                      billingCycle: billingCycleChoice,
+                      durationCount,
+                      annualSavingPerYear: billingCycleChoice === 'annual' ? Number(plan.annualSaving || 0) : 0,
+                      gstRatePercent: activeGstRate
+                    })
                   : null;
-                const basePrice = !isCustomPlan
-                  ? (billingCycleChoice === 'annual' ? plan.yearlyPrice : plan.monthlyPrice) ?? plan.price
-                  : null;
-                const annualSaving = !isCustomPlan ? Number(plan.annualSaving || 0) : 0;
+                const annualSavingTotal = dp?.annualSavingTotal ?? 0;
                 const equivalentMonthly =
                   !isCustomPlan && billingCycleChoice === 'annual'
                     ? computeEquivalentMonthlyCost(plan.yearlyPrice)
                     : null;
-                const durationLabel = billingCycleChoice === 'annual' ? '12 months' : '1 month';
+                const durationLabel = formatDurationLabel(durationCount, billingCycleChoice);
                 const cycleBadgeLabel = isCustomPlan ? 'CUSTOM QUOTE' : (billingCycleChoice === 'annual' ? 'ANNUAL BILLING' : 'MONTHLY BILLING');
                 const savedOrgCycle = String(org.selectedBillingCycle || '').toUpperCase();
+                const savedOrgDur = Math.max(1, Math.floor(Number(org.selectedDurationCount || 1)));
                 const matchesSavedOrder =
                   org.selectedPlanId === plan.id &&
                   (isCustomPlan ||
-                    (billingCycleChoice === 'annual' ? (savedOrgCycle === 'YEARLY' || savedOrgCycle === 'ANNUAL') : savedOrgCycle === 'MONTHLY'));
+                    ((billingCycleChoice === 'annual' ? (savedOrgCycle === 'YEARLY' || savedOrgCycle === 'ANNUAL') : savedOrgCycle === 'MONTHLY') &&
+                      savedOrgDur === durationCount));
 
                 return (
                   <div
@@ -630,9 +712,9 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                             <p className="text-[11px] font-semibold text-amber-700 mt-0.5">{plan.targetCustomer}</p>
                           )}
                         </div>
-                        {!isCustomPlan && billingCycleChoice === 'annual' && annualSaving > 0 && (
+                        {!isCustomPlan && billingCycleChoice === 'annual' && annualSavingTotal > 0 && (
                           <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold whitespace-nowrap">
-                            Save {formatInr(annualSaving).replace('.00', '')}
+                            Save {formatInr(annualSavingTotal).replace('.00', '')}
                           </span>
                         )}
                       </div>
@@ -660,23 +742,26 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                         ) : (
                           <>
                             <div className="text-2xl font-black text-slate-900">
-                              {formatInr(Number(basePrice || 0))}
+                              {formatInr(dp?.subtotal ?? 0)}
                               <span className="text-xs font-semibold text-slate-500">
-                                /{billingCycleChoice === 'annual' ? 'year' : 'month'}
+                                {' '}/ {durationLabel}
                               </span>
                             </div>
+                            <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
+                              {formatInr(unitBasePrice)}/{billingCycleChoice === 'annual' ? 'year' : 'month'} × {durationLabel}
+                            </p>
                             {billingCycleChoice === 'annual' && equivalentMonthly !== null && (
                               <p className="text-[11px] font-semibold text-indigo-700 mt-0.5">
                                 Equivalent to {formatInr(equivalentMonthly)}/month (billed annually)
                               </p>
                             )}
                             <p className="text-[11px] text-slate-500 mt-1">
-                              + {activePricing?.gstRate ?? plan.gstRate ?? context.gstRatePercent}% GST ({formatInr(activePricing?.gstAmount ?? 0)}) ={' '}
-                              <strong className="text-slate-800">{formatInr(activePricing?.totalAmount ?? Number(basePrice || 0))}</strong> • {durationLabel}
+                              + {dp?.gstRate ?? context.gstRatePercent}% GST ({formatInr(dp?.gstAmount ?? 0)}) ={' '}
+                              <strong className="text-slate-800">{formatInr(dp?.totalAmount ?? 0)}</strong>
                             </p>
-                            {billingCycleChoice === 'annual' && annualSaving > 0 && (
+                            {billingCycleChoice === 'annual' && annualSavingTotal > 0 && (
                               <p className="text-[11px] font-bold text-emerald-700 mt-1">
-                                You save {formatInr(annualSaving)} per year vs Monthly Billing
+                                You save {formatInr(annualSavingTotal)} over {durationLabel} vs Monthly Billing
                               </p>
                             )}
                           </>
@@ -733,8 +818,8 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                           {isCustomPlan
                             ? 'Accept Approved Quote & Continue'
                             : matchesSavedOrder
-                              ? `Keep ${plan.name} (${billingCycleChoice === 'annual' ? 'Annual' : 'Monthly'})`
-                              : `Select ${plan.name} (${billingCycleChoice === 'annual' ? 'Annual' : 'Monthly'})`}
+                              ? `Keep ${plan.name} (${durationLabel})`
+                              : `Select ${plan.name} (${durationLabel})`}
                         </span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
@@ -796,15 +881,20 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   </div>
                 )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Billing Cycle & Period</span>
+                  <span className="text-slate-500">Billing Cycle</span>
                   <span className="font-semibold text-slate-900">
-                    {formatBillingCycleLabel(context.paymentSummary.billingCycle || org.selectedBillingCycle || 'MONTHLY')} •{' '}
-                    {String(context.paymentSummary.billingCycle || org.selectedBillingCycle || '').toUpperCase() === 'YEARLY' ||
-                    String(context.paymentSummary.billingCycle || org.selectedBillingCycle || '').toUpperCase() === 'ANNUAL'
-                      ? '12 months'
-                      : String(context.paymentSummary.billingCycle || org.selectedBillingCycle || '').toUpperCase() === 'MONTHLY'
-                        ? '1 month'
-                        : `${context.paymentSummary.durationDays || context.selectedPlan.durationDays} days`}
+                    {formatBillingCycleLabel(context.paymentSummary.billingCycle || org.selectedBillingCycle || 'MONTHLY')}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Subscription Duration</span>
+                  <span className="font-bold text-slate-900">
+                    {context.paymentSummary.durationLabel ||
+                      formatDurationLabel(
+                        context.paymentSummary.durationCount || org.selectedDurationCount || 1,
+                        context.paymentSummary.durationUnit || context.paymentSummary.billingCycle || org.selectedBillingCycle || 'MONTHLY',
+                        context.paymentSummary.durationDays
+                      )}
                   </span>
                 </div>
                 <div className="flex justify-between">
@@ -815,13 +905,21 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                       : `${context.selectedPlan.maxUsers} users • ${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}
                   </span>
                 </div>
-                <div className="border-t border-slate-200 pt-2 mt-2 flex justify-between">
-                  <span className="text-slate-600">Base Price</span>
+                {!context.selectedPlan.isCustom && context.paymentSummary.unitPrice ? (
+                  <div className="border-t border-slate-200 pt-2 mt-2 flex justify-between">
+                    <span className="text-slate-600">Unit Rate</span>
+                    <span className="font-semibold">
+                      {formatInr(context.paymentSummary.unitPrice)} / {String(context.paymentSummary.billingCycle || '').toUpperCase() === 'YEARLY' ? 'year' : 'month'} × {context.paymentSummary.durationCount || 1}
+                    </span>
+                  </div>
+                ) : null}
+                <div className={`flex justify-between ${!context.selectedPlan.isCustom && context.paymentSummary.unitPrice ? '' : 'border-t border-slate-200 pt-2 mt-2'}`}>
+                  <span className="text-slate-600">Base Total</span>
                   <span className="font-semibold">{formatInr(context.paymentSummary.subtotal)}</span>
                 </div>
                 {Number(context.paymentSummary.annualSaving || 0) > 0 && (
                   <div className="flex justify-between text-emerald-700 font-bold">
-                    <span>Annual Saving</span>
+                    <span>Annual Saving vs Monthly</span>
                     <span>- {formatInr(context.paymentSummary.annualSaving || 0)}</span>
                   </div>
                 )}
@@ -928,6 +1026,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
               <div className="flex justify-between"><span className="text-slate-500">Organization</span><strong className="text-slate-900">{org.companyName}</strong></div>
               <div className="flex justify-between"><span className="text-slate-500">Workspace URL</span><strong className="font-mono text-slate-900">/{org.subdomain}</strong></div>
               <div className="flex justify-between"><span className="text-slate-500">Selected Package</span><strong className="text-slate-900">{context.selectedPlan?.name || context.latestOrder?.planName}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Duration</span><strong className="text-slate-900">{context.latestOrder?.durationLabel || context.paymentSummary?.durationLabel || org.durationLabel || '—'}</strong></div>
               {context.latestOrder && (
                 <>
                   <div className="flex justify-between"><span className="text-slate-500">Order Reference</span><strong className="font-mono text-slate-900">{context.latestOrder.orderRef}</strong></div>

@@ -41,15 +41,21 @@ import {
 import {
   addBillingPeriod,
   computeAnnualSaving,
+  computeDurationPricing,
   computeMrrContribution,
   deriveRenewalStatus,
+  DurationUnit,
+  formatDurationLabel,
   getBillingCycleDurationDays,
   getBillingPeriodDurationDays,
+  getDefaultDurationUnit,
+  normalizeSafeDurationCount,
   normalizeSelectableBillingCycle,
   OFFICIAL_PRICING_VERSION,
   RenewalStatus,
   resolvePlanBasePrice,
-  SUBSCRIPTION_MIGRATION_POLICY
+  SUBSCRIPTION_MIGRATION_POLICY,
+  validateDurationCount
 } from '../../shared/pricingCatalog';
 
 export const ALL_ERP_MODULES = [
@@ -132,6 +138,8 @@ export interface TenantRecord {
   paymentVerified: boolean;
   selectedPlanId?: string | null;
   selectedBillingCycle?: string;
+  selectedDurationCount?: number;
+  selectedDurationUnit?: DurationUnit;
   selectedQuoteId?: string | null;
   pricingVersion?: string | null;
   selectedPackageAt?: string | null;
@@ -162,6 +170,9 @@ export interface EffectiveSubscriptionInfo {
   planName: string;
   planCode: string;
   billingCycle: BillingCycle;
+  durationCount?: number;
+  durationUnit?: DurationUnit;
+  durationLabel?: string;
   tenantStatus: TenantRecord['status'];
   onboardingStatus: OnboardingStatus;
   paymentVerified: boolean;
@@ -370,6 +381,12 @@ class SaasService {
       paymentVerified,
       selectedPlanId: row.selected_plan_id ? String(row.selected_plan_id) : null,
       selectedBillingCycle: row.selected_billing_cycle ? String(row.selected_billing_cycle).toUpperCase() : undefined,
+      selectedDurationCount: row.selected_duration_count !== undefined && row.selected_duration_count !== null
+        ? Math.max(1, Math.floor(Number(row.selected_duration_count)))
+        : 1,
+      selectedDurationUnit: row.selected_duration_unit
+        ? (String(row.selected_duration_unit).toUpperCase() as DurationUnit)
+        : getDefaultDurationUnit(row.selected_billing_cycle),
       selectedQuoteId: row.selected_quote_id ? String(row.selected_quote_id) : null,
       pricingVersion: row.pricing_version ? String(row.pricing_version) : null,
       selectedPackageAt: row.selected_package_at ? new Date(row.selected_package_at).toISOString() : null,
@@ -499,6 +516,17 @@ class SaasService {
         ? String(tenant.selectedBillingCycle).toUpperCase()
         : (resolvedPlan?.billingCycle || 'MONTHLY')
     ) as BillingCycle;
+    const rawDurationCount = tenant.selectedDurationCount && tenant.selectedDurationCount > 0
+      ? tenant.selectedDurationCount
+      : 1;
+    const effectiveDurationUnit: DurationUnit = tenant.selectedDurationUnit
+      ? tenant.selectedDurationUnit
+      : getDefaultDurationUnit(effectiveBillingCycle);
+    const totalSubDays = Math.max(
+      1,
+      Math.round((endMs - (new Date(tenant.subscriptionStartDate).getTime() || endMs)) / 86400000)
+    );
+    const durationLabel = formatDurationLabel(rawDurationCount, effectiveDurationUnit, totalSubDays);
     const renewalStatus = deriveRenewalStatus({
       effectiveStatus,
       onboardingStatus,
@@ -510,6 +538,9 @@ class SaasService {
       planName: resolvedPlan?.name || 'Standard Plan',
       planCode: resolvedPlan?.code || 'STANDARD',
       billingCycle: effectiveBillingCycle,
+      durationCount: rawDurationCount,
+      durationUnit: effectiveDurationUnit,
+      durationLabel,
       tenantStatus: tenant.status,
       onboardingStatus,
       paymentVerified,
@@ -1456,6 +1487,7 @@ class SaasService {
       adminPassword: string;
       planId: string;
       billingCycle?: 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM';
+      durationCount?: number;
       address?: string;
       city?: string;
       state?: string;
@@ -1503,6 +1535,23 @@ class SaasService {
     const effectiveBillingCycle: BillingCycle = plan.isCustom
       ? 'CUSTOM'
       : normalizeSelectableBillingCycle(input.billingCycle || plan.billingCycle);
+    const hasCustomDuration = Boolean(input.customDurationDays && Number(input.customDurationDays) > 0);
+    const durationValidation = !plan.isCustom && !hasCustomDuration
+      ? validateDurationCount(effectiveBillingCycle, input.durationCount)
+      : { valid: true, count: 1, unit: (plan.isCustom || hasCustomDuration ? 'DAYS' : getDefaultDurationUnit(effectiveBillingCycle)) as DurationUnit };
+    if (!durationValidation.valid) {
+      throw Object.assign(new Error(durationValidation.error || 'Invalid subscription duration.'), {
+        statusCode: 400,
+        code: 'INVALID_DURATION'
+      });
+    }
+    const effectiveDurationCount = durationValidation.count;
+    const effectiveDurationUnit: DurationUnit = hasCustomDuration ? 'DAYS' : durationValidation.unit;
+    const durationLabel = formatDurationLabel(
+      effectiveDurationCount,
+      effectiveDurationUnit,
+      hasCustomDuration ? Number(input.customDurationDays) : plan.durationDays
+    );
     const resolvedBasePrice = (() => {
       if (input.customPrice !== undefined && input.customPrice !== null && String(input.customPrice) !== '') {
         return Math.max(0, Number(input.customPrice));
@@ -1520,16 +1569,15 @@ class SaasService {
           { statusCode: 400, code: 'INVALID_PLAN_PRICE' }
         );
       }
-      return fromCatalog;
+      return Number((fromCatalog * (hasCustomDuration ? 1 : effectiveDurationCount)).toFixed(2));
     })();
 
     const tenantId = `ten-${crypto.randomBytes(6).toString('hex')}`;
     const tenantCode = `TEN-${Math.floor(1000 + Math.random() * 9000)}`;
     const startDate = new Date();
-    const hasCustomDuration = Boolean(input.customDurationDays && Number(input.customDurationDays) > 0);
     const endDate = hasCustomDuration
       ? new Date(startDate.getTime() + Math.max(1, Number(input.customDurationDays)) * 86400 * 1000)
-      : addBillingPeriod(startDate, effectiveBillingCycle, plan.durationDays);
+      : addBillingPeriod(startDate, effectiveBillingCycle, plan.durationDays, effectiveDurationCount);
     const durationDays = hasCustomDuration
       ? Math.max(1, Number(input.customDurationDays))
       : Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 86400000));
@@ -1556,6 +1604,8 @@ class SaasService {
       paymentVerified: true,
       selectedPlanId: plan.id,
       selectedBillingCycle: effectiveBillingCycle,
+      selectedDurationCount: effectiveDurationCount,
+      selectedDurationUnit: effectiveDurationUnit,
       selectedQuoteId: null,
       pricingVersion: plan.pricingVersion || OFFICIAL_PRICING_VERSION,
       selectedPackageAt: startDate.toISOString(),
@@ -1608,7 +1658,7 @@ class SaasService {
       issuedAt: startDate.toISOString(),
       dueDate: addDaysIso(startDate, 7),
       paidAt: markPaid ? startDate.toISOString() : null,
-      notes: `Initial ${plan.name} (${effectiveBillingCycle}) subscription for ${companyName}`
+      notes: `Initial ${plan.name} (${effectiveBillingCycle}, ${durationLabel}) subscription for ${companyName}`
     };
 
     const subscriptionRow = {
@@ -1655,13 +1705,13 @@ class SaasService {
 
       await conn.query(
         `INSERT INTO \`saas_tenants\`
-         (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`, \`address\`, \`city\`, \`state\`, \`gst_number\`, \`logo_url\`, \`status\`, \`current_plan_id\`, \`selected_plan_id\`, \`selected_billing_cycle\`, \`pricing_version\`, \`subscription_status\`, \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`, \`user_limit_override\`, \`storage_limit_mb_override\`, \`enabled_modules_override_json\`, \`last_activity_at\`, \`notes\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
+         (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`, \`address\`, \`city\`, \`state\`, \`gst_number\`, \`logo_url\`, \`status\`, \`current_plan_id\`, \`selected_plan_id\`, \`selected_billing_cycle\`, \`selected_duration_count\`, \`selected_duration_unit\`, \`pricing_version\`, \`subscription_status\`, \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`, \`user_limit_override\`, \`storage_limit_mb_override\`, \`enabled_modules_override_json\`, \`last_activity_at\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)`,
         [
           tenant.id, tenant.tenantCode, tenant.companyName, tenant.subdomain, tenant.ownerName,
           tenant.ownerEmail, tenant.ownerPhone, tenant.address, tenant.city, tenant.state,
           tenant.gstNumber, tenant.logoUrl, tenant.currentPlanId, tenant.selectedPlanId,
-          effectiveBillingCycle, tenant.pricingVersion, tenant.subscriptionStatus,
+          effectiveBillingCycle, effectiveDurationCount, effectiveDurationUnit, tenant.pricingVersion, tenant.subscriptionStatus,
           toMysqlDatetime(tenant.subscriptionStartDate), toMysqlDatetime(tenant.subscriptionEndDate),
           tenant.gracePeriodDays, tenant.userLimitOverride, tenant.storageLimitMbOverride,
           tenant.enabledModulesOverride ? JSON.stringify(tenant.enabledModulesOverride) : null,
@@ -2067,6 +2117,7 @@ class SaasService {
     params: {
       planId: string;
       billingCycle?: 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM';
+      durationCount?: number;
       actionType?: 'RENEWAL' | 'UPGRADE' | 'DOWNGRADE' | 'CUSTOM' | 'CUSTOM_OVERRIDE';
       customDurationDays?: number;
       customPrice?: number;
@@ -2103,9 +2154,25 @@ class SaasService {
     const currentEnd = new Date(tenant.subscriptionEndDate);
     const startBase = actionType === 'RENEWAL' && currentEnd.getTime() > now.getTime() ? currentEnd : now;
     const hasCustomDuration = Boolean(params.customDurationDays && Number(params.customDurationDays) > 0);
+    const durationValidation = !plan.isCustom && !hasCustomDuration
+      ? validateDurationCount(effectiveBillingCycle, params.durationCount)
+      : { valid: true, count: 1, unit: (plan.isCustom || hasCustomDuration ? 'DAYS' : getDefaultDurationUnit(effectiveBillingCycle)) as DurationUnit };
+    if (!durationValidation.valid) {
+      throw Object.assign(new Error(durationValidation.error || 'Invalid subscription duration.'), {
+        statusCode: 400,
+        code: 'INVALID_DURATION'
+      });
+    }
+    const effectiveDurationCount = durationValidation.count;
+    const effectiveDurationUnit: DurationUnit = hasCustomDuration ? 'DAYS' : durationValidation.unit;
+    const durationLabel = formatDurationLabel(
+      effectiveDurationCount,
+      effectiveDurationUnit,
+      hasCustomDuration ? Number(params.customDurationDays) : plan.durationDays
+    );
     const nextEnd = hasCustomDuration
       ? new Date(startBase.getTime() + Math.max(1, Number(params.customDurationDays)) * 86400 * 1000)
-      : addBillingPeriod(startBase, effectiveBillingCycle, plan.durationDays);
+      : addBillingPeriod(startBase, effectiveBillingCycle, plan.durationDays, effectiveDurationCount);
     const durationDays = hasCustomDuration
       ? Math.max(1, Number(params.customDurationDays))
       : Math.max(1, Math.round((nextEnd.getTime() - startBase.getTime()) / 86400000));
@@ -2123,8 +2190,10 @@ class SaasService {
         );
       }
       const catalogPrice = resolvePlanBasePrice(plan, effectiveBillingCycle);
-      if (catalogPrice !== null) return catalogPrice;
-      return Math.max(0, Number(plan.price || 0));
+      if (catalogPrice !== null) {
+        return Number((catalogPrice * (hasCustomDuration ? 1 : effectiveDurationCount)).toFixed(2));
+      }
+      return Math.max(0, Number((Number(plan.price || 0) * (hasCustomDuration ? 1 : effectiveDurationCount)).toFixed(2)));
     })();
 
     const pricing = computeSubscriptionPricing(resolvedBasePrice);
@@ -2141,6 +2210,8 @@ class SaasService {
       currentPlanId: plan.id,
       selectedPlanId: plan.id,
       selectedBillingCycle: effectiveBillingCycle,
+      selectedDurationCount: effectiveDurationCount,
+      selectedDurationUnit: effectiveDurationUnit,
       pricingVersion: plan.pricingVersion || OFFICIAL_PRICING_VERSION,
       subscriptionStatus: plan.billingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE',
       subscriptionStartDate: nextStart,
@@ -2173,7 +2244,7 @@ class SaasService {
       issuedAt: now.toISOString(),
       dueDate: addDaysIso(now, 7),
       paidAt: markPaid ? now.toISOString() : null,
-      notes: params.notes || `${actionType} to ${plan.name} (${effectiveBillingCycle})`
+      notes: params.notes || `${actionType} to ${plan.name} (${effectiveBillingCycle}, ${durationLabel})`
     };
 
     const subRecord = {
@@ -2206,13 +2277,15 @@ class SaasService {
       await conn.query(
         `UPDATE \`saas_tenants\`
          SET \`status\` = 'ACTIVE', \`suspension_reason\` = NULL, \`current_plan_id\` = ?, \`selected_plan_id\` = ?,
-             \`selected_billing_cycle\` = ?, \`pricing_version\` = ?, \`subscription_status\` = ?,
+             \`selected_billing_cycle\` = ?, \`selected_duration_count\` = ?, \`selected_duration_unit\` = ?,
+             \`pricing_version\` = ?, \`subscription_status\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?, \`grace_period_days\` = ?,
              \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`enabled_modules_override_json\` = ?
          WHERE \`id\` = ?`,
         [
           updatedTenant.currentPlanId, updatedTenant.selectedPlanId,
-          effectiveBillingCycle, updatedTenant.pricingVersion, updatedTenant.subscriptionStatus,
+          effectiveBillingCycle, effectiveDurationCount, effectiveDurationUnit,
+          updatedTenant.pricingVersion, updatedTenant.subscriptionStatus,
           toMysqlDatetime(updatedTenant.subscriptionStartDate), toMysqlDatetime(updatedTenant.subscriptionEndDate),
           updatedTenant.gracePeriodDays, updatedTenant.userLimitOverride, updatedTenant.storageLimitMbOverride,
           updatedTenant.enabledModulesOverride ? JSON.stringify(updatedTenant.enabledModulesOverride) : null,
@@ -2269,7 +2342,7 @@ class SaasService {
       tenantId: tenant.id,
       action: `SUBSCRIPTION_${actionType}`,
       resource: 'saas_tenant_subscriptions',
-      details: { planId: plan.id, planName: plan.name, billingCycle: effectiveBillingCycle, durationDays, endDate: updatedTenant.subscriptionEndDate, totalAmount }
+      details: { planId: plan.id, planName: plan.name, billingCycle: effectiveBillingCycle, durationCount: effectiveDurationCount, durationUnit: effectiveDurationUnit, durationLabel, durationDays, endDate: updatedTenant.subscriptionEndDate, totalAmount }
     });
 
     return { tenant: updatedTenant, subscription: this.evaluateSubscription(updatedTenant, plan), invoice };
@@ -3030,6 +3103,14 @@ class SaasService {
   // SELF-SERVICE ORGANIZATION REGISTRATION & APPROVAL WORKFLOW
   // ==========================================================
   private mapPaymentOrderRow(r: any) {
+    const billingCycle = String(r.billing_cycle || 'MONTHLY');
+    const durationDays = Number(r.duration_days || 30);
+    const durationCount = r.duration_count !== undefined && r.duration_count !== null
+      ? Math.max(1, Math.floor(Number(r.duration_count)))
+      : 1;
+    const durationUnit = (r.duration_unit
+      ? String(r.duration_unit).toUpperCase()
+      : getDefaultDurationUnit(billingCycle)) as DurationUnit;
     return {
       id: String(r.id),
       orderRef: String(r.order_ref),
@@ -3037,8 +3118,11 @@ class SaasService {
       tenantId: String(r.tenant_id),
       planId: String(r.plan_id),
       planName: String(r.plan_name),
-      billingCycle: String(r.billing_cycle),
-      durationDays: Number(r.duration_days || 30),
+      billingCycle,
+      durationDays,
+      durationCount,
+      durationUnit,
+      durationLabel: formatDurationLabel(durationCount, durationUnit, durationDays),
       quoteId: r.quote_id ? String(r.quote_id) : null,
       annualSaving: Number(r.annual_saving || 0),
       subtotal: Number(r.subtotal || 0),
@@ -3660,10 +3744,17 @@ class SaasService {
     const selectedBillingCycle = tenant.selectedBillingCycle
       ? normalizeSelectableBillingCycle(tenant.selectedBillingCycle)
       : (selectedPlan?.isCustom ? 'CUSTOM' : 'MONTHLY');
+    const safeDur = normalizeSafeDurationCount(selectedBillingCycle, tenant.selectedDurationCount);
+    const selectedDurationCount = selectedPlan?.isCustom ? 1 : safeDur.count;
+    const selectedDurationUnit: DurationUnit = selectedPlan?.isCustom ? 'DAYS' : safeDur.unit;
 
     let paymentSummary: {
       billingCycle: string;
+      durationCount: number;
+      durationUnit: DurationUnit;
+      durationLabel: string;
       durationDays: number;
+      unitPrice: number;
       subtotal: number;
       gstRate: number;
       gstAmount: number;
@@ -3678,9 +3769,14 @@ class SaasService {
       if (selectedPlan.isCustom) {
         if (approvedCustomQuote && approvedCustomQuote.agreedPrice > 0) {
           const qp = computeSubscriptionPricing(approvedCustomQuote.agreedPrice);
+          const qDays = Math.max(1, Number(approvedCustomQuote.durationDays || 365));
           paymentSummary = {
             billingCycle: approvedCustomQuote.billingCycle || 'CUSTOM',
-            durationDays: Number(approvedCustomQuote.durationDays || 365),
+            durationCount: qDays,
+            durationUnit: 'DAYS',
+            durationLabel: formatDurationLabel(qDays, 'DAYS', qDays),
+            durationDays: qDays,
+            unitPrice: qp.subtotal,
             subtotal: qp.subtotal,
             gstRate: qp.gstRate,
             gstAmount: qp.gstAmount,
@@ -3692,21 +3788,31 @@ class SaasService {
           };
         }
       } else {
-        const base = resolvePlanBasePrice(selectedPlan, selectedBillingCycle);
-        if (base !== null) {
-          const p = computeSubscriptionPricing(base);
-          const saving = selectedBillingCycle === 'YEARLY'
+        const unitBase = resolvePlanBasePrice(selectedPlan, selectedBillingCycle);
+        if (unitBase !== null) {
+          const annualSavingPerYear = selectedBillingCycle === 'YEARLY'
             ? Number(selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
             : 0;
+          const dp = computeDurationPricing({
+            unitPrice: unitBase,
+            billingCycle: selectedBillingCycle,
+            durationCount: selectedDurationCount,
+            annualSavingPerYear,
+            gstRatePercent: getSubscriptionGstRatePercent()
+          });
           paymentSummary = {
             billingCycle: selectedBillingCycle,
-            durationDays: getBillingCycleDurationDays(selectedBillingCycle, selectedPlan.durationDays),
-            subtotal: p.subtotal,
-            gstRate: p.gstRate,
-            gstAmount: p.gstAmount,
-            totalAmount: p.totalAmount,
-            totalAmountSubunits: p.totalAmountSubunits,
-            annualSaving: saving
+            durationCount: dp.durationCount,
+            durationUnit: dp.durationUnit,
+            durationLabel: dp.durationLabel,
+            durationDays: getBillingPeriodDurationDays(new Date(), selectedBillingCycle, selectedPlan.durationDays, dp.durationCount),
+            unitPrice: dp.unitPrice,
+            subtotal: dp.subtotal,
+            gstRate: dp.gstRate,
+            gstAmount: dp.gstAmount,
+            totalAmount: dp.totalAmount,
+            totalAmountSubunits: dp.totalAmountSubunits,
+            annualSaving: dp.annualSavingTotal
           };
         }
       }
@@ -3741,6 +3847,9 @@ class SaasService {
         paymentVerified: tenant.paymentVerified,
         selectedPlanId: tenant.selectedPlanId || null,
         selectedBillingCycle,
+        selectedDurationCount,
+        selectedDurationUnit,
+        durationLabel: paymentSummary?.durationLabel || formatDurationLabel(selectedDurationCount, selectedDurationUnit),
         selectedQuoteId: tenant.selectedQuoteId || null,
         selectedPackageAt: tenant.selectedPackageAt || null,
         rejectionReason: tenant.rejectionReason || null,
@@ -3769,7 +3878,8 @@ class SaasService {
     planId: string,
     actorEmail: string,
     billingCycle?: string,
-    quoteId?: string
+    quoteId?: string,
+    durationCount?: unknown
   ): Promise<any> {
     const pool = await this.tryGetRawPool();
     await this.ensureOnboardingSchemaReady(pool);
@@ -3794,6 +3904,8 @@ class SaasService {
     }
 
     let selectedBillingCycle = normalizeSelectableBillingCycle(billingCycle || 'MONTHLY');
+    let selectedDurationCount = 1;
+    let selectedDurationUnit: DurationUnit = getDefaultDurationUnit(selectedBillingCycle);
     let resolvedQuoteId: string | null = null;
     let pricingAudit: any;
 
@@ -3806,39 +3918,69 @@ class SaasService {
         );
       }
       selectedBillingCycle = normalizeSelectableBillingCycle(approvedQuote.billingCycle || 'CUSTOM');
+      selectedDurationCount = 1;
+      selectedDurationUnit = 'DAYS';
       resolvedQuoteId = approvedQuote.id;
       pricingAudit = {
         ...computeSubscriptionPricing(approvedQuote.agreedPrice),
         billingCycle: selectedBillingCycle,
+        durationCount: selectedDurationCount,
+        durationUnit: selectedDurationUnit,
+        durationDays: Number(approvedQuote.durationDays || 365),
         quoteId: approvedQuote.id,
         quoteNumber: approvedQuote.quoteNumber
       };
     } else {
       if (selectedBillingCycle === 'CUSTOM') selectedBillingCycle = 'MONTHLY';
-      const basePrice = resolvePlanBasePrice(plan, selectedBillingCycle);
-      if (basePrice === null || basePrice <= 0) {
+      const durCheck = validateDurationCount(selectedBillingCycle, durationCount);
+      if (!durCheck.valid) {
+        throw Object.assign(
+          new Error(durCheck.error || 'Invalid subscription duration selected.'),
+          { statusCode: 400, code: 'INVALID_DURATION' }
+        );
+      }
+      selectedDurationCount = durCheck.count;
+      selectedDurationUnit = durCheck.unit;
+      const unitBasePrice = resolvePlanBasePrice(plan, selectedBillingCycle);
+      if (unitBasePrice === null || unitBasePrice <= 0) {
         throw Object.assign(
           new Error(`Selected package "${plan.name}" does not have a valid ${selectedBillingCycle} price configured.`),
           { statusCode: 400, code: 'INVALID_PLAN_PRICE' }
         );
       }
-      const annualSaving = selectedBillingCycle === 'YEARLY'
+      const annualSavingPerYear = selectedBillingCycle === 'YEARLY'
         ? computeAnnualSaving(plan.monthlyPrice, plan.yearlyPrice)
         : 0;
-      pricingAudit = {
-        ...computeSubscriptionPricing(basePrice),
+      const dp = computeDurationPricing({
+        unitPrice: unitBasePrice,
         billingCycle: selectedBillingCycle,
-        annualSaving
+        durationCount: selectedDurationCount,
+        annualSavingPerYear,
+        gstRatePercent: getSubscriptionGstRatePercent()
+      });
+      pricingAudit = {
+        unitPrice: dp.unitPrice,
+        subtotal: dp.subtotal,
+        gstRate: dp.gstRate,
+        gstAmount: dp.gstAmount,
+        totalAmount: dp.totalAmount,
+        totalAmountSubunits: dp.totalAmountSubunits,
+        billingCycle: selectedBillingCycle,
+        durationCount: dp.durationCount,
+        durationUnit: dp.durationUnit,
+        durationLabel: dp.durationLabel,
+        annualSaving: dp.annualSavingTotal
       };
     }
 
     await pool.query(
       `UPDATE \`saas_tenants\`
        SET \`current_plan_id\` = ?, \`selected_plan_id\` = ?, \`selected_billing_cycle\` = ?,
+           \`selected_duration_count\` = ?, \`selected_duration_unit\` = ?,
            \`selected_quote_id\` = ?, \`pricing_version\` = ?, \`selected_package_at\` = NOW(),
            \`onboarding_status\` = 'PACKAGE_SELECTED', \`rejection_reason\` = NULL
        WHERE \`id\` = ?`,
-      [plan.id, plan.id, selectedBillingCycle, resolvedQuoteId, OFFICIAL_PRICING_VERSION, tenant.id]
+      [plan.id, plan.id, selectedBillingCycle, selectedDurationCount, selectedDurationUnit, resolvedQuoteId, OFFICIAL_PRICING_VERSION, tenant.id]
     );
 
     await this.appendAuditLog({
@@ -3968,9 +4110,17 @@ class SaasService {
       `UPDATE \`saas_tenants\`
        SET \`payment_verified\` = 1, \`onboarding_status\` = 'PENDING_ADMIN_APPROVAL',
            \`status\` = 'PENDING', \`current_plan_id\` = ?, \`selected_billing_cycle\` = ?,
+           \`selected_duration_count\` = ?, \`selected_duration_unit\` = ?,
            \`last_payment_order_id\` = ?, \`rejection_reason\` = NULL
        WHERE \`id\` = ? AND \`onboarding_status\` NOT IN ('APPROVED', 'SUSPENDED', 'DEACTIVATED')`,
-      [order.plan_id, order.billing_cycle || 'MONTHLY', order.id, order.tenant_id]
+      [
+        order.plan_id,
+        order.billing_cycle || 'MONTHLY',
+        Math.max(1, Math.floor(Number(order.duration_count || 1))),
+        String(order.duration_unit || getDefaultDurationUnit(order.billing_cycle || 'MONTHLY')).toUpperCase(),
+        order.id,
+        order.tenant_id
+      ]
     );
 
     // If this payment settled a Custom Enterprise quotation, mark quote PAID atomically
@@ -4078,6 +4228,8 @@ class SaasService {
 
       // Compute authoritative payable amount strictly from MySQL plan or approved Custom Enterprise quotation
       let orderBillingCycle = normalizeSelectableBillingCycle(tenant.selectedBillingCycle || 'MONTHLY');
+      let orderDurationCount = 1;
+      let orderDurationUnit: DurationUnit = getDefaultDurationUnit(orderBillingCycle);
       let orderDurationDays = getBillingCycleDurationDays(orderBillingCycle, plan.durationDays);
       let orderAnnualSaving = 0;
       let orderQuoteId: string | null = null;
@@ -4092,15 +4244,29 @@ class SaasService {
           );
         }
         orderBillingCycle = normalizeSelectableBillingCycle(quote.billingCycle || 'CUSTOM');
+        orderDurationCount = 1;
+        orderDurationUnit = 'DAYS';
         orderDurationDays = Math.max(1, Number(quote.durationDays || 365));
         orderQuoteId = quote.id;
         authoritativeBasePrice = quote.agreedPrice;
       } else {
         if (orderBillingCycle === 'CUSTOM') orderBillingCycle = 'MONTHLY';
-        authoritativeBasePrice = resolvePlanBasePrice(plan, orderBillingCycle);
-        orderDurationDays = getBillingPeriodDurationDays(new Date(), orderBillingCycle, plan.durationDays);
+        const durCheck = validateDurationCount(orderBillingCycle, tenant.selectedDurationCount ?? 1);
+        if (!durCheck.valid) {
+          throw Object.assign(
+            new Error(durCheck.error || 'Invalid subscription duration.'),
+            { statusCode: 400, code: 'INVALID_DURATION' }
+          );
+        }
+        orderDurationCount = durCheck.count;
+        orderDurationUnit = durCheck.unit;
+        const unitBasePrice = resolvePlanBasePrice(plan, orderBillingCycle);
+        authoritativeBasePrice = unitBasePrice !== null
+          ? Number((unitBasePrice * orderDurationCount).toFixed(2))
+          : null;
+        orderDurationDays = getBillingPeriodDurationDays(new Date(), orderBillingCycle, plan.durationDays, orderDurationCount);
         orderAnnualSaving = orderBillingCycle === 'YEARLY'
-          ? computeAnnualSaving(plan.monthlyPrice, plan.yearlyPrice)
+          ? Number((computeAnnualSaving(plan.monthlyPrice, plan.yearlyPrice) * orderDurationCount).toFixed(2))
           : 0;
       }
 
@@ -4112,7 +4278,8 @@ class SaasService {
       }
 
       const pricing = computeSubscriptionPricing(authoritativeBasePrice);
-      const cleanIdemp = String(idempotencyKey || `idemp-${tenant.id}-${plan.id}-${orderBillingCycle}-${crypto.randomBytes(8).toString('hex')}`)
+      const orderDurationLabel = formatDurationLabel(orderDurationCount, orderDurationUnit, orderDurationDays);
+      const cleanIdemp = String(idempotencyKey || `idemp-${tenant.id}-${plan.id}-${orderBillingCycle}-${orderDurationCount}-${crypto.randomBytes(8).toString('hex')}`)
         .trim()
         .replace(/[^a-zA-Z0-9._:-]/g, '')
         .slice(0, 128);
@@ -4134,15 +4301,19 @@ class SaasService {
         const existingSubunits = Math.round(Number(existingRow.total_amount || 0) * 100);
         const existingCurrency = String(existingRow.currency || 'INR').trim().toUpperCase();
         const existingCycle = String(existingRow.billing_cycle || '').toUpperCase();
+        const existingDurCount = Math.max(1, Math.floor(Number(existingRow.duration_count || 1)));
+        const existingDurUnit = String(existingRow.duration_unit || getDefaultDurationUnit(existingCycle)).toUpperCase();
         const matchesSelection =
           String(existingRow.plan_id) === plan.id &&
           existingCycle === orderBillingCycle &&
+          existingDurCount === orderDurationCount &&
+          existingDurUnit === orderDurationUnit &&
           existingSubunits === pricing.totalAmountSubunits &&
           existingCurrency === planCurrency;
 
         if (!matchesSelection) {
           throw Object.assign(
-            new Error('Payment request key does not match the currently selected package, billing cycle, or amount. Please retry.'),
+            new Error('Payment request key does not match the currently selected package, billing cycle, duration, or amount. Please retry.'),
             { statusCode: 409, code: 'IDEMPOTENCY_KEY_CONFLICT' }
           );
         }
@@ -4174,16 +4345,18 @@ class SaasService {
         }
       }
 
-      // 2. Reuse active PAYMENT_PENDING order for identical tenant + plan + billing_cycle + amount + currency
+      // 2. Reuse active PAYMENT_PENDING order for identical tenant + plan + billing_cycle + duration + amount + currency
       //    so refreshes, double-clicks, or network drops never create duplicate gateway orders.
       if (pricing.totalAmount > 0 && tenant.onboardingStatus !== 'PAYMENT_FAILED') {
         const [activePendingRows]: any = await lockConn.query(
           `SELECT * FROM \`saas_payment_orders\`
-           WHERE \`tenant_id\` = ? AND \`plan_id\` = ? AND \`billing_cycle\` = ? AND \`provider\` = 'RAZORPAY'
+           WHERE \`tenant_id\` = ? AND \`plan_id\` = ? AND \`billing_cycle\` = ?
+             AND \`duration_count\` = ? AND \`duration_unit\` = ?
+             AND \`provider\` = 'RAZORPAY'
              AND \`status\` = 'PAYMENT_PENDING' AND \`gateway_order_id\` IS NOT NULL
              AND \`created_at\` >= DATE_SUB(NOW(), INTERVAL 6 HOUR)
            ORDER BY \`created_at\` DESC LIMIT 1`,
-          [tenant.id, plan.id, orderBillingCycle]
+          [tenant.id, plan.id, orderBillingCycle, orderDurationCount, orderDurationUnit]
         );
         if (Array.isArray(activePendingRows) && activePendingRows.length > 0) {
           const pendingRow = activePendingRows[0];
@@ -4286,6 +4459,9 @@ class SaasService {
             planId: plan.id,
             planCode: plan.code,
             billingCycle: orderBillingCycle,
+            durationCount: String(orderDurationCount),
+            durationUnit: orderDurationUnit,
+            durationLabel: orderDurationLabel,
             ...(orderQuoteId ? { quoteId: orderQuoteId } : {}),
             orderRef
           }
@@ -4303,9 +4479,9 @@ class SaasService {
           await lockConn.query(
             `INSERT INTO \`saas_payment_orders\`
              (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
-              \`billing_cycle\`, \`duration_days\`, \`quote_id\`, \`annual_saving\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+              \`billing_cycle\`, \`duration_days\`, \`duration_count\`, \`duration_unit\`, \`quote_id\`, \`annual_saving\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
               \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`, \`failure_reason\`, \`metadata_json\`)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RAZORPAY', NULL, 'FAILED', ?, ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'RAZORPAY', NULL, 'FAILED', ?, ?)`,
             [
               orderId,
               orderRef,
@@ -4315,6 +4491,8 @@ class SaasService {
               plan.name,
               orderBillingCycle,
               orderDurationDays,
+              orderDurationCount,
+              orderDurationUnit,
               orderQuoteId,
               orderAnnualSaving,
               pricing.subtotal,
@@ -4341,6 +4519,8 @@ class SaasService {
           details: {
             orderRef,
             billingCycle: orderBillingCycle,
+            durationCount: orderDurationCount,
+            durationUnit: orderDurationUnit,
             origin: gwErr?.origin || 'BACKEND',
             code: gwErr?.code || 'PAYMENT_GATEWAY_ORDER_FAILED',
             gatewayStatus: gwErr?.gatewayStatus || null,
@@ -4355,6 +4535,9 @@ class SaasService {
         gatewayStatus: gatewayOrder.status,
         amountSubunits: gatewayOrder.amountSubunits,
         billingCycle: orderBillingCycle,
+        durationCount: orderDurationCount,
+        durationUnit: orderDurationUnit,
+        durationLabel: orderDurationLabel,
         annualSaving: orderAnnualSaving,
         quoteId: orderQuoteId
       });
@@ -4366,9 +4549,9 @@ class SaasService {
         await lockConn.query(
           `INSERT INTO \`saas_payment_orders\`
            (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
-            \`billing_cycle\`, \`duration_days\`, \`quote_id\`, \`annual_saving\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+            \`billing_cycle\`, \`duration_days\`, \`duration_count\`, \`duration_unit\`, \`quote_id\`, \`annual_saving\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
             \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`, \`metadata_json\`)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAYMENT_PENDING', ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAYMENT_PENDING', ?)`,
           [
             orderId,
             orderRef,
@@ -4378,6 +4561,8 @@ class SaasService {
             plan.name,
             orderBillingCycle,
             orderDurationDays,
+            orderDurationCount,
+            orderDurationUnit,
             orderQuoteId,
             orderAnnualSaving,
             pricing.subtotal,
@@ -4955,9 +5140,20 @@ class SaasService {
       ).toUpperCase() as BillingCycle;
       const now = new Date();
       const isCustomQuoteOrder = Boolean(verifiedOrder?.quote_id || tenant.selectedQuoteId || paidBillingCycle === 'CUSTOM');
+      const paidDurationCount = isCustomQuoteOrder
+        ? 1
+        : Math.max(1, Math.floor(Number(verifiedOrder?.duration_count ?? tenant.selectedDurationCount ?? 1)));
+      const paidDurationUnit: DurationUnit = isCustomQuoteOrder
+        ? 'DAYS'
+        : (String(verifiedOrder?.duration_unit || tenant.selectedDurationUnit || getDefaultDurationUnit(paidBillingCycle)).toUpperCase() as DurationUnit);
+      const paidDurationLabel = formatDurationLabel(
+        paidDurationCount,
+        paidDurationUnit,
+        verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays)
+      );
       const endDate = isCustomQuoteOrder
         ? new Date(now.getTime() + Math.max(1, Number(verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays))) * 86400 * 1000)
-        : addBillingPeriod(now, paidBillingCycle, plan.durationDays);
+        : addBillingPeriod(now, paidBillingCycle, plan.durationDays, paidDurationCount);
       startIso = now.toISOString();
       endIso = endDate.toISOString();
       const nextSubStatus = paidBillingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
@@ -4983,12 +5179,16 @@ class SaasService {
 
       const verifiedAmount = verifiedOrder
         ? Number(verifiedOrder.total_amount || 0)
-        : computeSubscriptionPricing(resolvePlanBasePrice(plan, paidBillingCycle) ?? plan.price).totalAmount;
+        : computeSubscriptionPricing(
+            Number(((resolvePlanBasePrice(plan, paidBillingCycle) ?? plan.price) * paidDurationCount).toFixed(2))
+          ).totalAmount;
 
       await conn.query(
         `UPDATE \`saas_tenants\`
          SET \`status\` = 'ACTIVE', \`onboarding_status\` = 'APPROVED', \`subscription_status\` = ?,
-             \`current_plan_id\` = ?, \`selected_billing_cycle\` = ?, \`pricing_version\` = ?,
+             \`current_plan_id\` = ?, \`selected_billing_cycle\` = ?,
+             \`selected_duration_count\` = ?, \`selected_duration_unit\` = ?,
+             \`pricing_version\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?,
              \`grace_period_days\` = ?, \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?,
              \`enabled_modules_override_json\` = ?, \`approved_by\` = ?, \`approved_at\` = NOW(),
@@ -4998,6 +5198,8 @@ class SaasService {
           nextSubStatus,
           plan.id,
           paidBillingCycle,
+          paidDurationCount,
+          paidDurationUnit,
           plan.pricingVersion || OFFICIAL_PRICING_VERSION,
           toMysqlDatetime(startIso),
           toMysqlDatetime(endIso),
@@ -5024,7 +5226,7 @@ class SaasService {
           actor.email,
           verifiedOrder?.quote_id
             ? `Approved after verified Custom Enterprise quote payment (${verifiedOrder.order_ref})`
-            : `Approved after verified payment (${paidBillingCycle})`
+            : `Approved after verified payment (${paidBillingCycle}, ${paidDurationLabel})`
         ]
       );
 

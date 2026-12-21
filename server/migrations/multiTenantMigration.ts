@@ -91,6 +91,8 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'payment_verified', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
   { name: 'selected_plan_id', definition: 'VARCHAR(64) DEFAULT NULL' },
   { name: 'selected_billing_cycle', definition: "VARCHAR(16) NOT NULL DEFAULT 'MONTHLY'" },
+  { name: 'selected_duration_count', definition: 'INT NOT NULL DEFAULT 1' },
+  { name: 'selected_duration_unit', definition: "VARCHAR(16) NOT NULL DEFAULT 'MONTH'" },
   { name: 'selected_quote_id', definition: 'VARCHAR(64) DEFAULT NULL' },
   { name: 'pricing_version', definition: 'VARCHAR(32) DEFAULT NULL' },
   { name: 'selected_package_at', definition: 'DATETIME DEFAULT NULL' },
@@ -113,7 +115,9 @@ export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> =
 
 export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
   { name: 'quote_id', definition: 'VARCHAR(64) DEFAULT NULL' },
-  { name: 'annual_saving', definition: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' }
+  { name: 'annual_saving', definition: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' },
+  { name: 'duration_count', definition: 'INT NOT NULL DEFAULT 1' },
+  { name: 'duration_unit', definition: "VARCHAR(16) NOT NULL DEFAULT 'MONTH'" }
 ];
 
 /**

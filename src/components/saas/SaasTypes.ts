@@ -87,6 +87,9 @@ export interface EffectiveSubscriptionInfo {
   planName: string;
   planCode: string;
   billingCycle: BillingCycle;
+  durationCount?: number;
+  durationUnit?: 'MONTH' | 'YEAR' | 'DAYS';
+  durationLabel?: string;
   tenantStatus: 'ACTIVE' | 'PENDING' | 'REJECTED' | 'SUSPENDED' | 'DEACTIVATED';
   onboardingStatus?: OnboardingStatus;
   paymentVerified?: boolean;
@@ -178,6 +181,9 @@ export interface PaymentOrderRecord {
   planName: string;
   billingCycle: string;
   durationDays: number;
+  durationCount?: number;
+  durationUnit?: 'MONTH' | 'YEAR' | 'DAYS';
+  durationLabel?: string;
   quoteId?: string | null;
   annualSaving?: number;
   subtotal: number;
@@ -220,6 +226,9 @@ export interface OnboardingContextResponse {
     paymentVerified: boolean;
     selectedPlanId: string | null;
     selectedBillingCycle?: string;
+    selectedDurationCount?: number;
+    selectedDurationUnit?: 'MONTH' | 'YEAR' | 'DAYS';
+    durationLabel?: string;
     selectedQuoteId?: string | null;
     selectedPackageAt: string | null;
     rejectionReason: string | null;
@@ -233,7 +242,11 @@ export interface OnboardingContextResponse {
   approvedCustomQuote?: CustomQuoteRecord | null;
   paymentSummary: {
     billingCycle?: string;
+    durationCount?: number;
+    durationUnit?: 'MONTH' | 'YEAR' | 'DAYS';
+    durationLabel?: string;
     durationDays?: number;
+    unitPrice?: number;
     subtotal: number;
     gstRate: number;
     gstAmount: number;
@@ -336,6 +349,8 @@ export interface TenantRecord {
   paymentVerified?: boolean;
   selectedPlanId?: string | null;
   selectedBillingCycle?: string;
+  selectedDurationCount?: number;
+  selectedDurationUnit?: 'MONTH' | 'YEAR' | 'DAYS';
   selectedQuoteId?: string | null;
   pricingVersion?: string | null;
   selectedPackageAt?: string | null;

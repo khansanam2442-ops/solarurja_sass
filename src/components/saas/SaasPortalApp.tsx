@@ -56,9 +56,13 @@ import {
 } from './SaasTypes';
 import {
   computeAnnualSaving,
+  computeDurationPricing,
   computePricingBreakdown,
   formatBillingCycleLabel,
+  formatDurationLabel,
   formatInrExact,
+  MAX_ANNUAL_DURATION,
+  MAX_MONTHLY_DURATION,
   resolvePlanBasePrice,
   SUBSCRIPTION_MIGRATION_POLICY
 } from '../../../shared/pricingCatalog';
@@ -964,6 +968,12 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               </span>
                             </span>
                             <span>
+                              Duration:{' '}
+                              <strong className="text-slate-900">
+                                {sub.durationLabel || formatDurationLabel(tenant.selectedDurationCount || 1, tenant.selectedDurationUnit || sub.billingCycle || 'MONTHLY')}
+                              </strong>
+                            </span>
+                            <span>
                               Amount:{' '}
                               <strong className="text-slate-900">
                                 {tenant.lastPaymentAmount !== null && tenant.lastPaymentAmount !== undefined
@@ -987,6 +997,11 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               <strong className="font-mono text-slate-800">
                                 {tenant.subscriptionEndDate ? tenant.subscriptionEndDate.slice(0, 10) : '—'}
                               </strong>
+                              {typeof sub.daysUntilExpiry === 'number' && (
+                                <span className="ml-1 text-[10px] font-semibold text-slate-500">
+                                  ({sub.daysUntilExpiry >= 0 ? `${sub.daysUntilExpiry}d left` : `expired ${Math.abs(sub.daysUntilExpiry)}d ago`})
+                                </span>
+                              )}
                             </span>
                             <span className="inline-flex items-center gap-1">
                               Renewal:{' '}
@@ -2258,6 +2273,7 @@ const CreateTenantModal: React.FC<{
   const defaultPlan = activePlans.find((p) => !p.isCustom) || activePlans[0] || plans[0];
   const [planId, setPlanId] = useState(defaultPlan?.id || 'plan-starter');
   const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [durationCount, setDurationCount] = useState<number>(1);
   const [customPrice, setCustomPrice] = useState('');
   const [markPaid, setMarkPaid] = useState(true);
   const [paymentMode, setPaymentMode] = useState('UPI');
@@ -2265,14 +2281,23 @@ const CreateTenantModal: React.FC<{
 
   const selectedPlan = plans.find((p) => p.id === planId) || defaultPlan;
   const isCustomSelected = Boolean(selectedPlan?.isCustom || selectedPlan?.billingCycle === 'CUSTOM');
-  const basePrice = isCustomSelected
-    ? (customPrice ? Number(customPrice) : 0)
-    : (selectedPlan ? resolvePlanBasePrice(selectedPlan, billingCycle) ?? 0 : 0);
-  const pricingPreview = computePricingBreakdown(basePrice, 18);
-  const annualSavingPreview =
-    !isCustomSelected && billingCycle === 'YEARLY' && selectedPlan
-      ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
-      : 0;
+  const unitBasePrice = !isCustomSelected && selectedPlan
+    ? resolvePlanBasePrice(selectedPlan, billingCycle) ?? 0
+    : 0;
+  const pricingPreview = isCustomSelected
+    ? computePricingBreakdown(customPrice ? Number(customPrice) : 0, 18)
+    : computeDurationPricing({
+        unitPrice: unitBasePrice,
+        billingCycle,
+        durationCount,
+        annualSavingPerYear: billingCycle === 'YEARLY' && selectedPlan
+          ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
+          : 0,
+        gstRatePercent: 18
+      });
+  const annualSavingPreview: number = !isCustomSelected && 'annualSavingTotal' in pricingPreview
+    ? Number(pricingPreview.annualSavingTotal || 0)
+    : 0;
 
   const handleCompanyChange = (val: string) => {
     setCompanyName(val);
@@ -2329,6 +2354,7 @@ const CreateTenantModal: React.FC<{
         address,
         planId,
         billingCycle: isCustomSelected ? 'CUSTOM' : billingCycle,
+        durationCount: isCustomSelected ? undefined : durationCount,
         customPrice: isCustomSelected ? Number(customPrice) : undefined,
         markPaid,
         paymentMode
@@ -2494,17 +2520,40 @@ const CreateTenantModal: React.FC<{
           </div>
 
           {!isCustomSelected ? (
-            <div>
-              <label className="block font-bold text-slate-700 mb-1">Billing Cycle *</label>
-              <select
-                value={billingCycle}
-                onChange={(e) => setBillingCycle(e.target.value === 'YEARLY' ? 'YEARLY' : 'MONTHLY')}
-                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
-              >
-                <option value="MONTHLY">Monthly (30 days)</option>
-                <option value="YEARLY">Yearly (365 days)</option>
-              </select>
-            </div>
+            <>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Billing Cycle *</label>
+                <select
+                  value={billingCycle}
+                  onChange={(e) => {
+                    const next = e.target.value === 'YEARLY' ? 'YEARLY' : 'MONTHLY';
+                    setBillingCycle(next);
+                    setDurationCount(1);
+                  }}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                >
+                  <option value="MONTHLY">Monthly Billing</option>
+                  <option value="YEARLY">Annual Billing</option>
+                </select>
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Duration *</label>
+                <select
+                  value={durationCount}
+                  onChange={(e) => setDurationCount(Number(e.target.value))}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+                >
+                  {Array.from(
+                    { length: billingCycle === 'YEARLY' ? MAX_ANNUAL_DURATION : MAX_MONTHLY_DURATION },
+                    (_, i) => i + 1
+                  ).map((n) => (
+                    <option key={n} value={n}>
+                      {formatDurationLabel(n, billingCycle)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </>
           ) : (
             <div>
               <label className="block font-bold text-slate-700 mb-1">Agreed Custom Price (INR, excl. GST) *</label>
@@ -2850,6 +2899,7 @@ const ManageSubscriptionModal: React.FC<{
         : 'MONTHLY';
   const [planId, setPlanId] = useState(tenant.currentPlanId);
   const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY' | 'CUSTOM'>(initialCycle);
+  const [durationCount, setDurationCount] = useState<number>(1);
   const [actionType, setActionType] = useState<'RENEWAL' | 'UPGRADE' | 'DOWNGRADE' | 'CUSTOM_OVERRIDE'>('RENEWAL');
   const [customDurationDays, setCustomDurationDays] = useState('');
   const [customPrice, setCustomPrice] = useState('');
@@ -2860,16 +2910,23 @@ const ManageSubscriptionModal: React.FC<{
 
   const selectedPlan = plans.find((p) => p.id === planId) || plans[0];
   const isCustomPlan = Boolean(selectedPlan?.isCustom || selectedPlan?.billingCycle === 'CUSTOM');
-  const resolvedBase = customPrice
-    ? Number(customPrice)
-    : selectedPlan && !isCustomPlan
-      ? resolvePlanBasePrice(selectedPlan, billingCycle === 'CUSTOM' ? 'MONTHLY' : billingCycle) ?? 0
-      : 0;
-  const breakdown = computePricingBreakdown(resolvedBase, 18);
-  const annualSaving =
-    !isCustomPlan && billingCycle === 'YEARLY' && selectedPlan && !customPrice
-      ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
-      : 0;
+  const unitBase = selectedPlan && !isCustomPlan
+    ? resolvePlanBasePrice(selectedPlan, billingCycle === 'CUSTOM' ? 'MONTHLY' : billingCycle) ?? 0
+    : 0;
+  const breakdown = customPrice || isCustomPlan || customDurationDays || billingCycle === 'CUSTOM'
+    ? computePricingBreakdown(customPrice ? Number(customPrice) : unitBase, 18)
+    : computeDurationPricing({
+        unitPrice: unitBase,
+        billingCycle,
+        durationCount,
+        annualSavingPerYear: billingCycle === 'YEARLY' && selectedPlan
+          ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
+          : 0,
+        gstRatePercent: 18
+      });
+  const annualSaving: number = !isCustomPlan && !customPrice && !customDurationDays && 'annualSavingTotal' in breakdown
+    ? Number(breakdown.annualSavingTotal || 0)
+    : 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2879,9 +2936,13 @@ const ManageSubscriptionModal: React.FC<{
     }
     setSaving(true);
     try {
+      const effectiveDurLabel = isCustomPlan || customDurationDays
+        ? (customDurationDays ? `${customDurationDays} days` : 'CUSTOM')
+        : formatDurationLabel(durationCount, billingCycle);
       await apiClient.changeSaasTenantSubscription(tenant.id, {
         planId,
         billingCycle: isCustomPlan ? 'CUSTOM' : billingCycle,
+        durationCount: isCustomPlan || customDurationDays || billingCycle === 'CUSTOM' ? undefined : durationCount,
         actionType,
         customDurationDays: customDurationDays ? Number(customDurationDays) : undefined,
         customPrice: customPrice ? Number(customPrice) : undefined,
@@ -2889,7 +2950,7 @@ const ManageSubscriptionModal: React.FC<{
         markPaid,
         paymentMode
       });
-      onSaved(`Subscription updated (${actionType} • ${isCustomPlan ? 'CUSTOM' : billingCycle}) for ${tenant.companyName}.`);
+      onSaved(`Subscription updated (${actionType} • ${isCustomPlan ? 'CUSTOM' : billingCycle} • ${effectiveDurLabel}) for ${tenant.companyName}.`);
     } catch (err: any) {
       onError(err.message || 'Failed to update tenant subscription.');
     } finally {
@@ -2946,14 +3007,37 @@ const ManageSubscriptionModal: React.FC<{
             <select
               value={isCustomPlan ? 'CUSTOM' : billingCycle}
               disabled={isCustomPlan}
-              onChange={(e) => setBillingCycle(e.target.value as 'MONTHLY' | 'YEARLY' | 'CUSTOM')}
+              onChange={(e) => {
+                setBillingCycle(e.target.value as 'MONTHLY' | 'YEARLY' | 'CUSTOM');
+                setDurationCount(1);
+              }}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold disabled:opacity-60"
             >
-              <option value="MONTHLY">Monthly (30 days)</option>
-              <option value="YEARLY">Yearly (365 days)</option>
+              <option value="MONTHLY">Monthly Billing</option>
+              <option value="YEARLY">Annual Billing</option>
               <option value="CUSTOM">Custom Term</option>
             </select>
           </div>
+          {!isCustomPlan && billingCycle !== 'CUSTOM' && (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Duration</label>
+              <select
+                value={durationCount}
+                onChange={(e) => setDurationCount(Number(e.target.value))}
+                disabled={Boolean(customDurationDays)}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold disabled:opacity-60"
+              >
+                {Array.from(
+                  { length: billingCycle === 'YEARLY' ? MAX_ANNUAL_DURATION : MAX_MONTHLY_DURATION },
+                  (_, i) => i + 1
+                ).map((n) => (
+                  <option key={n} value={n}>
+                    {formatDurationLabel(n, billingCycle)}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block font-bold text-slate-700 mb-1">
               {isCustomPlan ? 'Agreed Custom Price (INR) *' : 'Custom Price Override (INR)'}
@@ -3007,7 +3091,9 @@ const ManageSubscriptionModal: React.FC<{
 
         <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1 text-[11px]">
           <div className="flex justify-between">
-            <span className="text-slate-600">Base Price ({isCustomPlan ? 'CUSTOM' : billingCycle})</span>
+            <span className="text-slate-600">
+              Base Price ({isCustomPlan ? 'CUSTOM' : `${billingCycle} • ${customDurationDays ? `${customDurationDays}d` : formatDurationLabel(durationCount, billingCycle)}`})
+            </span>
             <span className="font-bold text-slate-900">{formatInrExact(breakdown.subtotal)}</span>
           </div>
           {annualSaving > 0 && (

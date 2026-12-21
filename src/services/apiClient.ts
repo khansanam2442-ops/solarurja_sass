@@ -4138,7 +4138,8 @@ class ApiClient {
   async selectOnboardingPackage(
     planId: string,
     billingCycle?: 'monthly' | 'annual' | 'custom' | 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM',
-    quoteId?: string
+    quoteId?: string,
+    durationCount?: number
   ): Promise<{ data: any; message?: string }> {
     const res = await this.onboardingRequest('/select-package', {
       method: 'POST',
@@ -4146,7 +4147,8 @@ class ApiClient {
       body: JSON.stringify({
         planId,
         ...(billingCycle ? { billingCycle } : {}),
-        ...(quoteId ? { quoteId } : {})
+        ...(quoteId ? { quoteId } : {}),
+        ...(durationCount !== undefined ? { durationCount } : {})
       })
     });
     return await this.parseJsonStrict(res, 'Failed to select package');

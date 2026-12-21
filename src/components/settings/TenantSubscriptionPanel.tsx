@@ -131,6 +131,11 @@ export const TenantSubscriptionPanel: React.FC = () => {
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-amber-300">
                   {formatBillingCycleLabel(subscription?.billingCycle || 'MONTHLY')}
                 </span>
+                {subscription?.durationLabel && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                    Duration: {subscription.durationLabel}
+                  </span>
+                )}
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
                   {subscription?.effectiveStatus || 'ACTIVE'}
                 </span>
@@ -142,6 +147,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
                 Workspace: <span className="font-mono font-bold text-slate-700">/{tenant?.subdomain || 'default'}</span> •{' '}
+                Duration: <strong className="text-slate-700">{subscription?.durationLabel || '—'}</strong> •{' '}
                 Start: {subscription?.startDate?.slice(0, 10) || '—'} •{' '}
                 Expiry: {subscription?.endDate?.slice(0, 10) || '—'} ({subscription?.daysUntilExpiry ?? 0} day(s) remaining)
               </p>

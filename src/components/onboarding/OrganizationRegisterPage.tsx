@@ -21,8 +21,8 @@ import { apiClient } from '../../services/apiClient';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { slugifyCompanyName } from '../../../shared/tenantSlugRules';
 import {
+  computeDurationPricing,
   computeEquivalentMonthlyCost,
-  computePricingBreakdown,
   formatInrExact,
   OFFICIAL_PRICING_PLANS
 } from '../../../shared/pricingCatalog';
@@ -45,6 +45,7 @@ const INDUSTRY_OPTIONS = [
 export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> = ({ mainDomain }) => {
   const [mode, setMode] = useState<'register' | 'signin'>('register');
   const [previewCycle, setPreviewCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [previewDuration, setPreviewDuration] = useState<number>(1);
 
   // Registration form fields
   const [companyName, setCompanyName] = useState('');
@@ -232,41 +233,69 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
 
         {/* Official Pricing Preview (Monthly / Yearly) */}
         <div className="mb-6 bg-slate-900/80 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-4">
             <div>
               <h2 className="text-sm sm:text-base font-black text-white">Subscription Plans & Pricing</h2>
               <p className="text-[11px] text-slate-400">All prices exclude 18% GST. Final payable amount is calculated securely on the server after registration.</p>
             </div>
-            <div className="inline-flex items-center bg-slate-950 border border-slate-700 rounded-xl p-1 self-start sm:self-auto w-full sm:w-auto grid grid-cols-2 sm:inline-flex">
-              <button
-                type="button"
-                onClick={() => setPreviewCycle('MONTHLY')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                  previewCycle === 'MONTHLY'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="grid grid-cols-2 sm:inline-flex items-center bg-slate-950 border border-slate-700 rounded-xl p-1 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewCycle('MONTHLY');
+                    setPreviewDuration(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    previewCycle === 'MONTHLY'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Monthly Billing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPreviewCycle('YEARLY');
+                    setPreviewDuration(1);
+                  }}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                    previewCycle === 'YEARLY'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Annual Billing
+                </button>
+              </div>
+              <select
+                aria-label="Preview subscription duration"
+                value={previewDuration}
+                onChange={(e) => setPreviewDuration(Number(e.target.value))}
+                className="px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-xs font-bold text-white focus:outline-none focus:border-amber-400"
               >
-                Monthly Billing
-              </button>
-              <button
-                type="button"
-                onClick={() => setPreviewCycle('YEARLY')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
-                  previewCycle === 'YEARLY'
-                    ? 'bg-amber-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                Annual Billing
-              </button>
+                {(previewCycle === 'YEARLY' ? [1, 2, 3, 4, 5] : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]).map((n) => (
+                  <option key={n} value={n}>
+                    {n} {previewCycle === 'YEARLY' ? (n === 1 ? 'Year' : 'Years') : (n === 1 ? 'Month' : 'Months')}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {OFFICIAL_PRICING_PLANS.map((plan) => {
-              const basePrice = previewCycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;
-              const breakdown = basePrice !== null ? computePricingBreakdown(basePrice, 18) : null;
+              const unitPrice = previewCycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;
+              const breakdown = unitPrice !== null
+                ? computeDurationPricing({
+                    unitPrice,
+                    billingCycle: previewCycle,
+                    durationCount: previewDuration,
+                    annualSavingPerYear: previewCycle === 'YEARLY' ? plan.annualSaving : 0,
+                    gstRatePercent: 18
+                  })
+                : null;
               const eqMonthly = previewCycle === 'YEARLY' ? computeEquivalentMonthlyCost(plan.yearlyPrice) : null;
               return (
                 <div
@@ -295,8 +324,13 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
                         <>
                           <p className="text-lg font-black text-white">
                             {formatInrExact(breakdown.subtotal, false)}
-                            <span className="text-[10px] font-semibold text-slate-400">/{previewCycle === 'YEARLY' ? 'yr' : 'mo'}</span>
+                            <span className="text-[10px] font-semibold text-slate-400"> / {breakdown.durationLabel}</span>
                           </p>
+                          {previewDuration > 1 && (
+                            <p className="text-[10px] text-amber-300 font-semibold">
+                              {formatInrExact(breakdown.unitPrice, false)}/{previewCycle === 'YEARLY' ? 'yr' : 'mo'} × {previewDuration}
+                            </p>
+                          )}
                           {eqMonthly !== null && (
                             <p className="text-[10px] font-semibold text-indigo-300">
                               ≈ {formatInrExact(eqMonthly)}/mo eq.
@@ -305,9 +339,9 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
                           <p className="text-[10px] text-slate-400">
                             {formatInrExact(breakdown.totalAmount)} incl. 18% GST
                           </p>
-                          {previewCycle === 'YEARLY' && plan.annualSaving ? (
+                          {previewCycle === 'YEARLY' && breakdown.annualSavingTotal > 0 ? (
                             <p className="mt-1 inline-block text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-1.5 py-0.5">
-                              Save {formatInrExact(plan.annualSaving, false)}/yr
+                              Save {formatInrExact(breakdown.annualSavingTotal, false)}
                             </p>
                           ) : null}
                         </>

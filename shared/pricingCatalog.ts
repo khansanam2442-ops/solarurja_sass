@@ -243,21 +243,144 @@ export function getBillingCycleDurationDays(cycle: string | null | undefined, fa
   return Math.max(1, Number(fallbackDays || 30));
 }
 
+export type DurationUnit = 'MONTH' | 'YEAR' | 'DAYS';
+
+export const MIN_MONTHLY_DURATION = 1;
+export const MAX_MONTHLY_DURATION = 12;
+export const MIN_ANNUAL_DURATION = 1;
+export const MAX_ANNUAL_DURATION = 5;
+
+export function getDefaultDurationUnit(billingCycle: string | null | undefined): DurationUnit {
+  const upper = String(billingCycle || '').trim().toUpperCase();
+  if (upper === 'YEARLY' || upper === 'ANNUAL') return 'YEAR';
+  if (upper === 'MONTHLY') return 'MONTH';
+  return 'DAYS';
+}
+
+export function validateDurationCount(
+  billingCycle: string | null | undefined,
+  rawCount: unknown
+): { valid: boolean; count: number; unit: DurationUnit; error?: string } {
+  const normalized = normalizeSelectableBillingCycle(billingCycle);
+  if (normalized === 'CUSTOM') {
+    return { valid: true, count: 1, unit: 'DAYS' };
+  }
+  const unit: DurationUnit = normalized === 'YEARLY' ? 'YEAR' : 'MONTH';
+  const min = unit === 'YEAR' ? MIN_ANNUAL_DURATION : MIN_MONTHLY_DURATION;
+  const max = unit === 'YEAR' ? MAX_ANNUAL_DURATION : MAX_MONTHLY_DURATION;
+
+  if (rawCount === undefined || rawCount === null || rawCount === '') {
+    return { valid: true, count: 1, unit };
+  }
+
+  const parsed = typeof rawCount === 'number' ? rawCount : Number(String(rawCount).trim());
+  if (!Number.isFinite(parsed) || !Number.isInteger(parsed)) {
+    return {
+      valid: false,
+      count: 1,
+      unit,
+      error: `Subscription duration must be a whole number of ${unit === 'YEAR' ? 'years' : 'months'} (${min}–${max}).`
+    };
+  }
+  if (parsed < min || parsed > max) {
+    return {
+      valid: false,
+      count: 1,
+      unit,
+      error: unit === 'YEAR'
+        ? `Annual billing duration must be between ${min} and ${max} years.`
+        : `Monthly billing duration must be between ${min} and ${max} months.`
+    };
+  }
+  return { valid: true, count: parsed, unit };
+}
+
+export function normalizeSafeDurationCount(
+  billingCycle: string | null | undefined,
+  rawCount: unknown
+): { count: number; unit: DurationUnit } {
+  const result = validateDurationCount(billingCycle, rawCount);
+  if (result.valid) return { count: result.count, unit: result.unit };
+  return { count: 1, unit: getDefaultDurationUnit(billingCycle) };
+}
+
+export function formatDurationLabel(
+  count: number | null | undefined,
+  unitOrCycle: string | null | undefined,
+  fallbackDays?: number | null
+): string {
+  const upper = String(unitOrCycle || '').trim().toUpperCase();
+  if (upper === 'DAYS' || upper === 'CUSTOM' || upper === 'TRIAL') {
+    const days = Math.max(1, Number(fallbackDays || count || 30));
+    return days === 1 ? '1 Day' : `${days} Days`;
+  }
+  const safeCount = Math.max(1, Math.floor(Number(count || 1)));
+  if (upper === 'YEAR' || upper === 'YEARLY' || upper === 'ANNUAL') {
+    return safeCount === 1 ? '1 Year' : `${safeCount} Years`;
+  }
+  return safeCount === 1 ? '1 Month' : `${safeCount} Months`;
+}
+
+export function computeDurationPricing(params: {
+  unitPrice: number;
+  billingCycle: string;
+  durationCount: number;
+  annualSavingPerYear?: number | null;
+  gstRatePercent?: number;
+}): {
+  unitPrice: number;
+  durationCount: number;
+  durationUnit: DurationUnit;
+  durationLabel: string;
+  subtotal: number;
+  gstRate: number;
+  gstAmount: number;
+  totalAmount: number;
+  totalAmountSubunits: number;
+  annualSavingTotal: number;
+} {
+  const normalized = normalizeSelectableBillingCycle(params.billingCycle);
+  const safeCount = Math.max(1, Math.floor(Number(params.durationCount || 1)));
+  const unit: DurationUnit = normalized === 'YEARLY' ? 'YEAR' : normalized === 'MONTHLY' ? 'MONTH' : 'DAYS';
+  const unitPrice = Number(Number(params.unitPrice || 0).toFixed(2));
+  const subtotal = Number((unitPrice * safeCount).toFixed(2));
+  const gst = computePricingBreakdown(subtotal, params.gstRatePercent ?? 18);
+  const savingPerYear = Number(params.annualSavingPerYear || 0);
+  const annualSavingTotal = normalized === 'YEARLY' && Number.isFinite(savingPerYear) && savingPerYear > 0
+    ? Number((savingPerYear * safeCount).toFixed(2))
+    : 0;
+  return {
+    unitPrice,
+    durationCount: safeCount,
+    durationUnit: unit,
+    durationLabel: formatDurationLabel(safeCount, unit),
+    subtotal: gst.subtotal,
+    gstRate: gst.gstRate,
+    gstAmount: gst.gstAmount,
+    totalAmount: gst.totalAmount,
+    totalAmountSubunits: gst.totalAmountSubunits,
+    annualSavingTotal
+  };
+}
+
 /**
  * Adds a calendar billing period to startDate:
- * - MONTHLY -> exactly 1 calendar month (clamped to end-of-month, e.g. Jan 31 -> Feb 28/29)
- * - YEARLY / ANNUAL -> exactly 12 calendar months (clamped for leap days, e.g. Feb 29 -> Feb 28)
+ * - MONTHLY -> exactly `1 * durationCount` calendar months (clamped to end-of-month, e.g. Jan 31 -> Feb 28/29)
+ * - YEARLY / ANNUAL -> exactly `12 * durationCount` calendar months (clamped for leap days, e.g. Feb 29 -> Feb 28)
  * - Other cycles (CUSTOM, TRIAL, etc.) -> fallbackDurationDays days
  */
 export function addBillingPeriod(
   startDate: Date,
   billingCycle: string | null | undefined,
-  fallbackDurationDays = 30
+  fallbackDurationDays = 30,
+  durationCount = 1
 ): Date {
   const base = new Date(startDate.getTime());
   const upper = String(billingCycle || '').trim().toUpperCase();
+  const safeCount = Math.max(1, Math.floor(Number(durationCount || 1)));
   if (upper === 'MONTHLY' || upper === 'YEARLY' || upper === 'ANNUAL') {
-    const monthsToAdd = upper === 'MONTHLY' ? 1 : 12;
+    const monthsPerUnit = upper === 'MONTHLY' ? 1 : 12;
+    const monthsToAdd = monthsPerUnit * safeCount;
     const targetDay = base.getUTCDate();
     const targetYear = base.getUTCFullYear();
     const targetMonth = base.getUTCMonth() + monthsToAdd;
@@ -275,9 +398,10 @@ export function addBillingPeriod(
 export function getBillingPeriodDurationDays(
   startDate: Date,
   billingCycle: string | null | undefined,
-  fallbackDurationDays = 30
+  fallbackDurationDays = 30,
+  durationCount = 1
 ): number {
-  const end = addBillingPeriod(startDate, billingCycle, fallbackDurationDays);
+  const end = addBillingPeriod(startDate, billingCycle, fallbackDurationDays, durationCount);
   return Math.max(1, Math.round((end.getTime() - startDate.getTime()) / 86400000));
 }
 
