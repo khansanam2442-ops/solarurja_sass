@@ -284,9 +284,18 @@ saasRouter.delete('/plans/:id', async (req: RequestWithTenant, res: Response) =>
 });
 
 // Tenants & Provisioning
-saasRouter.get('/tenants', async (_req: Request, res: Response) => {
+saasRouter.get('/tenants', async (req: Request, res: Response) => {
   try {
-    const tenants = await saasService.listTenants();
+    const onboardingStatusFilter = typeof req.query.onboardingStatus === 'string'
+      ? req.query.onboardingStatus.trim().toUpperCase()
+      : '';
+    let tenants = await saasService.listTenants();
+    if (onboardingStatusFilter && onboardingStatusFilter !== 'ALL') {
+      tenants = tenants.filter((t) =>
+        t.onboardingStatus === onboardingStatusFilter ||
+        t.subscription.effectiveStatus === onboardingStatusFilter
+      );
+    }
     res.json({ success: true, data: tenants, count: tenants.length });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to fetch tenants.');
@@ -312,13 +321,14 @@ saasRouter.get('/tenants/:id', async (req: Request, res: Response) => {
       res.status(404).json({ success: false, message: 'Tenant not found.' });
       return;
     }
-    const [plans, usage, invoices, payments, history, auditLogs, tickets] = await Promise.all([
+    const [plans, usage, invoices, payments, paymentOrders, history, auditLogs, tickets] = await Promise.all([
       saasService.listPlans(),
       saasService.getTenantUsageStats(tenant.id),
       saasService.listInvoices(tenant.id),
       saasService.listPayments(tenant.id),
+      saasService.listPaymentOrders(tenant.id),
       saasService.listSubscriptionsHistory(tenant.id),
-      saasService.listAuditLogs(tenant.id, 50),
+      saasService.listAuditLogs(tenant.id, 100),
       saasService.listSupportTickets(tenant.id)
     ]);
     const plan = plans.find((p) => p.id === tenant.currentPlanId) || null;
@@ -330,6 +340,7 @@ saasRouter.get('/tenants/:id', async (req: Request, res: Response) => {
         usage,
         invoices,
         payments,
+        paymentOrders,
         history,
         auditLogs,
         tickets
@@ -389,6 +400,44 @@ saasRouter.post('/tenants/:id/slug', async (req: RequestWithTenant, res: Respons
     });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to update tenant URL slug.');
+  }
+});
+
+saasRouter.post('/tenants/:id/approve', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (!req.saasOwner) {
+      res.status(401).json({ success: false, message: 'SaaS Owner authentication required.' });
+      return;
+    }
+    const result = await saasService.approveOrganization(req.params.id, req.saasOwner);
+    res.json({
+      success: true,
+      data: result.tenant,
+      subscription: result.subscription,
+      emailResult: result.emailResult,
+      message: `Organization "${result.tenant.companyName}" approved and activated.`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to approve organization.');
+  }
+});
+
+saasRouter.post('/tenants/:id/reject', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (!req.saasOwner) {
+      res.status(401).json({ success: false, message: 'SaaS Owner authentication required.' });
+      return;
+    }
+    const reason = String(req.body?.reason || '').trim();
+    const result = await saasService.rejectOrganization(req.params.id, reason, req.saasOwner);
+    res.json({
+      success: true,
+      data: result.tenant,
+      emailResult: result.emailResult,
+      message: `Organization "${result.tenant.companyName}" rejected.`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to reject organization.');
   }
 });
 

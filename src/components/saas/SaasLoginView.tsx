@@ -346,18 +346,34 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
             </>
           )}
 
-          <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-            <span className="flex items-center gap-1">
-              <Globe className="w-3.5 h-3.5 text-slate-400" />
-              <span>Client ERP Portal?</span>
-            </span>
-            <a
-              href="?tenant=default"
-              className="inline-flex items-center gap-1 font-bold text-amber-700 hover:text-amber-800"
-            >
-              <span>Open Default Tenant ERP</span>
-              <ExternalLink className="w-3 h-3" />
-            </a>
+          <div className="mt-5 pt-4 border-t border-slate-100 space-y-2.5 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <a
+                href="/register"
+                className="font-bold text-indigo-700 hover:text-indigo-800"
+              >
+                Register New Organization →
+              </a>
+              <a
+                href="/onboarding"
+                className="font-semibold text-slate-600 hover:text-slate-900"
+              >
+                Check Application Status
+              </a>
+            </div>
+            <div className="flex items-center justify-between text-slate-500 pt-2 border-t border-slate-100">
+              <span className="flex items-center gap-1">
+                <Globe className="w-3.5 h-3.5 text-slate-400" />
+                <span>Client ERP Portal?</span>
+              </span>
+              <a
+                href="?tenant=default"
+                className="inline-flex items-center gap-1 font-bold text-amber-700 hover:text-amber-800"
+              >
+                <span>Open Default Tenant ERP</span>
+                <ExternalLink className="w-3 h-3" />
+              </a>
+            </div>
           </div>
         </div>
 

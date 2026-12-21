@@ -303,7 +303,14 @@ async function createServerApp(httpServer?: http.Server) {
     console.warn('[Server Startup] MySQL database initialization notice:', dbInitErr?.message || dbInitErr);
   }
 
-  app.use(express.json({ limit: '50mb' }));
+  app.use(express.json({
+    limit: '50mb',
+    verify: (req: any, _res, buf) => {
+      if (buf && buf.length > 0) {
+        req.rawBody = buf;
+      }
+    }
+  }));
   app.use(express.urlencoded({ limit: '50mb', extended: true }));
   app.use(cookieParser());
   // Bind active portal mode & AsyncLocalStorage tenant context across ALL backend routes

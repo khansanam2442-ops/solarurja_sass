@@ -43,8 +43,16 @@ export const RESERVED_TENANT_SLUGS: ReadonlySet<string> = new Set([
   'login',
   'logout',
   'register',
+  'register-organization',
   'signup',
   'signin',
+  'onboarding',
+  'packages',
+  'checkout',
+  'payment-status',
+  'payment-callback',
+  'application-status',
+  'subscription-status',
   'forgot-password',
   'reset-password',
   'initialize',
@@ -112,6 +120,21 @@ export const RESERVED_TENANT_SLUGS: ReadonlySet<string> = new Set([
   '.htaccess',
   '_redirects'
 ]);
+
+export const ONBOARDING_STATUSES = [
+  'REGISTERED',
+  'PACKAGE_SELECTED',
+  'PAYMENT_PENDING',
+  'PAYMENT_FAILED',
+  'PAYMENT_VERIFIED',
+  'PENDING_ADMIN_APPROVAL',
+  'APPROVED',
+  'REJECTED',
+  'SUSPENDED',
+  'EXPIRED'
+] as const;
+
+export type OnboardingStatus = (typeof ONBOARDING_STATUSES)[number];
 
 /**
  * Validates whether a tenant slug satisfies URL safety, length (3..50),

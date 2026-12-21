@@ -3943,6 +3943,157 @@ class ApiClient {
     });
     return await this.handleResponse(res);
   }
+
+  async approveSaasTenant(tenantId: string): Promise<{ data: TenantRecord; subscription: EffectiveSubscriptionInfo; emailResult?: any; message?: string }> {
+    const res = await this.saasRequest(`/tenants/${encodeURIComponent(tenantId)}/approve`, {
+      method: 'POST'
+    });
+    return await this.parseJsonStrict(res, 'Failed to approve organization');
+  }
+
+  async rejectSaasTenant(tenantId: string, reason: string): Promise<{ data: TenantRecord; emailResult?: any; message?: string }> {
+    const res = await this.saasRequest(`/tenants/${encodeURIComponent(tenantId)}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason })
+    });
+    return await this.parseJsonStrict(res, 'Failed to reject organization');
+  }
+
+  // ==========================================================
+  // SELF-SERVICE ORGANIZATION REGISTRATION & ONBOARDING APIS
+  // ==========================================================
+  private onboardingTokenMemory: string | null = null;
+
+  private async onboardingRequest(path: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...((init.headers as Record<string, string>) || {})
+    };
+    if (!headers['X-Request-Id'] && !headers['x-request-id']) {
+      headers['X-Request-Id'] = this.generateRequestId();
+    }
+    if (this.onboardingTokenMemory) {
+      headers.Authorization = `Bearer ${this.onboardingTokenMemory}`;
+    }
+    return this.fetchWithTimeout(`${this.baseUrl}/public/onboarding${path}`, init, headers, timeoutMs);
+  }
+
+  async getOnboardingPlans(): Promise<{ data: any[]; gstRatePercent: number; gateway: any }> {
+    const res = await this.onboardingRequest('/plans');
+    return await this.parseJsonStrict(res, 'Failed to load subscription packages');
+  }
+
+  async checkOnboardingSlug(params: { slug?: string; name?: string }): Promise<SlugAvailabilityResult> {
+    const qs = new URLSearchParams();
+    if (params.slug) qs.set('slug', params.slug);
+    if (params.name) qs.set('name', params.name);
+    const res = await this.onboardingRequest(`/check-slug?${qs.toString()}`);
+    return await this.handleResponse(res);
+  }
+
+  async registerOrganization(payload: {
+    companyName: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone: string;
+    address: string;
+    city: string;
+    state: string;
+    pinCode: string;
+    gstNumber?: string;
+    industryType: string;
+    password: string;
+    confirmPassword: string;
+    subdomain: string;
+  }): Promise<{ data: any; token?: string; message?: string }> {
+    const res = await this.onboardingRequest('/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    const json = await this.parseJsonStrict(res, 'Organization registration failed');
+    if (json.token) this.onboardingTokenMemory = json.token;
+    return json;
+  }
+
+  async loginOnboarding(email: string, password: string): Promise<{ data: any; token?: string }> {
+    const res = await this.onboardingRequest('/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password })
+    });
+    const json = await this.parseJsonStrict(res, 'Unable to sign in');
+    if (json.token) this.onboardingTokenMemory = json.token;
+    return json;
+  }
+
+  async logoutOnboarding(): Promise<void> {
+    try {
+      await this.onboardingRequest('/logout', { method: 'POST' });
+    } catch {}
+    this.onboardingTokenMemory = null;
+  }
+
+  async getOnboardingMe(): Promise<{ ok: boolean; status: number; data?: any; message?: string }> {
+    const res = await this.onboardingRequest('/me');
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json.success) {
+      return { ok: true, status: res.status, data: json.data };
+    }
+    return { ok: false, status: res.status, message: json.message || json.error };
+  }
+
+  async selectOnboardingPackage(planId: string): Promise<{ data: any; message?: string }> {
+    const res = await this.onboardingRequest('/select-package', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ planId })
+    });
+    return await this.parseJsonStrict(res, 'Failed to select package');
+  }
+
+  async createOnboardingPaymentOrder(idempotencyKey?: string): Promise<{
+    order: any;
+    gateway: any;
+    freeTrialSubmitted?: boolean;
+    data: any;
+    message?: string;
+  }> {
+    const res = await this.onboardingRequest('/create-payment-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idempotencyKey })
+    });
+    return await this.parseJsonStrict(res, 'Failed to initialize payment order');
+  }
+
+  async verifyOnboardingPayment(payload: {
+    orderRef?: string;
+    gatewayOrderId: string;
+    gatewayPaymentId: string;
+    gatewaySignature: string;
+  }): Promise<{ verified: boolean; alreadyProcessed: boolean; order: any; data: any; message?: string }> {
+    const res = await this.onboardingRequest('/verify-payment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Payment verification failed');
+  }
+
+  async reportOnboardingPaymentFailed(payload: {
+    orderRef?: string;
+    gatewayOrderId?: string;
+    reason?: string;
+  }): Promise<{ data: any; message?: string }> {
+    const res = await this.onboardingRequest('/payment-failed', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to record payment status');
+  }
 }
 
 export interface EmailSettingsInfo {

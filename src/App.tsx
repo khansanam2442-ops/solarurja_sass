@@ -13,6 +13,8 @@ import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { LoginView } from './components/auth/LoginView';
 import { SaasLoginView } from './components/saas/SaasLoginView';
 import { SaasPortalApp } from './components/saas/SaasPortalApp';
+import { OrganizationRegisterPage } from './components/onboarding/OrganizationRegisterPage';
+import { OnboardingPortalPage } from './components/onboarding/OnboardingPortalPage';
 import { useWorkforcePresence } from './hooks/useWorkforcePresence';
 import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
 import { normalizeDomainHost, parseTenantPathFromPathname } from '../shared/tenantSlugRules';
@@ -386,9 +388,21 @@ const ProtectedApp: React.FC = () => {
     );
   }
 
-  // 1. Main Domain -> Isolated SaaS Owner Super Administrator Portal
+  // 1. Main Domain -> Public Onboarding/Registration routes OR Isolated SaaS Owner Super Administrator Portal
   if (portalMode === 'SAAS_MAIN') {
     const mainDomain = portalContext?.mainDomain || 'cloud.klyiatechnology.com';
+    const currentPath = typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/' : '/';
+    if (['/register', '/register-organization', '/signup'].includes(currentPath)) {
+      return <OrganizationRegisterPage mainDomain={mainDomain} />;
+    }
+    if (
+      currentPath === '/onboarding' ||
+      currentPath.startsWith('/onboarding/') ||
+      ['/packages', '/checkout', '/payment-status', '/application-status', '/subscription-status'].includes(currentPath)
+    ) {
+      return <OnboardingPortalPage mainDomain={mainDomain} />;
+    }
+
     if (!saasOwner) {
       return (
         <SaasLoginView
@@ -445,35 +459,67 @@ const ProtectedApp: React.FC = () => {
         : null;
 
   if (blockedStatus) {
+    const isOnboardingBlocked = [
+      'REGISTERED',
+      'PACKAGE_SELECTED',
+      'PAYMENT_PENDING',
+      'PAYMENT_FAILED',
+      'PAYMENT_VERIFIED',
+      'PENDING_ADMIN_APPROVAL',
+      'REJECTED'
+    ].includes(String(blockedStatus.effectiveStatus || '').toUpperCase());
+    const cleanMain = normalizeDomainHost(portalContext?.mainDomain, 'cloud.klyiatechnology.com');
+    const currentHost = typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+    const onMainHost = !currentHost || currentHost === cleanMain || currentHost === `www.${cleanMain}` || currentHost === 'localhost' || currentHost === '127.0.0.1';
+    const onboardingHref = onMainHost ? '/onboarding' : `${typeof window !== 'undefined' ? window.location.protocol : 'https:'}//${cleanMain}/onboarding`;
+
     return (
       <div className="min-h-screen bg-slate-950 text-white flex items-center justify-center p-6">
         <div className="max-w-lg w-full bg-slate-900 border border-slate-800 rounded-3xl p-8 text-center space-y-4 shadow-2xl">
           <div className="w-14 h-14 rounded-2xl bg-amber-500/15 text-amber-400 border border-amber-500/30 flex items-center justify-center mx-auto">
-            <Lock className="w-7 h-7" />
+            {blockedStatus.effectiveStatus === 'PENDING_ADMIN_APPROVAL' ? (
+              <Clock className="w-7 h-7" />
+            ) : (
+              <Lock className="w-7 h-7" />
+            )}
           </div>
           <span className="inline-block px-3 py-1 rounded-full bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold uppercase tracking-wider">
-            {blockedStatus.effectiveStatus}
+            {String(blockedStatus.effectiveStatus || '').replace(/_/g, ' ')}
           </span>
           <h1 className="text-xl font-black">{tenantBranding.companyName || 'Solar Urja Workspace'}</h1>
           <p className="text-xs text-slate-300 leading-relaxed">
             {blockedStatus.blockMessage ||
               'Access to this Solar Urja ERP workspace is currently paused pending subscription renewal or administrator reactivation.'}
           </p>
+          {(blockedStatus as any).rejectionReason && (
+            <div className="bg-rose-950/60 border border-rose-500/40 rounded-2xl p-3.5 text-left text-xs text-rose-200">
+              <strong className="block mb-0.5 text-rose-100">Rejection Reason:</strong>
+              {(blockedStatus as any).rejectionReason}
+            </div>
+          )}
           <div className="bg-slate-950/70 rounded-2xl p-4 border border-slate-800 text-left text-xs space-y-1 text-slate-400">
             {tenantSubscription?.planName && (
               <p>
                 Plan: <strong className="text-white">{tenantSubscription.planName}</strong>
               </p>
             )}
-            {tenantSubscription?.endDate && (
+            {tenantSubscription?.endDate && !isOnboardingBlocked && (
               <p>
                 Billing Expiry: <strong className="text-white">{tenantSubscription.endDate.slice(0, 10)}</strong>
               </p>
             )}
             <p className="text-emerald-400 font-semibold pt-1">
-              All client customers, projects, invoices, and accounting records are safely preserved.
+              All organization records remain safely preserved.
             </p>
           </div>
+          {isOnboardingBlocked && (
+            <a
+              href={onboardingHref}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold"
+            >
+              <span>Open Onboarding & Application Status</span>
+            </a>
+          )}
         </div>
       </div>
     );

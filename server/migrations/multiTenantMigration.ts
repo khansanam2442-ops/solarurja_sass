@@ -308,6 +308,114 @@ export async function ensureMultiTenantSchema(rawPool: mysql.Pool): Promise<void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
+  await rawPool.query(`
+    CREATE TABLE IF NOT EXISTS \`saas_onboarding_sessions\` (
+      \`id\` VARCHAR(128) PRIMARY KEY,
+      \`tenant_id\` VARCHAR(64) NOT NULL,
+      \`email\` VARCHAR(191) NOT NULL,
+      \`ip_address\` VARCHAR(64) DEFAULT NULL,
+      \`user_agent\` TEXT DEFAULT NULL,
+      \`expires_at\` TIMESTAMP NOT NULL,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      \`last_active_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX \`idx_saas_onb_sess_tenant\` (\`tenant_id\`),
+      INDEX \`idx_saas_onb_sess_expires\` (\`expires_at\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+
+  await rawPool.query(`
+    CREATE TABLE IF NOT EXISTS \`saas_payment_orders\` (
+      \`id\` VARCHAR(64) PRIMARY KEY,
+      \`order_ref\` VARCHAR(64) NOT NULL UNIQUE,
+      \`idempotency_key\` VARCHAR(128) NOT NULL UNIQUE,
+      \`tenant_id\` VARCHAR(64) NOT NULL,
+      \`plan_id\` VARCHAR(64) NOT NULL,
+      \`plan_name\` VARCHAR(128) NOT NULL,
+      \`billing_cycle\` VARCHAR(32) NOT NULL,
+      \`duration_days\` INT NOT NULL DEFAULT 30,
+      \`subtotal\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      \`gst_rate\` DECIMAL(5,2) NOT NULL DEFAULT 18.00,
+      \`gst_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      \`total_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+      \`currency\` VARCHAR(16) NOT NULL DEFAULT 'INR',
+      \`provider\` VARCHAR(32) NOT NULL DEFAULT 'RAZORPAY',
+      \`gateway_order_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
+      \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
+      \`gateway_signature\` VARCHAR(255) DEFAULT NULL,
+      \`status\` VARCHAR(32) NOT NULL DEFAULT 'CREATED',
+      \`invoice_id\` VARCHAR(64) DEFAULT NULL,
+      \`receipt_number\` VARCHAR(64) DEFAULT NULL,
+      \`failure_reason\` TEXT DEFAULT NULL,
+      \`verified_at\` DATETIME DEFAULT NULL,
+      \`metadata_json\` LONGTEXT DEFAULT NULL,
+      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      INDEX \`idx_saas_po_tenant\` (\`tenant_id\`),
+      INDEX \`idx_saas_po_status\` (\`status\`),
+      INDEX \`idx_saas_po_plan\` (\`plan_id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+
+  await rawPool.query(`
+    CREATE TABLE IF NOT EXISTS \`saas_payment_webhook_events\` (
+      \`event_id\` VARCHAR(191) PRIMARY KEY,
+      \`provider\` VARCHAR(32) NOT NULL,
+      \`event_type\` VARCHAR(128) NOT NULL,
+      \`gateway_order_id\` VARCHAR(128) DEFAULT NULL,
+      \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL,
+      \`payload_json\` LONGTEXT DEFAULT NULL,
+      \`processing_status\` VARCHAR(32) NOT NULL DEFAULT 'PROCESSED',
+      \`processed_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      INDEX \`idx_saas_wh_order\` (\`gateway_order_id\`),
+      INDEX \`idx_saas_wh_payment\` (\`gateway_payment_id\`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  `);
+
+  // Non-destructive column upgrades on saas_tenants for registration, payment & approval workflow
+  const tenantNewColumns: Array<{ name: string; definition: string }> = [
+    { name: 'pin_code', definition: "VARCHAR(16) NOT NULL DEFAULT ''" },
+    { name: 'industry_type', definition: "VARCHAR(128) NOT NULL DEFAULT 'Solar EPC'" },
+    { name: 'onboarding_status', definition: "VARCHAR(40) NOT NULL DEFAULT 'APPROVED'" },
+    { name: 'payment_verified', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
+    { name: 'selected_plan_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+    { name: 'selected_package_at', definition: 'DATETIME DEFAULT NULL' },
+    { name: 'approved_by', definition: 'VARCHAR(191) DEFAULT NULL' },
+    { name: 'approved_at', definition: 'DATETIME DEFAULT NULL' },
+    { name: 'rejected_by', definition: 'VARCHAR(191) DEFAULT NULL' },
+    { name: 'rejected_at', definition: 'DATETIME DEFAULT NULL' },
+    { name: 'rejection_reason', definition: 'TEXT DEFAULT NULL' },
+    { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' }
+  ];
+
+  for (const col of tenantNewColumns) {
+    try {
+      const [colRows]: any = await rawPool.query(
+        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND COLUMN_NAME = ? LIMIT 1`,
+        [col.name]
+      );
+      if (!Array.isArray(colRows) || colRows.length === 0) {
+        await rawPool.query(
+          `ALTER TABLE \`saas_tenants\` ADD COLUMN \`${col.name}\` ${col.definition}`
+        ).catch(() => {});
+      }
+    } catch {
+      // Non-fatal schema check
+    }
+  }
+
+  try {
+    const [idxRows]: any = await rawPool.query(
+      `SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND INDEX_NAME = 'idx_saas_tenants_onboarding_status' LIMIT 1`
+    );
+    if (!Array.isArray(idxRows) || idxRows.length === 0) {
+      await rawPool.query(
+        'CREATE INDEX `idx_saas_tenants_onboarding_status` ON `saas_tenants` (`onboarding_status`)'
+      ).catch(() => {});
+    }
+  } catch {}
+
   // 2. Seed baseline plans & default tenant non-destructively
   await rawPool.query(`
     INSERT IGNORE INTO \`saas_subscription_plans\`

@@ -33,14 +33,36 @@ export interface SubscriptionPlan {
   updatedAt: string;
 }
 
+export type OnboardingStatus =
+  | 'REGISTERED'
+  | 'PACKAGE_SELECTED'
+  | 'PAYMENT_PENDING'
+  | 'PAYMENT_FAILED'
+  | 'PAYMENT_VERIFIED'
+  | 'PENDING_ADMIN_APPROVAL'
+  | 'APPROVED'
+  | 'REJECTED'
+  | 'SUSPENDED'
+  | 'EXPIRED';
+
 export interface EffectiveSubscriptionInfo {
   planId: string;
   planName: string;
   planCode: string;
   billingCycle: BillingCycle;
-  tenantStatus: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  tenantStatus: 'ACTIVE' | 'PENDING' | 'REJECTED' | 'SUSPENDED' | 'DEACTIVATED';
+  onboardingStatus?: OnboardingStatus;
+  paymentVerified?: boolean;
+  rejectionReason?: string | null;
   subscriptionStatus: string;
   effectiveStatus:
+    | 'REGISTERED'
+    | 'PACKAGE_SELECTED'
+    | 'PAYMENT_PENDING'
+    | 'PAYMENT_FAILED'
+    | 'PAYMENT_VERIFIED'
+    | 'PENDING_ADMIN_APPROVAL'
+    | 'REJECTED'
     | 'TRIAL'
     | 'ACTIVE'
     | 'GRACE_PERIOD'
@@ -72,14 +94,98 @@ export interface TenantBranding {
 }
 
 export interface PublicSubscriptionPlan {
+  id?: string;
   code: string;
   name: string;
   description: string;
   billingCycle: BillingCycle;
   durationDays: number;
   price: number;
+  gstRate?: number;
+  gstAmount?: number;
+  totalAmount?: number;
   currency: string;
+  maxUsers?: number;
+  maxStorageMb?: number;
+  gracePeriodDays?: number;
+  enabledModules?: string[];
   features: string[];
+}
+
+export interface PaymentOrderRecord {
+  id: string;
+  orderRef: string;
+  idempotencyKey: string;
+  tenantId: string;
+  planId: string;
+  planName: string;
+  billingCycle: string;
+  durationDays: number;
+  subtotal: number;
+  gstRate: number;
+  gstAmount: number;
+  totalAmount: number;
+  currency: string;
+  provider: string;
+  gatewayOrderId?: string | null;
+  gatewayPaymentId?: string | null;
+  status: string;
+  invoiceId?: string | null;
+  receiptNumber?: string | null;
+  failureReason?: string | null;
+  verifiedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OnboardingContextResponse {
+  organization: {
+    id: string;
+    tenantCode: string;
+    companyName: string;
+    subdomain: string;
+    workspaceUrl: string;
+    loginUrl: string;
+    ownerName: string;
+    ownerEmail: string;
+    ownerPhone: string;
+    address: string;
+    city: string;
+    state: string;
+    pinCode: string;
+    gstNumber: string;
+    industryType: string;
+    status: string;
+    onboardingStatus: OnboardingStatus;
+    paymentVerified: boolean;
+    selectedPlanId: string | null;
+    selectedPackageAt: string | null;
+    rejectionReason: string | null;
+    approvedAt: string | null;
+    rejectedAt: string | null;
+    suspensionReason: string | null;
+    subscriptionEndDate: string;
+  };
+  subscription: EffectiveSubscriptionInfo;
+  selectedPlan: PublicSubscriptionPlan | null;
+  paymentSummary: {
+    subtotal: number;
+    gstRate: number;
+    gstAmount: number;
+    totalAmount: number;
+  } | null;
+  latestOrder: PaymentOrderRecord | null;
+  paymentOrders: PaymentOrderRecord[];
+  receipt: SaasInvoice | null;
+  plans: PublicSubscriptionPlan[];
+  gateway: {
+    configured: boolean;
+    provider: string;
+    keyId: string | null;
+    gstRatePercent: number;
+    message?: string;
+  };
+  gstRatePercent: number;
 }
 
 export interface SaasInitStatusResponse {
@@ -103,7 +209,10 @@ export interface PortalContextResponse {
   accessStatus?: {
     accessAllowed: boolean;
     effectiveStatus: EffectiveSubscriptionInfo['effectiveStatus'];
+    onboardingStatus?: OnboardingStatus;
+    blockCode?: string;
     blockMessage?: string;
+    rejectionReason?: string;
   } | null;
   publicPlans?: PublicSubscriptionPlan[];
   saasAuth?: {
@@ -144,12 +253,24 @@ export interface TenantRecord {
   address: string;
   city: string;
   state: string;
+  pinCode?: string;
   gstNumber: string;
+  industryType?: string;
   logoUrl: string;
-  status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  status: 'ACTIVE' | 'PENDING' | 'REJECTED' | 'SUSPENDED' | 'DEACTIVATED';
   suspensionReason?: string | null;
+  onboardingStatus?: OnboardingStatus;
+  paymentVerified?: boolean;
+  selectedPlanId?: string | null;
+  selectedPackageAt?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  rejectionReason?: string | null;
+  lastPaymentOrderId?: string | null;
   currentPlanId: string;
-  subscriptionStatus: 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED' | 'SUSPENDED';
+  subscriptionStatus: 'PENDING' | 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED' | 'SUSPENDED';
   subscriptionStartDate: string;
   subscriptionEndDate: string;
   gracePeriodDays: number;
@@ -252,6 +373,9 @@ export interface SaasDashboardSummary {
     activeTenants: number;
     trialTenants: number;
     gracePeriodTenants: number;
+    pendingApprovalTenants?: number;
+    onboardingTenants?: number;
+    rejectedTenants?: number;
     suspendedTenants: number;
     expiredTenants: number;
     inactiveTenants: number;

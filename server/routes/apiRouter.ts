@@ -33,6 +33,7 @@ import {
 } from '../services/emailService';
 import { saasService } from '../services/saasService';
 import { saasRouter } from './saasRouter';
+import { handlePaymentWebhook, onboardingRouter } from './onboardingRouter';
 import { DEFAULT_TENANT_ID, getCurrentTenantId } from '../utils/tenantRequestContext';
 import {
   assertActiveTenantSubscription,
@@ -393,7 +394,10 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
             accessStatus: {
               accessAllowed: false,
               effectiveStatus: ctx.subscription.effectiveStatus,
-              blockMessage: ctx.subscription.blockMessage
+              onboardingStatus: ctx.subscription.onboardingStatus,
+              blockCode: ctx.subscription.blockCode,
+              blockMessage: ctx.subscription.blockMessage,
+              ...(ctx.subscription.rejectionReason ? { rejectionReason: ctx.subscription.rejectionReason } : {})
             }
           }
         : {})
@@ -402,6 +406,10 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
     sendApiError(res, err, 'Failed to resolve portal context');
   }
 });
+
+// Mount public self-service organization onboarding & signed payment webhooks BEFORE tenant ERP auth
+apiRouter.use('/public/onboarding', onboardingRouter);
+apiRouter.post('/webhooks/payment/:provider', handlePaymentWebhook);
 
 apiRouter.use('/saas', saasRouter);
 

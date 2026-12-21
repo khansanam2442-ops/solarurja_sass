@@ -1,0 +1,572 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Sun,
+  Building2,
+  User,
+  Mail,
+  Phone,
+  MapPin,
+  Lock,
+  Eye,
+  EyeOff,
+  CheckCircle2,
+  AlertCircle,
+  Globe,
+  ArrowRight,
+  ArrowLeft,
+  ShieldCheck,
+  Loader2,
+  Briefcase
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import { slugifyCompanyName } from '../../../shared/tenantSlugRules';
+
+interface OrganizationRegisterPageProps {
+  mainDomain: string;
+}
+
+const INDUSTRY_OPTIONS = [
+  'Solar EPC',
+  'Rooftop Solar Installer',
+  'Commercial & Industrial Solar',
+  'Solar Distribution & Wholesale',
+  'Solar O&M Services',
+  'Electrical Contracting',
+  'Renewable Energy Consulting',
+  'Other'
+];
+
+export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> = ({ mainDomain }) => {
+  const [mode, setMode] = useState<'register' | 'signin'>('register');
+
+  // Registration form fields
+  const [companyName, setCompanyName] = useState('');
+  const [ownerName, setOwnerName] = useState('');
+  const [ownerEmail, setOwnerEmail] = useState('');
+  const [ownerPhone, setOwnerPhone] = useState('');
+  const [address, setAddress] = useState('');
+  const [city, setCity] = useState('');
+  const [stateName, setStateName] = useState('');
+  const [pinCode, setPinCode] = useState('');
+  const [gstNumber, setGstNumber] = useState('');
+  const [industryType, setIndustryType] = useState('Solar EPC');
+  const [subdomain, setSubdomain] = useState('');
+  const [slugTouched, setSlugTouched] = useState(false);
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  // Returning applicant login
+  const [loginEmail, setLoginEmail] = useState('');
+  const [loginPassword, setLoginPassword] = useState('');
+
+  // Slug availability check
+  const [slugState, setSlugState] = useState<{
+    checking: boolean;
+    available?: boolean;
+    valid?: boolean;
+    reason?: string;
+    suggestedSlug?: string;
+  }>({ checking: false });
+
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!slugTouched && companyName.trim()) {
+      setSubdomain(slugifyCompanyName(companyName));
+    }
+  }, [companyName, slugTouched]);
+
+  useEffect(() => {
+    const clean = subdomain.trim().toLowerCase();
+    if (!clean || clean.length < 3 || mode !== 'register') {
+      setSlugState({ checking: false });
+      return;
+    }
+    const timer = window.setTimeout(async () => {
+      setSlugState({ checking: true });
+      try {
+        const res = await apiClient.checkOnboardingSlug({ slug: clean, name: companyName });
+        setSlugState({
+          checking: false,
+          available: res.available,
+          valid: res.valid,
+          reason: res.reason,
+          suggestedSlug: res.suggestedSlug
+        });
+      } catch {
+        setSlugState({ checking: false });
+      }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [subdomain, companyName, mode]);
+
+  const navigateTo = (path: string) => {
+    window.location.assign(path);
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (password.length < 8) {
+      setErrorMsg('Password must be at least 8 characters long.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setErrorMsg('Password and confirm password do not match.');
+      return;
+    }
+    if (!/^[1-9][0-9]{5}$/.test(pinCode.trim())) {
+      setErrorMsg('Please enter a valid 6-digit Indian PIN code.');
+      return;
+    }
+    const cleanGst = gstNumber.trim().toUpperCase();
+    if (cleanGst && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(cleanGst)) {
+      setErrorMsg('GSTIN format is invalid (expected 15-character GSTIN, e.g., 22AAAAA0000A1Z5).');
+      return;
+    }
+    if (slugState.valid === false || slugState.available === false) {
+      setErrorMsg(slugState.reason || 'Please choose an available organization URL slug.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await apiClient.registerOrganization({
+        companyName: companyName.trim(),
+        ownerName: ownerName.trim(),
+        ownerEmail: ownerEmail.trim().toLowerCase(),
+        ownerPhone: ownerPhone.trim(),
+        address: address.trim(),
+        city: city.trim(),
+        state: stateName.trim(),
+        pinCode: pinCode.trim(),
+        gstNumber: cleanGst,
+        industryType,
+        password,
+        confirmPassword,
+        subdomain: subdomain.trim().toLowerCase()
+      });
+      navigateTo('/onboarding');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to register organization. Please verify your details and try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSubmitting(true);
+    try {
+      await apiClient.loginOnboarding(loginEmail.trim().toLowerCase(), loginPassword);
+      navigateTo('/onboarding');
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Invalid business email or password.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 py-8 px-4 sm:px-6 text-slate-900">
+      <div className="max-w-4xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 flex items-center justify-center shadow-lg shadow-amber-500/20">
+              <Sun className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">Register Your Organization</h1>
+              <p className="text-xs text-slate-400">Launch your dedicated Solar Urja ERP workspace on {mainDomain}</p>
+            </div>
+          </div>
+          <a
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-300 hover:text-white self-start sm:self-auto"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Platform Home</span>
+          </a>
+        </div>
+
+        {/* Step Indicator */}
+        <div className="grid grid-cols-4 gap-2 mb-6">
+          {[
+            { num: 1, label: 'Register', active: true },
+            { num: 2, label: 'Select Package', active: false },
+            { num: 3, label: 'Payment', active: false },
+            { num: 4, label: 'Approval', active: false }
+          ].map((step) => (
+            <div
+              key={step.num}
+              className={`rounded-2xl px-3 py-2.5 border text-center ${
+                step.active
+                  ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                  : 'bg-slate-900/60 border-slate-800 text-slate-500'
+              }`}
+            >
+              <span className="block text-[10px] font-bold uppercase tracking-wider">Step {step.num}</span>
+              <span className="text-xs font-bold">{step.label}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden">
+          <div className="flex border-b border-slate-100 bg-slate-50/70">
+            <button
+              type="button"
+              onClick={() => { setMode('register'); setErrorMsg(null); }}
+              className={`flex-1 py-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white text-slate-950 border-b-2 border-amber-500'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              New Organization Registration
+            </button>
+            <button
+              type="button"
+              onClick={() => { setMode('signin'); setErrorMsg(null); }}
+              className={`flex-1 py-3.5 text-xs font-bold transition-colors cursor-pointer ${
+                mode === 'signin'
+                  ? 'bg-white text-slate-950 border-b-2 border-amber-500'
+                  : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              Already Registered? Resume / Check Status
+            </button>
+          </div>
+
+          <div className="p-6 sm:p-8">
+            {errorMsg && (
+              <div className="mb-5 p-3.5 bg-rose-50 border border-rose-200 rounded-2xl flex items-start gap-2.5 text-xs text-rose-800">
+                <AlertCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <p className="font-semibold flex-1">{errorMsg}</p>
+              </div>
+            )}
+
+            {mode === 'signin' ? (
+              <form onSubmit={handleSignIn} className="max-w-md mx-auto space-y-4 py-4">
+                <p className="text-xs text-slate-600 text-center">
+                  Sign in with your registered organization business email and password to select a package, complete or retry payment, or check Super Admin approval status.
+                </p>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Registered Business Email</label>
+                  <div className="relative">
+                    <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type="email"
+                      required
+                      value={loginEmail}
+                      onChange={(e) => setLoginEmail(e.target.value)}
+                      placeholder="owner@yourcompany.com"
+                      className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1.5">Password</label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                    <input
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      value={loginPassword}
+                      onChange={(e) => setLoginPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full pl-10 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowPassword((v) => !v)}
+                      className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-md disabled:opacity-50 cursor-pointer"
+                >
+                  {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <><span>Continue to Onboarding Portal</span><ArrowRight className="w-4 h-4" /></>}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleRegister} className="space-y-6">
+                {/* Section 1: Organization Details */}
+                <div>
+                  <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+                    <Building2 className="w-4 h-4 text-amber-500" />
+                    <span>Organization Details</span>
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Organization / Company Name *</label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={companyName}
+                        onChange={(e) => setCompanyName(e.target.value)}
+                        placeholder="e.g. Sunrise Energy Pvt. Ltd."
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Industry / Business Type *</label>
+                      <div className="relative">
+                        <Briefcase className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                        <select
+                          required
+                          value={industryType}
+                          onChange={(e) => setIndustryType(e.target.value)}
+                          className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                        >
+                          {INDUSTRY_OPTIONS.map((opt) => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Unique Organization URL Slug *</label>
+                      <div className="flex items-stretch rounded-xl overflow-hidden border border-slate-200 bg-slate-50 focus-within:ring-2 focus-within:ring-amber-500/30 focus-within:border-amber-500">
+                        <span className="inline-flex items-center px-3 bg-slate-100 border-r border-slate-200 text-xs font-mono text-slate-500">
+                          <Globe className="w-3.5 h-3.5 mr-1.5 text-slate-400" />
+                          https://{mainDomain}/
+                        </span>
+                        <input
+                          type="text"
+                          required
+                          minLength={3}
+                          maxLength={50}
+                          value={subdomain}
+                          onChange={(e) => {
+                            setSlugTouched(true);
+                            setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
+                          }}
+                          placeholder="sunrise-energy"
+                          className="flex-1 px-3 py-2.5 bg-transparent text-xs font-mono font-bold text-slate-900 focus:outline-hidden"
+                        />
+                      </div>
+                      <div className="mt-1.5 text-[11px] flex items-center gap-1.5">
+                        {slugState.checking && (
+                          <span className="text-slate-500 inline-flex items-center gap-1"><Loader2 className="w-3 h-3 animate-spin" /> Checking availability...</span>
+                        )}
+                        {!slugState.checking && slugState.available === true && (
+                          <span className="text-emerald-700 font-semibold inline-flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> /{subdomain} is available!</span>
+                        )}
+                        {!slugState.checking && (slugState.available === false || slugState.valid === false) && (
+                          <span className="text-rose-700 font-semibold">
+                            {slugState.reason || 'This URL slug is unavailable.'}
+                            {slugState.suggestedSlug && (
+                              <button
+                                type="button"
+                                onClick={() => { setSlugTouched(true); setSubdomain(slugState.suggestedSlug!); }}
+                                className="ml-2 underline text-amber-700 hover:text-amber-800 cursor-pointer"
+                              >
+                                Use /{slugState.suggestedSlug}
+                              </button>
+                            )}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 2: Authorized Person */}
+                <div className="pt-4 border-t border-slate-100">
+                  <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+                    <User className="w-4 h-4 text-amber-500" />
+                    <span>Owner / Authorized Person</span>
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Full Name *</label>
+                      <input
+                        type="text"
+                        required
+                        minLength={2}
+                        value={ownerName}
+                        onChange={(e) => setOwnerName(e.target.value)}
+                        placeholder="Authorized person name"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Business Email *</label>
+                      <div className="relative">
+                        <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                        <input
+                          type="email"
+                          required
+                          value={ownerEmail}
+                          onChange={(e) => setOwnerEmail(e.target.value)}
+                          placeholder="owner@company.com"
+                          className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Mobile Number *</label>
+                      <div className="relative">
+                        <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
+                        <input
+                          type="tel"
+                          required
+                          value={ownerPhone}
+                          onChange={(e) => setOwnerPhone(e.target.value)}
+                          placeholder="+91 98250 00000"
+                          className="w-full pl-10 pr-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 3: Business Address & GST */}
+                <div className="pt-4 border-t border-slate-100">
+                  <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+                    <MapPin className="w-4 h-4 text-amber-500" />
+                    <span>Business Address & Tax Info</span>
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div className="sm:col-span-2">
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Business Address *</label>
+                      <input
+                        type="text"
+                        required
+                        minLength={5}
+                        value={address}
+                        onChange={(e) => setAddress(e.target.value)}
+                        placeholder="Street, building, area"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">City *</label>
+                      <input
+                        type="text"
+                        required
+                        value={city}
+                        onChange={(e) => setCity(e.target.value)}
+                        placeholder="e.g. Raipur"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">State *</label>
+                      <input
+                        type="text"
+                        required
+                        value={stateName}
+                        onChange={(e) => setStateName(e.target.value)}
+                        placeholder="e.g. Chhattisgarh"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">PIN Code *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={6}
+                        value={pinCode}
+                        onChange={(e) => setPinCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="492001"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">GSTIN (Optional)</label>
+                      <input
+                        type="text"
+                        maxLength={15}
+                        value={gstNumber}
+                        onChange={(e) => setGstNumber(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 15))}
+                        placeholder="22AAAAA0000A1Z5"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Section 4: Account Password */}
+                <div className="pt-4 border-t border-slate-100">
+                  <h2 className="text-xs font-black uppercase tracking-wider text-slate-500 mb-3 flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-amber-500" />
+                    <span>Admin Account Password</span>
+                  </h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Password * (min 8 chars)</label>
+                      <div className="relative">
+                        <input
+                          type={showPassword ? 'text' : 'password'}
+                          required
+                          minLength={8}
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          placeholder="Create a strong password"
+                          className="w-full px-3.5 pr-10 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowPassword((v) => !v)}
+                          className="absolute right-3 top-2.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                        >
+                          {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">Confirm Password *</label>
+                      <input
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        value={confirmPassword}
+                        onChange={(e) => setConfirmPassword(e.target.value)}
+                        placeholder="Re-enter password"
+                        className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:ring-2 focus:ring-amber-500/30 focus:border-amber-500"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <span>Next step: Choose a subscription package and complete verified payment before workspace activation.</span>
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={submitting}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 text-xs font-bold shadow-lg shadow-amber-500/20 disabled:opacity-50 cursor-pointer shrink-0"
+                  >
+                    {submitting ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <>
+                        <span>Register & Continue to Packages</span>
+                        <ArrowRight className="w-4 h-4" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

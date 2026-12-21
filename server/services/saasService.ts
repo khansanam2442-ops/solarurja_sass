@@ -23,11 +23,21 @@ import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
 import {
   isValidTenantSlug,
   normalizeDomainHost,
+  OnboardingStatus,
   parseTenantPathFromPathname,
   RESERVED_TENANT_SLUGS,
   slugifyCompanyName,
   TENANT_SLUG_REGEX
 } from '../../shared/tenantSlugRules';
+import {
+  computeSubscriptionPricing,
+  getSubscriptionGstRatePercent,
+  paymentGatewayService
+} from './paymentGatewayService';
+import {
+  sendOrganizationApprovedEmail,
+  sendOrganizationRejectedEmail
+} from './platformEmailService';
 
 export const ALL_ERP_MODULES = [
   'dashboard',
@@ -92,12 +102,24 @@ export interface TenantRecord {
   address: string;
   city: string;
   state: string;
+  pinCode?: string;
   gstNumber: string;
+  industryType?: string;
   logoUrl: string;
-  status: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  status: 'ACTIVE' | 'PENDING' | 'REJECTED' | 'SUSPENDED' | 'DEACTIVATED';
   suspensionReason?: string | null;
+  onboardingStatus: OnboardingStatus;
+  paymentVerified: boolean;
+  selectedPlanId?: string | null;
+  selectedPackageAt?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  rejectedBy?: string | null;
+  rejectedAt?: string | null;
+  rejectionReason?: string | null;
+  lastPaymentOrderId?: string | null;
   currentPlanId: string;
-  subscriptionStatus: 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED' | 'SUSPENDED';
+  subscriptionStatus: 'PENDING' | 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED' | 'SUSPENDED';
   subscriptionStartDate: string;
   subscriptionEndDate: string;
   gracePeriodDays: number;
@@ -117,9 +139,26 @@ export interface EffectiveSubscriptionInfo {
   planName: string;
   planCode: string;
   billingCycle: BillingCycle;
-  tenantStatus: 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED';
+  tenantStatus: TenantRecord['status'];
+  onboardingStatus: OnboardingStatus;
+  paymentVerified: boolean;
+  rejectionReason?: string | null;
   subscriptionStatus: string;
-  effectiveStatus: 'TRIAL' | 'ACTIVE' | 'GRACE_PERIOD' | 'EXPIRED' | 'SUSPENDED' | 'CANCELLED' | 'DEACTIVATED';
+  effectiveStatus:
+    | 'REGISTERED'
+    | 'PACKAGE_SELECTED'
+    | 'PAYMENT_PENDING'
+    | 'PAYMENT_FAILED'
+    | 'PAYMENT_VERIFIED'
+    | 'PENDING_ADMIN_APPROVAL'
+    | 'REJECTED'
+    | 'TRIAL'
+    | 'ACTIVE'
+    | 'GRACE_PERIOD'
+    | 'EXPIRED'
+    | 'SUSPENDED'
+    | 'CANCELLED'
+    | 'DEACTIVATED';
   accessAllowed: boolean;
   inGracePeriod: boolean;
   gracePeriodDays: number;
@@ -237,6 +276,11 @@ class SaasService {
   }
 
   private mapTenantRow(row: any): TenantRecord {
+    const rawOnb = String(row.onboarding_status || 'APPROVED').trim().toUpperCase() as OnboardingStatus;
+    const rawStatus = String(row.status || 'ACTIVE').trim().toUpperCase() as TenantRecord['status'];
+    const paymentVerified = row.payment_verified === undefined || row.payment_verified === null
+      ? rawOnb === 'APPROVED'
+      : (row.payment_verified === 1 || row.payment_verified === true);
     return {
       id: String(row.id),
       tenantCode: String(row.tenant_code),
@@ -249,10 +293,22 @@ class SaasService {
       address: String(row.address || ''),
       city: String(row.city || ''),
       state: String(row.state || ''),
+      pinCode: String(row.pin_code || ''),
       gstNumber: String(row.gst_number || ''),
+      industryType: String(row.industry_type || 'Solar EPC'),
       logoUrl: String(row.logo_url || '/logo-dark.png'),
-      status: (String(row.status || 'ACTIVE').toUpperCase() as 'ACTIVE' | 'SUSPENDED' | 'DEACTIVATED'),
+      status: rawStatus,
       suspensionReason: row.suspension_reason || null,
+      onboardingStatus: rawOnb,
+      paymentVerified,
+      selectedPlanId: row.selected_plan_id ? String(row.selected_plan_id) : null,
+      selectedPackageAt: row.selected_package_at ? new Date(row.selected_package_at).toISOString() : null,
+      approvedBy: row.approved_by || null,
+      approvedAt: row.approved_at ? new Date(row.approved_at).toISOString() : null,
+      rejectedBy: row.rejected_by || null,
+      rejectedAt: row.rejected_at ? new Date(row.rejected_at).toISOString() : null,
+      rejectionReason: row.rejection_reason || null,
+      lastPaymentOrderId: row.last_payment_order_id || null,
       currentPlanId: String(row.current_plan_id || 'plan-trial'),
       subscriptionStatus: (String(row.subscription_status || 'ACTIVE').toUpperCase() as any),
       subscriptionStartDate: row.subscription_start_date ? new Date(row.subscription_start_date).toISOString() : nowIso(),
@@ -291,13 +347,48 @@ class SaasService {
       ? Math.max(1, Math.ceil((graceEndMs - nowMs) / 86400000))
       : 0;
 
+    const onboardingStatus: OnboardingStatus = (tenant.onboardingStatus || 'APPROVED') as OnboardingStatus;
+    const paymentVerified = Boolean(tenant.paymentVerified);
+
     let effectiveStatus: EffectiveSubscriptionInfo['effectiveStatus'] = 'ACTIVE';
     let accessAllowed = true;
     let inGracePeriod = false;
     let blockCode: string | undefined;
     let blockMessage: string | undefined;
 
-    if (tenant.status === 'DEACTIVATED') {
+    if (onboardingStatus === 'REJECTED' || tenant.status === 'REJECTED') {
+      effectiveStatus = 'REJECTED';
+      accessAllowed = false;
+      blockCode = 'ORGANIZATION_REJECTED';
+      blockMessage = tenant.rejectionReason
+        ? `This organization registration was rejected: ${tenant.rejectionReason}`
+        : 'This organization registration was rejected by the platform administrator.';
+    } else if (onboardingStatus === 'REGISTERED') {
+      effectiveStatus = 'REGISTERED';
+      accessAllowed = false;
+      blockCode = 'PACKAGE_SELECTION_REQUIRED';
+      blockMessage = 'Please complete package selection and payment before accessing the ERP workspace.';
+    } else if (onboardingStatus === 'PACKAGE_SELECTED') {
+      effectiveStatus = 'PACKAGE_SELECTED';
+      accessAllowed = false;
+      blockCode = 'PAYMENT_REQUIRED';
+      blockMessage = 'Please complete subscription payment for your selected package to proceed to administrator approval.';
+    } else if (onboardingStatus === 'PAYMENT_PENDING') {
+      effectiveStatus = 'PAYMENT_PENDING';
+      accessAllowed = false;
+      blockCode = 'PAYMENT_PENDING';
+      blockMessage = 'Your subscription payment is still pending server-side verification.';
+    } else if (onboardingStatus === 'PAYMENT_FAILED') {
+      effectiveStatus = 'PAYMENT_FAILED';
+      accessAllowed = false;
+      blockCode = 'PAYMENT_FAILED';
+      blockMessage = 'Your last subscription payment attempt failed. Please retry payment from the onboarding portal.';
+    } else if (onboardingStatus === 'PAYMENT_VERIFIED' || onboardingStatus === 'PENDING_ADMIN_APPROVAL') {
+      effectiveStatus = onboardingStatus;
+      accessAllowed = false;
+      blockCode = 'PENDING_ADMIN_APPROVAL';
+      blockMessage = 'Payment verified! Your organization is awaiting Super Admin approval before workspace access is unlocked.';
+    } else if (tenant.status === 'DEACTIVATED') {
       effectiveStatus = 'DEACTIVATED';
       accessAllowed = false;
       blockCode = 'TENANT_DEACTIVATED';
@@ -314,6 +405,11 @@ class SaasService {
       accessAllowed = false;
       blockCode = 'SUBSCRIPTION_CANCELLED';
       blockMessage = 'This organization subscription has been cancelled. All ERP records remain preserved; contact billing to renew.';
+    } else if (tenant.subscriptionStatus === 'PENDING' || !paymentVerified) {
+      effectiveStatus = 'PAYMENT_PENDING';
+      accessAllowed = false;
+      blockCode = 'PAYMENT_VERIFICATION_REQUIRED';
+      blockMessage = 'Verified payment and active administrator approval are required to access this workspace.';
     } else if (nowMs <= endMs) {
       effectiveStatus = tenant.subscriptionStatus === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
       accessAllowed = true;
@@ -334,6 +430,9 @@ class SaasService {
       planCode: resolvedPlan?.code || 'STANDARD',
       billingCycle: resolvedPlan?.billingCycle || 'MONTHLY',
       tenantStatus: tenant.status,
+      onboardingStatus,
+      paymentVerified,
+      rejectionReason: tenant.rejectionReason || null,
       subscriptionStatus: tenant.subscriptionStatus,
       effectiveStatus,
       accessAllowed,
@@ -802,41 +901,60 @@ class SaasService {
   // SUBSCRIPTION PLANS
   // ==========================================================
   public async listPublicPlans(): Promise<Array<{
+    id: string;
     code: string;
     name: string;
     description: string;
     billingCycle: BillingCycle;
     durationDays: number;
     price: number;
+    gstRate: number;
+    gstAmount: number;
+    totalAmount: number;
     currency: string;
+    maxUsers: number;
+    maxStorageMb: number;
+    gracePeriodDays: number;
+    enabledModules: string[];
     features: string[];
   }>> {
     const pool = await this.tryGetRawPool();
     let rows: any;
     try {
       [rows] = await pool.query(
-        'SELECT `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
+        'SELECT `id`, `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `max_users`, `max_storage_mb`, `grace_period_days`, `enabled_modules_json`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
       );
     } catch (err: any) {
       if (err?.code === 'ER_NO_SUCH_TABLE') {
         await ensureMultiTenantSchema(pool);
         [rows] = await pool.query(
-          'SELECT `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
+          'SELECT `id`, `code`, `name`, `description`, `billing_cycle`, `duration_days`, `price`, `currency`, `max_users`, `max_storage_mb`, `grace_period_days`, `enabled_modules_json`, `features_json` FROM `saas_subscription_plans` WHERE `is_active` = 1 AND `is_custom` = 0 ORDER BY `price` ASC, `duration_days` ASC'
         );
       } else {
         throw err;
       }
     }
-    return (Array.isArray(rows) ? rows : []).map((row: any) => ({
-      code: String(row.code),
-      name: String(row.name),
-      description: String(row.description || ''),
-      billingCycle: (String(row.billing_cycle || 'MONTHLY').toUpperCase() as BillingCycle),
-      durationDays: Number(row.duration_days || 30),
-      price: Number(row.price || 0),
-      currency: String(row.currency || 'INR'),
-      features: safeJsonArray(row.features_json, [])
-    }));
+    return (Array.isArray(rows) ? rows : []).map((row: any) => {
+      const pricing = computeSubscriptionPricing(Number(row.price || 0));
+      return {
+        id: String(row.id),
+        code: String(row.code),
+        name: String(row.name),
+        description: String(row.description || ''),
+        billingCycle: (String(row.billing_cycle || 'MONTHLY').toUpperCase() as BillingCycle),
+        durationDays: Number(row.duration_days || 30),
+        price: pricing.subtotal,
+        gstRate: pricing.gstRate,
+        gstAmount: pricing.gstAmount,
+        totalAmount: pricing.totalAmount,
+        currency: String(row.currency || 'INR'),
+        maxUsers: Number(row.max_users || 15),
+        maxStorageMb: Number(row.max_storage_mb || 2048),
+        gracePeriodDays: Number(row.grace_period_days ?? 7),
+        enabledModules: safeJsonArray(row.enabled_modules_json, [...ALL_ERP_MODULES]),
+        features: safeJsonArray(row.features_json, [])
+      };
+    });
   }
 
   public async listPlans(): Promise<SubscriptionPlanRecord[]> {
@@ -1196,6 +1314,12 @@ class SaasService {
       logoUrl: String(input.logoUrl || '/logo-dark.png'),
       status: 'ACTIVE',
       suspensionReason: null,
+      onboardingStatus: 'APPROVED',
+      paymentVerified: true,
+      selectedPlanId: plan.id,
+      selectedPackageAt: startDate.toISOString(),
+      approvedBy: actor?.email || 'saas-admin',
+      approvedAt: startDate.toISOString(),
       currentPlanId: plan.id,
       subscriptionStatus: subStatus,
       subscriptionStartDate: startDate.toISOString(),
@@ -1648,6 +1772,19 @@ class SaasService {
     const pool = await this.tryGetRawPool();
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Tenant not found.'), { statusCode: 404 });
+
+    if (
+      status === 'ACTIVE' &&
+      existing.onboardingStatus &&
+      existing.onboardingStatus !== 'APPROVED'
+    ) {
+      throw Object.assign(
+        new Error(
+          `Cannot directly activate an organization in "${existing.onboardingStatus}" status. Verify payment and use the Approve Organization action instead.`
+        ),
+        { statusCode: 400, code: 'APPROVAL_REQUIRED' }
+      );
+    }
 
     const nextSubStatus = status === 'SUSPENDED'
       ? 'SUSPENDED'
@@ -2341,10 +2478,17 @@ class SaasService {
     const activeCount = tenants.filter((t) => t.subscription.effectiveStatus === 'ACTIVE').length;
     const trialCount = tenants.filter((t) => t.subscription.effectiveStatus === 'TRIAL').length;
     const graceCount = tenants.filter((t) => t.subscription.effectiveStatus === 'GRACE_PERIOD').length;
+    const pendingApprovalCount = tenants.filter((t) =>
+      ['PENDING_ADMIN_APPROVAL', 'PAYMENT_VERIFIED'].includes(t.onboardingStatus)
+    ).length;
+    const onboardingCount = tenants.filter((t) =>
+      ['REGISTERED', 'PACKAGE_SELECTED', 'PAYMENT_PENDING', 'PAYMENT_FAILED'].includes(t.onboardingStatus)
+    ).length;
+    const rejectedCount = tenants.filter((t) => t.onboardingStatus === 'REJECTED' || t.status === 'REJECTED').length;
     const suspendedCount = tenants.filter((t) => ['SUSPENDED', 'DEACTIVATED', 'CANCELLED'].includes(t.subscription.effectiveStatus)).length;
     const expiredCount = tenants.filter((t) => t.subscription.effectiveStatus === 'EXPIRED').length;
     const upcomingRenewals = tenants
-      .filter((t) => t.subscription.daysUntilExpiry <= 15 && t.subscription.daysUntilExpiry >= -7)
+      .filter((t) => t.onboardingStatus === 'APPROVED' && t.subscription.daysUntilExpiry <= 15 && t.subscription.daysUntilExpiry >= -7)
       .slice(0, 10);
 
     return {
@@ -2353,6 +2497,9 @@ class SaasService {
         activeTenants: activeCount,
         trialTenants: trialCount,
         gracePeriodTenants: graceCount,
+        pendingApprovalTenants: pendingApprovalCount,
+        onboardingTenants: onboardingCount,
+        rejectedTenants: rejectedCount,
         suspendedTenants: suspendedCount,
         expiredTenants: expiredCount,
         inactiveTenants: suspendedCount + expiredCount,
@@ -2588,6 +2735,1277 @@ class SaasService {
       notes: r.notes || '',
       createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso()
     }));
+  }
+
+  // ==========================================================
+  // SELF-SERVICE ORGANIZATION REGISTRATION & APPROVAL WORKFLOW
+  // ==========================================================
+  private mapPaymentOrderRow(r: any) {
+    return {
+      id: String(r.id),
+      orderRef: String(r.order_ref),
+      idempotencyKey: String(r.idempotency_key),
+      tenantId: String(r.tenant_id),
+      planId: String(r.plan_id),
+      planName: String(r.plan_name),
+      billingCycle: String(r.billing_cycle),
+      durationDays: Number(r.duration_days || 30),
+      subtotal: Number(r.subtotal || 0),
+      gstRate: Number(r.gst_rate || 0),
+      gstAmount: Number(r.gst_amount || 0),
+      totalAmount: Number(r.total_amount || 0),
+      currency: String(r.currency || 'INR'),
+      provider: String(r.provider || 'RAZORPAY'),
+      gatewayOrderId: r.gateway_order_id ? String(r.gateway_order_id) : null,
+      gatewayPaymentId: r.gateway_payment_id ? String(r.gateway_payment_id) : null,
+      status: String(r.status || 'CREATED'),
+      invoiceId: r.invoice_id ? String(r.invoice_id) : null,
+      receiptNumber: r.receipt_number ? String(r.receipt_number) : null,
+      failureReason: r.failure_reason ? String(r.failure_reason) : null,
+      verifiedAt: r.verified_at ? new Date(r.verified_at).toISOString() : null,
+      createdAt: r.created_at ? new Date(r.created_at).toISOString() : nowIso(),
+      updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : nowIso()
+    };
+  }
+
+  public async listPaymentOrders(tenantId?: string): Promise<any[]> {
+    const pool = await this.tryGetRawPool();
+    try {
+      const sql = tenantId
+        ? 'SELECT * FROM `saas_payment_orders` WHERE `tenant_id` = ? ORDER BY `created_at` DESC'
+        : 'SELECT * FROM `saas_payment_orders` ORDER BY `created_at` DESC LIMIT 200';
+      const [rows]: any = await pool.query(sql, tenantId ? [tenantId] : []);
+      return (Array.isArray(rows) ? rows : []).map((r: any) => this.mapPaymentOrderRow(r));
+    } catch (err: any) {
+      if (err?.code === 'ER_NO_SUCH_TABLE') return [];
+      throw err;
+    }
+  }
+
+  public async registerOrganization(
+    input: {
+      companyName: string;
+      ownerName: string;
+      ownerEmail: string;
+      ownerPhone: string;
+      address: string;
+      city: string;
+      state: string;
+      pinCode: string;
+      gstNumber?: string;
+      industryType: string;
+      password: string;
+      confirmPassword: string;
+      subdomain: string;
+    },
+    clientInfo?: { ip?: string; userAgent?: string }
+  ): Promise<{ tenant: TenantRecord; onboardingToken: string }> {
+    const companyName = String(input.companyName || '').trim();
+    const ownerName = String(input.ownerName || '').trim();
+    const ownerEmail = String(input.ownerEmail || '').trim().toLowerCase();
+    const ownerPhone = String(input.ownerPhone || '').trim();
+    const address = String(input.address || '').trim();
+    const city = String(input.city || '').trim();
+    const state = String(input.state || '').trim();
+    const pinCode = String(input.pinCode || '').trim();
+    const gstNumber = String(input.gstNumber || '').trim().toUpperCase();
+    const industryType = String(input.industryType || '').trim();
+    const password = String(input.password || '');
+    const confirmPassword = String(input.confirmPassword || '');
+    const subdomain = String(input.subdomain || '').trim().toLowerCase();
+
+    if (!companyName || companyName.length < 2 || companyName.length > 200) {
+      throw Object.assign(new Error('Organization/company name is required (2–200 characters).'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!ownerName || ownerName.length < 2 || ownerName.length > 150) {
+      throw Object.assign(new Error('Owner or authorized person name is required.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!ownerEmail || ownerEmail.length > 191 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ownerEmail)) {
+      throw Object.assign(new Error('Please enter a valid business email address.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    const phoneDigits = ownerPhone.replace(/\D+/g, '');
+    if (phoneDigits.length < 10 || phoneDigits.length > 15) {
+      throw Object.assign(new Error('Please enter a valid mobile number (10–15 digits).'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!address || address.length < 5) {
+      throw Object.assign(new Error('Please enter the complete business address.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!city || city.length < 2) {
+      throw Object.assign(new Error('City is required.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!state || state.length < 2) {
+      throw Object.assign(new Error('State is required.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!/^[1-9][0-9]{5}$/.test(pinCode)) {
+      throw Object.assign(new Error('Please enter a valid 6-digit Indian PIN code.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (gstNumber && !/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/.test(gstNumber)) {
+      throw Object.assign(new Error('GSTIN format is invalid (expected 15-character GSTIN, e.g., 22AAAAA0000A1Z5).'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!industryType || industryType.length < 2) {
+      throw Object.assign(new Error('Please select or enter your industry/business type.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (password.length < 8) {
+      throw Object.assign(new Error('Password must be at least 8 characters long.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (password !== confirmPassword) {
+      throw Object.assign(new Error('Password and confirm password do not match.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
+    }
+    if (!SUBDOMAIN_REGEX.test(subdomain) || RESERVED_SUBDOMAINS.has(subdomain)) {
+      throw Object.assign(
+        new Error('Organization URL slug must be 3–50 lowercase letters, numbers, or hyphens and cannot use a reserved platform route.'),
+        { statusCode: 400, code: 'INVALID_TENANT_SLUG' }
+      );
+    }
+
+    const pool = await this.tryGetRawPool();
+    const plans = await this.listPlans();
+    const defaultPlan = plans.find((p) => p.isActive && !p.isCustom) || plans[0];
+    if (!defaultPlan) {
+      throw Object.assign(new Error('No subscription plans are currently configured. Please contact support.'), { statusCode: 503, code: 'PLANS_UNAVAILABLE' });
+    }
+
+    const tenantId = `ten-${crypto.randomBytes(6).toString('hex')}`;
+    const tenantCode = `TEN-${Math.floor(1000 + Math.random() * 9000)}`;
+    const now = new Date();
+    const onboardingToken = crypto.randomBytes(32).toString('hex');
+
+    const tenant: TenantRecord = {
+      id: tenantId,
+      tenantCode,
+      companyName,
+      subdomain,
+      customDomain: null,
+      ownerName,
+      ownerEmail,
+      ownerPhone,
+      address,
+      city,
+      state,
+      pinCode,
+      gstNumber,
+      industryType,
+      logoUrl: '/logo-dark.png',
+      status: 'PENDING',
+      suspensionReason: null,
+      onboardingStatus: 'REGISTERED',
+      paymentVerified: false,
+      selectedPlanId: null,
+      selectedPackageAt: null,
+      approvedBy: null,
+      approvedAt: null,
+      rejectedBy: null,
+      rejectedAt: null,
+      rejectionReason: null,
+      lastPaymentOrderId: null,
+      currentPlanId: defaultPlan.id,
+      subscriptionStatus: 'PENDING',
+      subscriptionStartDate: now.toISOString(),
+      subscriptionEndDate: now.toISOString(),
+      gracePeriodDays: defaultPlan.gracePeriodDays,
+      userLimitOverride: null,
+      storageLimitMbOverride: null,
+      enabledModulesOverride: null,
+      storageUsedBytes: 0,
+      lastActivityAt: now.toISOString(),
+      expiryNotifiedAt: null,
+      notes: 'Self-service organization registration',
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString()
+    };
+
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      const [dupSlug]: any = await conn.query(
+        'SELECT `id` FROM `saas_tenants` WHERE LOWER(`subdomain`) = ? LIMIT 1 FOR UPDATE',
+        [subdomain]
+      );
+      if (Array.isArray(dupSlug) && dupSlug.length > 0) {
+        throw Object.assign(new Error(`Organization slug "/${subdomain}" is already taken. Please choose another.`), {
+          statusCode: 409,
+          code: 'DUPLICATE_TENANT_SLUG'
+        });
+      }
+      const [dupAlias]: any = await conn.query(
+        'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? LIMIT 1 FOR UPDATE',
+        [subdomain]
+      ).catch(() => [[]]);
+      if (Array.isArray(dupAlias) && dupAlias.length > 0) {
+        throw Object.assign(new Error(`Organization slug "/${subdomain}" is reserved by another workspace.`), {
+          statusCode: 409,
+          code: 'DUPLICATE_TENANT_SLUG'
+        });
+      }
+      const [dupCompany]: any = await conn.query(
+        'SELECT `id` FROM `saas_tenants` WHERE LOWER(`company_name`) = ? LIMIT 1 FOR UPDATE',
+        [companyName.toLowerCase()]
+      );
+      if (Array.isArray(dupCompany) && dupCompany.length > 0) {
+        throw Object.assign(new Error('An organization with this company name is already registered.'), {
+          statusCode: 409,
+          code: 'DUPLICATE_ORGANIZATION'
+        });
+      }
+      const [dupEmail]: any = await conn.query(
+        'SELECT `id` FROM `saas_tenants` WHERE LOWER(`owner_email`) = ? LIMIT 1 FOR UPDATE',
+        [ownerEmail]
+      );
+      if (Array.isArray(dupEmail) && dupEmail.length > 0) {
+        throw Object.assign(new Error('This business email is already registered with an organization. Sign in to check your application status.'), {
+          statusCode: 409,
+          code: 'DUPLICATE_EMAIL'
+        });
+      }
+
+      await conn.query(
+        `INSERT INTO \`saas_tenants\`
+         (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`,
+          \`address\`, \`city\`, \`state\`, \`pin_code\`, \`gst_number\`, \`industry_type\`, \`logo_url\`,
+          \`status\`, \`onboarding_status\`, \`payment_verified\`, \`current_plan_id\`, \`subscription_status\`,
+          \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`, \`last_activity_at\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'REGISTERED', 0, ?, 'PENDING', NOW(), NOW(), ?, NOW(), ?)`,
+        [
+          tenant.id, tenant.tenantCode, tenant.companyName, tenant.subdomain,
+          tenant.ownerName, tenant.ownerEmail, tenant.ownerPhone,
+          tenant.address, tenant.city, tenant.state, tenant.pinCode, tenant.gstNumber, tenant.industryType, tenant.logoUrl,
+          tenant.currentPlanId, tenant.gracePeriodDays, tenant.notes
+        ]
+      );
+
+      await conn.query(
+        `INSERT INTO \`saas_tenant_slug_aliases\` (\`slug\`, \`tenant_id\`, \`is_primary\`, \`created_by\`)
+         VALUES (?, ?, 1, 'self-registration')
+         ON DUPLICATE KEY UPDATE \`is_primary\` = 1`,
+        [tenant.subdomain, tenant.id]
+      ).catch(() => {});
+
+      await this.provisionMysqlTenantWorkspace(conn, tenant, password);
+
+      await conn.query(
+        `INSERT INTO \`saas_onboarding_sessions\` (\`id\`, \`tenant_id\`, \`email\`, \`ip_address\`, \`user_agent\`, \`expires_at\`)
+         VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+        [onboardingToken, tenant.id, tenant.ownerEmail, clientInfo?.ip || null, clientInfo?.userAgent || null]
+      );
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    const scopedPool = wrapPoolWithTenantIsolation(pool);
+    await runWithTenantContext({ tenantId: tenant.id, subdomain: tenant.subdomain, portalMode: 'TENANT' }, async () => {
+      await accountingService.ensureAccountingSchema(scopedPool).catch(() => {});
+    });
+
+    await this.appendAuditLog({
+      actorScope: 'TENANT_USER',
+      actorId: tenant.id,
+      actorEmail: tenant.ownerEmail,
+      tenantId: tenant.id,
+      action: 'ORG_REGISTERED',
+      resource: 'saas_tenants',
+      ipAddress: clientInfo?.ip,
+      details: { companyName: tenant.companyName, subdomain: tenant.subdomain, industryType: tenant.industryType }
+    }).catch(() => {});
+
+    return { tenant, onboardingToken };
+  }
+
+  public async loginOnboardingApplicant(
+    email: string,
+    password: string,
+    clientInfo?: { ip?: string; userAgent?: string }
+  ): Promise<{ tenant: TenantRecord; onboardingToken: string } | null> {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    const cleanPass = String(password || '');
+    if (!cleanEmail || !cleanPass) return null;
+
+    const pool = await this.tryGetRawPool();
+    const [tenantRows]: any = await pool.query(
+      'SELECT * FROM `saas_tenants` WHERE LOWER(`owner_email`) = ? ORDER BY `created_at` DESC LIMIT 1',
+      [cleanEmail]
+    );
+    if (!Array.isArray(tenantRows) || tenantRows.length === 0) return null;
+    const tenant = this.mapTenantRow(tenantRows[0]);
+
+    // Verify password against bcrypt hash in tenant's solar_auth_credentials or solar_users
+    let passwordHash = '';
+    const [credRows]: any = await pool.query(
+      'SELECT `password_hash` FROM `solar_auth_credentials` WHERE `tenant_id` = ? AND LOWER(`email`) = ? LIMIT 1',
+      [tenant.id, cleanEmail]
+    ).catch(() => [[]]);
+    if (Array.isArray(credRows) && credRows.length > 0 && credRows[0].password_hash) {
+      passwordHash = String(credRows[0].password_hash);
+    } else {
+      const [userRows]: any = await pool.query(
+        'SELECT `password` FROM `solar_users` WHERE `tenant_id` = ? AND LOWER(`email`) = ? LIMIT 1',
+        [tenant.id, cleanEmail]
+      ).catch(() => [[]]);
+      if (Array.isArray(userRows) && userRows.length > 0 && userRows[0].password) {
+        passwordHash = String(userRows[0].password);
+      }
+    }
+
+    if (!passwordHash) return null;
+    const valid = await bcrypt.compare(cleanPass, passwordHash);
+    if (!valid) return null;
+
+    const onboardingToken = crypto.randomBytes(32).toString('hex');
+    await pool.query(
+      `INSERT INTO \`saas_onboarding_sessions\` (\`id\`, \`tenant_id\`, \`email\`, \`ip_address\`, \`user_agent\`, \`expires_at\`)
+       VALUES (?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+      [onboardingToken, tenant.id, cleanEmail, clientInfo?.ip || null, clientInfo?.userAgent || null]
+    );
+
+    return { tenant, onboardingToken };
+  }
+
+  public async validateOnboardingSession(token: string): Promise<{ valid: boolean; tenant?: TenantRecord; email?: string }> {
+    const clean = String(token || '').trim();
+    if (!clean || isTokenRevoked(clean)) return { valid: false };
+    const pool = await this.tryGetRawPool();
+    try {
+      const [rows]: any = await pool.query(
+        `SELECT s.tenant_id, s.email, UNIX_TIMESTAMP(s.expires_at) AS expires_unix, UNIX_TIMESTAMP(NOW()) AS now_unix
+         FROM \`saas_onboarding_sessions\` s
+         WHERE s.id = ? LIMIT 1`,
+        [clean]
+      );
+      if (!Array.isArray(rows) || rows.length === 0) return { valid: false };
+      const r = rows[0];
+      if (Number(r.expires_unix) > 0 && Number(r.now_unix) > Number(r.expires_unix)) {
+        await pool.query('DELETE FROM `saas_onboarding_sessions` WHERE `id` = ?', [clean]).catch(() => {});
+        return { valid: false };
+      }
+      const tenant = await this.getTenantBySubdomainOrId(String(r.tenant_id));
+      if (!tenant) return { valid: false };
+      await pool.query('UPDATE `saas_onboarding_sessions` SET `last_active_at` = NOW() WHERE `id` = ?', [clean]).catch(() => {});
+      return { valid: true, tenant, email: String(r.email) };
+    } catch (err: any) {
+      if (err?.code === 'ER_NO_SUCH_TABLE') return { valid: false };
+      throw err;
+    }
+  }
+
+  public async logoutOnboardingSession(token: string): Promise<void> {
+    const clean = String(token || '').trim();
+    if (!clean) return;
+    revokeToken(clean);
+    const pool = dbManager.getRawPool();
+    if (!pool) return;
+    await pool.query('DELETE FROM `saas_onboarding_sessions` WHERE `id` = ?', [clean]).catch(() => {});
+  }
+
+  public async getOnboardingContext(tenantId: string): Promise<any> {
+    const tenant = await this.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+    const [plans, orders, invoices] = await Promise.all([
+      this.listPublicPlans(),
+      this.listPaymentOrders(tenant.id),
+      this.listInvoices(tenant.id)
+    ]);
+    const selectedPlan = tenant.selectedPlanId
+      ? plans.find((p) => p.id === tenant.selectedPlanId) || null
+      : null;
+    const latestOrder = orders[0] || null;
+    const verifiedInvoice = invoices.find((i) => i.status === 'PAID') || null;
+    const allPlans = await this.listPlans();
+    const rawPlan = allPlans.find((p) => p.id === tenant.currentPlanId) || null;
+    const subscription = this.evaluateSubscription(tenant, rawPlan);
+    const mainDomain = this.getMainDomain();
+
+    return {
+      organization: {
+        id: tenant.id,
+        tenantCode: tenant.tenantCode,
+        companyName: tenant.companyName,
+        subdomain: tenant.subdomain,
+        workspaceUrl: `https://${mainDomain}/${tenant.subdomain}`,
+        loginUrl: `https://${mainDomain}/${tenant.subdomain}/login`,
+        ownerName: tenant.ownerName,
+        ownerEmail: tenant.ownerEmail,
+        ownerPhone: tenant.ownerPhone,
+        address: tenant.address,
+        city: tenant.city,
+        state: tenant.state,
+        pinCode: tenant.pinCode || '',
+        gstNumber: tenant.gstNumber || '',
+        industryType: tenant.industryType || 'Solar EPC',
+        status: tenant.status,
+        onboardingStatus: tenant.onboardingStatus,
+        paymentVerified: tenant.paymentVerified,
+        selectedPlanId: tenant.selectedPlanId || null,
+        selectedPackageAt: tenant.selectedPackageAt || null,
+        rejectionReason: tenant.rejectionReason || null,
+        approvedAt: tenant.approvedAt || null,
+        rejectedAt: tenant.rejectedAt || null,
+        suspensionReason: tenant.suspensionReason || null,
+        subscriptionEndDate: tenant.subscriptionEndDate
+      },
+      subscription,
+      selectedPlan,
+      paymentSummary: selectedPlan
+        ? computeSubscriptionPricing(selectedPlan.price)
+        : null,
+      latestOrder,
+      paymentOrders: orders,
+      receipt: verifiedInvoice,
+      plans,
+      gateway: paymentGatewayService.getPublicGatewayConfig(),
+      gstRatePercent: getSubscriptionGstRatePercent()
+    };
+  }
+
+  public async selectOnboardingPackage(
+    tenantId: string,
+    planId: string,
+    actorEmail: string
+  ): Promise<any> {
+    const pool = await this.tryGetRawPool();
+    const tenant = await this.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+
+    const allowedStates: OnboardingStatus[] = ['REGISTERED', 'PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'];
+    if (!allowedStates.includes(tenant.onboardingStatus)) {
+      throw Object.assign(
+        new Error(`Package cannot be changed while organization status is "${tenant.onboardingStatus}".`),
+        { statusCode: 409, code: 'INVALID_ONBOARDING_STATE' }
+      );
+    }
+
+    const plans = await this.listPlans();
+    const plan = plans.find((p) => (p.id === planId || p.code === planId) && p.isActive && !p.isCustom);
+    if (!plan) {
+      throw Object.assign(new Error('Selected subscription package is not available.'), {
+        statusCode: 400,
+        code: 'INVALID_PLAN'
+      });
+    }
+
+    const pricing = computeSubscriptionPricing(plan.price);
+    await pool.query(
+      `UPDATE \`saas_tenants\`
+       SET \`current_plan_id\` = ?, \`selected_plan_id\` = ?, \`selected_package_at\` = NOW(),
+           \`onboarding_status\` = 'PACKAGE_SELECTED', \`rejection_reason\` = NULL
+       WHERE \`id\` = ?`,
+      [plan.id, plan.id, tenant.id]
+    );
+
+    await this.appendAuditLog({
+      actorScope: 'TENANT_USER',
+      actorId: tenant.id,
+      actorEmail: actorEmail || tenant.ownerEmail,
+      tenantId: tenant.id,
+      action: 'ORG_PACKAGE_SELECTED',
+      resource: 'saas_tenants',
+      details: { planId: plan.id, planName: plan.name, ...pricing }
+    }).catch(() => {});
+
+    return this.getOnboardingContext(tenant.id);
+  }
+
+  private async settlePaymentOrderInTransaction(
+    conn: mysql.PoolConnection,
+    params: {
+      orderRow: any;
+      gatewayPaymentId: string;
+      gatewaySignature: string;
+      source: 'CALLBACK' | 'WEBHOOK' | 'FREE_TRIAL';
+      actorEmail: string;
+    }
+  ): Promise<{ alreadySettled: boolean; order: any; invoice: any }> {
+    const order = params.orderRow;
+    if (String(order.status).toUpperCase() === 'VERIFIED' || String(order.status).toUpperCase() === 'TRIAL_NO_PAYMENT') {
+      const [invRows]: any = await conn.query(
+        'SELECT * FROM `saas_subscription_invoices` WHERE `id` = ? LIMIT 1',
+        [order.invoice_id]
+      );
+      return {
+        alreadySettled: true,
+        order: this.mapPaymentOrderRow(order),
+        invoice: Array.isArray(invRows) && invRows[0] ? invRows[0] : null
+      };
+    }
+
+    const invId = `sinv-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const receiptNumber = `RCPT-${new Date().getFullYear()}-${String(Math.floor(100000 + Math.random() * 900000))}`;
+    const totalAmount = Number(order.total_amount || 0);
+    const subtotal = Number(order.subtotal || 0);
+    const gstRate = Number(order.gst_rate || 0);
+    const gstAmount = Number(order.gst_amount || 0);
+    const nowSql = toMysqlDatetime();
+
+    await conn.query(
+      `INSERT INTO \`saas_subscription_invoices\`
+       (\`id\`, \`invoice_number\`, \`tenant_id\`, \`subscription_id\`, \`plan_name\`, \`billing_cycle\`,
+        \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`, \`paid_amount\`, \`currency\`,
+        \`status\`, \`issued_at\`, \`due_date\`, \`paid_at\`, \`notes\`)
+       VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'PAID', ?, ?, ?, ?)`,
+      [
+        invId,
+        receiptNumber,
+        order.tenant_id,
+        order.plan_name,
+        order.billing_cycle,
+        subtotal,
+        gstRate,
+        gstAmount,
+        totalAmount,
+        totalAmount,
+        order.currency || 'INR',
+        nowSql,
+        nowSql,
+        nowSql,
+        params.source === 'FREE_TRIAL'
+          ? `Free trial activation request (${order.order_ref})`
+          : `Online payment verified via ${order.provider} (${params.gatewayPaymentId})`
+      ]
+    );
+
+    if (totalAmount > 0) {
+      const paymentId = `spmt-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      await conn.query(
+        `INSERT INTO \`saas_subscription_payments\`
+         (\`id\`, \`invoice_id\`, \`tenant_id\`, \`amount\`, \`payment_mode\`, \`transaction_ref\`, \`payment_date\`, \`recorded_by\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          paymentId,
+          invId,
+          order.tenant_id,
+          totalAmount,
+          order.provider || 'RAZORPAY',
+          params.gatewayPaymentId,
+          nowSql,
+          `gateway:${params.source.toLowerCase()}`,
+          `Order ${order.order_ref} verified via ${params.source}`
+        ]
+      );
+    }
+
+    const nextOrderStatus = params.source === 'FREE_TRIAL' ? 'TRIAL_NO_PAYMENT' : 'VERIFIED';
+    await conn.query(
+      `UPDATE \`saas_payment_orders\`
+       SET \`status\` = ?, \`gateway_payment_id\` = ?, \`gateway_signature\` = ?,
+           \`invoice_id\` = ?, \`receipt_number\` = ?, \`failure_reason\` = NULL, \`verified_at\` = NOW()
+       WHERE \`id\` = ?`,
+      [nextOrderStatus, params.gatewayPaymentId || null, params.gatewaySignature || null, invId, receiptNumber, order.id]
+    );
+
+    // Move tenant state: PAYMENT_VERIFIED -> PENDING_ADMIN_APPROVAL atomically inside same tx
+    await conn.query(
+      `UPDATE \`saas_tenants\`
+       SET \`payment_verified\` = 1, \`onboarding_status\` = 'PENDING_ADMIN_APPROVAL',
+           \`status\` = 'PENDING', \`current_plan_id\` = ?, \`last_payment_order_id\` = ?, \`rejection_reason\` = NULL
+       WHERE \`id\` = ? AND \`onboarding_status\` NOT IN ('APPROVED', 'SUSPENDED', 'DEACTIVATED')`,
+      [order.plan_id, order.id, order.tenant_id]
+    );
+
+    const [updatedOrderRows]: any = await conn.query(
+      'SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1',
+      [order.id]
+    );
+    const [invoiceRows]: any = await conn.query(
+      'SELECT * FROM `saas_subscription_invoices` WHERE `id` = ? LIMIT 1',
+      [invId]
+    );
+
+    return {
+      alreadySettled: false,
+      order: updatedOrderRows?.[0] ? this.mapPaymentOrderRow(updatedOrderRows[0]) : this.mapPaymentOrderRow(order),
+      invoice: invoiceRows?.[0] || null
+    };
+  }
+
+  public async createOnboardingPaymentOrder(
+    tenantId: string,
+    idempotencyKey: string,
+    actorEmail: string
+  ): Promise<{ order: any; gateway: any; context: any; freeTrialSubmitted?: boolean }> {
+    const pool = await this.tryGetRawPool();
+    const tenant = await this.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+
+    if (!tenant.selectedPlanId) {
+      throw Object.assign(new Error('Please select a subscription package before proceeding to payment.'), {
+        statusCode: 400,
+        code: 'PACKAGE_SELECTION_REQUIRED'
+      });
+    }
+
+    const allowedStates: OnboardingStatus[] = ['PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'];
+    if (!allowedStates.includes(tenant.onboardingStatus)) {
+      throw Object.assign(
+        new Error(`Payment order cannot be created in current status "${tenant.onboardingStatus}".`),
+        { statusCode: 409, code: 'INVALID_ONBOARDING_STATE' }
+      );
+    }
+
+    const plans = await this.listPlans();
+    const plan = plans.find((p) => p.id === tenant.selectedPlanId && p.isActive && !p.isCustom);
+    if (!plan) {
+      throw Object.assign(new Error('Selected subscription package is no longer active.'), { statusCode: 400, code: 'INVALID_PLAN' });
+    }
+
+    const cleanIdemp = String(idempotencyKey || `idemp-${tenant.id}-${plan.id}-${Date.now()}`).trim().slice(0, 128);
+    const pricing = computeSubscriptionPricing(plan.price);
+
+    // Return existing order if caller retried with same idempotency key
+    const [existingByKey]: any = await pool.query(
+      'SELECT * FROM `saas_payment_orders` WHERE `idempotency_key` = ? AND `tenant_id` = ? LIMIT 1',
+      [cleanIdemp, tenant.id]
+    );
+    if (Array.isArray(existingByKey) && existingByKey.length > 0) {
+      const existingOrder = this.mapPaymentOrderRow(existingByKey[0]);
+      return {
+        order: existingOrder,
+        gateway: paymentGatewayService.getPublicGatewayConfig(),
+        context: await this.getOnboardingContext(tenant.id)
+      };
+    }
+
+    const orderId = `po-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+    const orderRef = `SU-ORD-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    // Free Trial (server-confirmed price === 0): still goes through PENDING_ADMIN_APPROVAL
+    if (pricing.totalAmount === 0) {
+      const conn = await pool.getConnection();
+      let txStarted = false;
+      try {
+        await conn.beginTransaction();
+        txStarted = true;
+        await conn.query(
+          `INSERT INTO \`saas_payment_orders\`
+           (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
+            \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+            \`currency\`, \`provider\`, \`status\`)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'FREE_TRIAL', 'CREATED')`,
+          [orderId, orderRef, cleanIdemp, tenant.id, plan.id, plan.name, plan.billingCycle, plan.durationDays, plan.currency]
+        );
+        const [orderRows]: any = await conn.query('SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1 FOR UPDATE', [orderId]);
+        const settled = await this.settlePaymentOrderInTransaction(conn, {
+          orderRow: orderRows[0],
+          gatewayPaymentId: `TRIAL-${orderRef}`,
+          gatewaySignature: '',
+          source: 'FREE_TRIAL',
+          actorEmail
+        });
+        await conn.commit();
+        txStarted = false;
+
+        await this.appendAuditLog({
+          actorScope: 'TENANT_USER',
+          actorId: tenant.id,
+          actorEmail: actorEmail || tenant.ownerEmail,
+          tenantId: tenant.id,
+          action: 'ORG_FREE_TRIAL_SUBMITTED_FOR_APPROVAL',
+          resource: 'saas_payment_orders',
+          details: { orderRef, planName: plan.name }
+        }).catch(() => {});
+
+        await this.createSaasNotification({
+          tenantId: tenant.id,
+          type: 'ORG_APPROVAL_PENDING',
+          severity: 'INFO',
+          title: `Approval Needed: ${tenant.companyName}`,
+          message: `Free trial registration (${plan.name}) submitted and awaiting Super Admin approval.`
+        }).catch(() => {});
+
+        return {
+          order: settled.order,
+          gateway: paymentGatewayService.getPublicGatewayConfig(),
+          context: await this.getOnboardingContext(tenant.id),
+          freeTrialSubmitted: true
+        };
+      } catch (err) {
+        if (txStarted) await conn.rollback().catch(() => {});
+        throw err;
+      } finally {
+        conn.release();
+      }
+    }
+
+    // Paid package: require live server-configured gateway — NEVER fake or bypass payment
+    const gatewayOrder = await paymentGatewayService.createGatewayOrder({
+      amountInr: pricing.totalAmount,
+      currency: plan.currency || 'INR',
+      receipt: orderRef,
+      notes: {
+        tenantId: tenant.id,
+        companyName: tenant.companyName.slice(0, 80),
+        planCode: plan.code,
+        orderRef
+      }
+    });
+
+    await pool.query(
+      `INSERT INTO \`saas_payment_orders\`
+       (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
+        \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+        \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAYMENT_PENDING')`,
+      [
+        orderId, orderRef, cleanIdemp, tenant.id, plan.id, plan.name,
+        plan.billingCycle, plan.durationDays, pricing.subtotal, pricing.gstRate, pricing.gstAmount, pricing.totalAmount,
+        gatewayOrder.currency, gatewayOrder.provider, gatewayOrder.gatewayOrderId
+      ]
+    );
+
+    await pool.query(
+      `UPDATE \`saas_tenants\`
+       SET \`onboarding_status\` = 'PAYMENT_PENDING', \`last_payment_order_id\` = ?
+       WHERE \`id\` = ? AND \`onboarding_status\` IN ('PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING')`,
+      [orderId, tenant.id]
+    );
+
+    await this.appendAuditLog({
+      actorScope: 'TENANT_USER',
+      actorId: tenant.id,
+      actorEmail: actorEmail || tenant.ownerEmail,
+      tenantId: tenant.id,
+      action: 'ORG_PAYMENT_ORDER_CREATED',
+      resource: 'saas_payment_orders',
+      details: { orderRef, gatewayOrderId: gatewayOrder.gatewayOrderId, totalAmount: pricing.totalAmount }
+    }).catch(() => {});
+
+    const [createdRows]: any = await pool.query('SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1', [orderId]);
+    return {
+      order: createdRows?.[0] ? this.mapPaymentOrderRow(createdRows[0]) : null,
+      gateway: paymentGatewayService.getPublicGatewayConfig(),
+      context: await this.getOnboardingContext(tenant.id)
+    };
+  }
+
+  public async verifyOnboardingPaymentCallback(
+    tenantId: string,
+    payload: {
+      orderRef?: string;
+      gatewayOrderId: string;
+      gatewayPaymentId: string;
+      gatewaySignature: string;
+    },
+    actorEmail: string
+  ): Promise<{ verified: boolean; alreadyProcessed: boolean; order: any; context: any }> {
+    const gatewayOrderId = String(payload.gatewayOrderId || '').trim();
+    const gatewayPaymentId = String(payload.gatewayPaymentId || '').trim();
+    const gatewaySignature = String(payload.gatewaySignature || '').trim();
+
+    if (!gatewayOrderId || !gatewayPaymentId || !gatewaySignature) {
+      throw Object.assign(new Error('Missing payment verification parameters.'), {
+        statusCode: 400,
+        code: 'MISSING_PAYMENT_PROOF'
+      });
+    }
+
+    const pool = await this.tryGetRawPool();
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    let settledResult: { alreadySettled: boolean; order: any; invoice: any } | null = null;
+
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      const [orderRows]: any = await conn.query(
+        'SELECT * FROM `saas_payment_orders` WHERE `tenant_id` = ? AND `gateway_order_id` = ? LIMIT 1 FOR UPDATE',
+        [tenantId, gatewayOrderId]
+      );
+      if (!Array.isArray(orderRows) || orderRows.length === 0) {
+        throw Object.assign(new Error('Payment order not found for this organization.'), {
+          statusCode: 404,
+          code: 'PAYMENT_ORDER_NOT_FOUND'
+        });
+      }
+      const orderRow = orderRows[0];
+
+      // Prevent replay across another order
+      if (orderRow.gateway_payment_id && orderRow.gateway_payment_id !== gatewayPaymentId) {
+        throw Object.assign(new Error('Payment order is already linked to a different transaction reference.'), {
+          statusCode: 409,
+          code: 'PAYMENT_CONFLICT'
+        });
+      }
+
+      const sigValid = paymentGatewayService.verifyPaymentSignature({
+        gatewayOrderId,
+        gatewayPaymentId,
+        gatewaySignature
+      });
+      if (!sigValid) {
+        if (String(orderRow.status).toUpperCase() !== 'VERIFIED') {
+          await conn.query(
+            `UPDATE \`saas_payment_orders\` SET \`status\` = 'FAILED', \`failure_reason\` = 'Invalid payment signature' WHERE \`id\` = ?`,
+            [orderRow.id]
+          );
+          await conn.query(
+            `UPDATE \`saas_tenants\` SET \`onboarding_status\` = 'PAYMENT_FAILED' WHERE \`id\` = ? AND \`onboarding_status\` = 'PAYMENT_PENDING'`,
+            [tenantId]
+          );
+        }
+        await conn.commit();
+        txStarted = false;
+        throw Object.assign(new Error('Payment signature verification failed. Transaction was not accepted.'), {
+          statusCode: 400,
+          code: 'INVALID_PAYMENT_SIGNATURE'
+        });
+      }
+
+      settledResult = await this.settlePaymentOrderInTransaction(conn, {
+        orderRow,
+        gatewayPaymentId,
+        gatewaySignature,
+        source: 'CALLBACK',
+        actorEmail
+      });
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    if (settledResult && !settledResult.alreadySettled) {
+      const tenant = await this.getTenantBySubdomainOrId(tenantId);
+      await this.appendAuditLog({
+        actorScope: 'TENANT_USER',
+        actorId: tenantId,
+        actorEmail: actorEmail || tenant?.ownerEmail || '',
+        tenantId,
+        action: 'ORG_PAYMENT_VERIFIED',
+        resource: 'saas_payment_orders',
+        details: {
+          orderRef: settledResult.order.orderRef,
+          gatewayOrderId,
+          gatewayPaymentId,
+          receiptNumber: settledResult.order.receiptNumber,
+          totalAmount: settledResult.order.totalAmount
+        }
+      }).catch(() => {});
+
+      await this.createSaasNotification({
+        tenantId,
+        type: 'ORG_APPROVAL_PENDING',
+        severity: 'WARNING',
+        title: `Payment Verified — Approval Needed: ${tenant?.companyName || tenantId}`,
+        message: `Verified ₹${Number(settledResult.order.totalAmount || 0).toFixed(2)} for ${settledResult.order.planName} (Ref: ${gatewayPaymentId}).`
+      }).catch(() => {});
+    }
+
+    return {
+      verified: true,
+      alreadyProcessed: Boolean(settledResult?.alreadySettled),
+      order: settledResult?.order,
+      context: await this.getOnboardingContext(tenantId)
+    };
+  }
+
+  public async markOnboardingPaymentFailed(
+    tenantId: string,
+    orderRefOrGatewayOrderId: string,
+    reason: string,
+    actorEmail: string
+  ): Promise<any> {
+    const pool = await this.tryGetRawPool();
+    const ref = String(orderRefOrGatewayOrderId || '').trim();
+    const safeReason = String(reason || 'Payment cancelled or failed during checkout').slice(0, 400);
+
+    const [rows]: any = await pool.query(
+      'SELECT * FROM `saas_payment_orders` WHERE `tenant_id` = ? AND (`order_ref` = ? OR `gateway_order_id` = ? OR `id` = ?) LIMIT 1',
+      [tenantId, ref, ref, ref]
+    );
+    if (Array.isArray(rows) && rows.length > 0) {
+      const orderRow = rows[0];
+      // Never downgrade an already verified payment
+      if (['VERIFIED', 'TRIAL_NO_PAYMENT'].includes(String(orderRow.status).toUpperCase())) {
+        return this.getOnboardingContext(tenantId);
+      }
+      await pool.query(
+        `UPDATE \`saas_payment_orders\` SET \`status\` = 'FAILED', \`failure_reason\` = ? WHERE \`id\` = ?`,
+        [safeReason, orderRow.id]
+      );
+      await pool.query(
+        `UPDATE \`saas_tenants\` SET \`onboarding_status\` = 'PAYMENT_FAILED' WHERE \`id\` = ? AND \`onboarding_status\` IN ('PAYMENT_PENDING', 'PACKAGE_SELECTED')`,
+        [tenantId]
+      );
+      await this.appendAuditLog({
+        actorScope: 'TENANT_USER',
+        actorId: tenantId,
+        actorEmail,
+        tenantId,
+        action: 'ORG_PAYMENT_FAILED',
+        resource: 'saas_payment_orders',
+        details: { orderRef: orderRow.order_ref, reason: safeReason }
+      }).catch(() => {});
+    }
+
+    return this.getOnboardingContext(tenantId);
+  }
+
+  public async processPaymentWebhookEvent(params: {
+    provider: string;
+    rawBody: Buffer | string;
+    signatureHeader: string;
+    eventIdHeader?: string;
+    payload: any;
+  }): Promise<{ accepted: boolean; duplicate?: boolean; action: string }> {
+    const provider = String(params.provider || '').trim().toUpperCase();
+    if (provider !== 'RAZORPAY') {
+      throw Object.assign(new Error('Unsupported payment webhook provider.'), { statusCode: 400, code: 'UNSUPPORTED_PROVIDER' });
+    }
+
+    const valid = paymentGatewayService.verifyWebhookSignature({
+      rawBody: params.rawBody,
+      signatureHeader: params.signatureHeader
+    });
+    if (!valid) {
+      throw Object.assign(new Error('Invalid webhook signature.'), { statusCode: 401, code: 'INVALID_WEBHOOK_SIGNATURE' });
+    }
+
+    const eventType = String(params.payload?.event || '').trim();
+    const paymentEntity = params.payload?.payload?.payment?.entity || null;
+    const orderEntity = params.payload?.payload?.order?.entity || null;
+    const gatewayOrderId = String(paymentEntity?.order_id || orderEntity?.id || '').trim();
+    const gatewayPaymentId = String(paymentEntity?.id || '').trim();
+    const rawEventId =
+      String(params.eventIdHeader || '').trim() ||
+      `${provider}:${eventType}:${gatewayOrderId || 'no-ord'}:${gatewayPaymentId || 'no-pmt'}`;
+
+    const pool = await this.tryGetRawPool();
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    let newlySettledTenantId: string | null = null;
+    let settledOrderSummary: any = null;
+    let action = 'IGNORED';
+
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      // Deduplicate webhook events strictly inside DB transaction
+      const [existingEvent]: any = await conn.query(
+        'SELECT `event_id` FROM `saas_payment_webhook_events` WHERE `event_id` = ? LIMIT 1 FOR UPDATE',
+        [rawEventId]
+      );
+      if (Array.isArray(existingEvent) && existingEvent.length > 0) {
+        await conn.commit();
+        txStarted = false;
+        return { accepted: true, duplicate: true, action: 'DUPLICATE_SKIPPED' };
+      }
+
+      if (gatewayOrderId) {
+        const [orderRows]: any = await conn.query(
+          'SELECT * FROM `saas_payment_orders` WHERE `gateway_order_id` = ? LIMIT 1 FOR UPDATE',
+          [gatewayOrderId]
+        );
+        const orderRow = Array.isArray(orderRows) && orderRows[0] ? orderRows[0] : null;
+
+        if (orderRow) {
+          if (eventType === 'payment.captured' || eventType === 'order.paid') {
+            const settled = await this.settlePaymentOrderInTransaction(conn, {
+              orderRow,
+              gatewayPaymentId: gatewayPaymentId || `wh-${gatewayOrderId}`,
+              gatewaySignature: String(params.signatureHeader || '').slice(0, 250),
+              source: 'WEBHOOK',
+              actorEmail: 'razorpay-webhook'
+            });
+            action = settled.alreadySettled ? 'ALREADY_VERIFIED' : 'PAYMENT_VERIFIED_VIA_WEBHOOK';
+            if (!settled.alreadySettled) {
+              newlySettledTenantId = String(orderRow.tenant_id);
+              settledOrderSummary = settled.order;
+            }
+          } else if (eventType === 'payment.failed') {
+            if (!['VERIFIED', 'TRIAL_NO_PAYMENT'].includes(String(orderRow.status).toUpperCase())) {
+              const reason = String(paymentEntity?.error_description || paymentEntity?.error_reason || 'Payment failed at gateway').slice(0, 400);
+              await conn.query(
+                `UPDATE \`saas_payment_orders\` SET \`status\` = 'FAILED', \`failure_reason\` = ?, \`gateway_payment_id\` = COALESCE(\`gateway_payment_id\`, ?) WHERE \`id\` = ?`,
+                [reason, gatewayPaymentId || null, orderRow.id]
+              );
+              await conn.query(
+                `UPDATE \`saas_tenants\` SET \`onboarding_status\` = 'PAYMENT_FAILED' WHERE \`id\` = ? AND \`onboarding_status\` IN ('PAYMENT_PENDING', 'PACKAGE_SELECTED')`,
+                [orderRow.tenant_id]
+              );
+              action = 'PAYMENT_MARKED_FAILED';
+            } else {
+              action = 'IGNORED_ALREADY_VERIFIED';
+            }
+          }
+        }
+      }
+
+      await conn.query(
+        `INSERT INTO \`saas_payment_webhook_events\` (\`event_id\`, \`provider\`, \`event_type\`, \`gateway_order_id\`, \`gateway_payment_id\`, \`payload_json\`, \`processing_status\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [
+          rawEventId,
+          provider,
+          eventType || 'unknown',
+          gatewayOrderId || null,
+          gatewayPaymentId || null,
+          JSON.stringify(params.payload || {}).slice(0, 16000),
+          action
+        ]
+      );
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    if (newlySettledTenantId && settledOrderSummary) {
+      const tenant = await this.getTenantBySubdomainOrId(newlySettledTenantId);
+      await this.appendAuditLog({
+        actorScope: 'SAAS_OWNER',
+        actorId: 'webhook:razorpay',
+        actorEmail: 'webhook@razorpay',
+        tenantId: newlySettledTenantId,
+        action: 'ORG_PAYMENT_VERIFIED_WEBHOOK',
+        resource: 'saas_payment_orders',
+        details: { orderRef: settledOrderSummary.orderRef, gatewayOrderId, gatewayPaymentId }
+      }).catch(() => {});
+      await this.createSaasNotification({
+        tenantId: newlySettledTenantId,
+        type: 'ORG_APPROVAL_PENDING',
+        severity: 'WARNING',
+        title: `Payment Verified (Webhook): ${tenant?.companyName || newlySettledTenantId}`,
+        message: `₹${Number(settledOrderSummary.totalAmount || 0).toFixed(2)} verified via webhook. Organization ready for Super Admin approval.`
+      }).catch(() => {});
+    }
+
+    return { accepted: true, action };
+  }
+
+  public async approveOrganization(
+    tenantId: string,
+    actor: SaasOwnerRecord
+  ): Promise<{ tenant: TenantRecord; subscription: EffectiveSubscriptionInfo; emailResult: any }> {
+    const pool = await this.tryGetRawPool();
+    const conn = await pool.getConnection();
+    let txStarted = false;
+    let plan: SubscriptionPlanRecord | null = null;
+    let startIso = nowIso();
+    let endIso = nowIso();
+
+    try {
+      await conn.beginTransaction();
+      txStarted = true;
+
+      const [tRows]: any = await conn.query(
+        'SELECT * FROM `saas_tenants` WHERE `id` = ? OR LOWER(`subdomain`) = ? LIMIT 1 FOR UPDATE',
+        [tenantId, String(tenantId).toLowerCase()]
+      );
+      if (!Array.isArray(tRows) || tRows.length === 0) {
+        throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+      }
+      const tenant = this.mapTenantRow(tRows[0]);
+
+      if (tenant.onboardingStatus === 'APPROVED' && tenant.status === 'ACTIVE') {
+        throw Object.assign(new Error('Organization is already approved and active.'), {
+          statusCode: 409,
+          code: 'ALREADY_APPROVED'
+        });
+      }
+      if (!['PENDING_ADMIN_APPROVAL', 'PAYMENT_VERIFIED'].includes(tenant.onboardingStatus)) {
+        throw Object.assign(
+          new Error(`Cannot approve organization in "${tenant.onboardingStatus}" status. Verified payment or trial submission is required first.`),
+          { statusCode: 400, code: 'PAYMENT_NOT_VERIFIED' }
+        );
+      }
+
+      const [pRows]: any = await conn.query(
+        'SELECT * FROM `saas_subscription_plans` WHERE `id` = ? LIMIT 1',
+        [tenant.selectedPlanId || tenant.currentPlanId]
+      );
+      if (!Array.isArray(pRows) || pRows.length === 0) {
+        throw Object.assign(new Error('Selected subscription plan not found.'), { statusCode: 400 });
+      }
+      plan = this.mapPlanRow(pRows[0]);
+
+      // Double-check verified payment record exists server-side (unless free trial price === 0)
+      if (!tenant.paymentVerified && Number(plan.price) > 0) {
+        throw Object.assign(new Error('Verified payment record not found. Cannot approve an unpaid organization.'), {
+          statusCode: 400,
+          code: 'PAYMENT_NOT_VERIFIED'
+        });
+      }
+
+      const now = new Date();
+      const durationDays = Math.max(1, Number(plan.durationDays || 30));
+      const endDate = new Date(now.getTime() + durationDays * 86400 * 1000);
+      startIso = now.toISOString();
+      endIso = endDate.toISOString();
+      const nextSubStatus = plan.billingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
+
+      await conn.query(
+        `UPDATE \`saas_tenants\`
+         SET \`status\` = 'ACTIVE', \`onboarding_status\` = 'APPROVED', \`subscription_status\` = ?,
+             \`current_plan_id\` = ?, \`subscription_start_date\` = ?, \`subscription_end_date\` = ?,
+             \`grace_period_days\` = ?, \`approved_by\` = ?, \`approved_at\` = NOW(),
+             \`suspension_reason\` = NULL, \`rejection_reason\` = NULL
+         WHERE \`id\` = ?`,
+        [nextSubStatus, plan.id, toMysqlDatetime(startIso), toMysqlDatetime(endIso), plan.gracePeriodDays, actor.email, tenant.id]
+      );
+
+      const subId = `tsub-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
+      const pricing = computeSubscriptionPricing(plan.price);
+      await conn.query(
+        `INSERT INTO \`saas_tenant_subscriptions\`
+         (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`,
+          \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`,
+          \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+        [
+          subId, tenant.id, plan.id, plan.name, plan.billingCycle, pricing.totalAmount, plan.currency,
+          toMysqlDatetime(startIso), toMysqlDatetime(endIso), plan.gracePeriodDays,
+          plan.maxUsers, plan.maxStorageMb, JSON.stringify(plan.enabledModules),
+          actor.email, 'Approved after verified payment/registration review'
+        ]
+      );
+
+      await conn.commit();
+      txStarted = false;
+    } catch (err) {
+      if (txStarted) await conn.rollback().catch(() => {});
+      throw err;
+    } finally {
+      conn.release();
+    }
+
+    const updatedTenant = (await this.getTenantBySubdomainOrId(tenantId))!;
+    const mainDomain = this.getMainDomain();
+    const loginUrl = `https://${mainDomain}/${updatedTenant.subdomain}/login`;
+
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor.id,
+      actorEmail: actor.email,
+      tenantId: updatedTenant.id,
+      action: 'ORG_APPROVED',
+      resource: 'saas_tenants',
+      details: { planName: plan?.name, startDate: startIso, endDate: endIso, loginUrl }
+    }).catch(() => {});
+
+    await this.createSaasNotification({
+      tenantId: updatedTenant.id,
+      type: 'ORG_APPROVED',
+      severity: 'INFO',
+      title: `Organization Approved: ${updatedTenant.companyName}`,
+      message: `Approved by ${actor.email}. Active workspace: ${loginUrl}`
+    }).catch(() => {});
+
+    const emailResult = await sendOrganizationApprovedEmail({
+      to: updatedTenant.ownerEmail,
+      ownerName: updatedTenant.ownerName,
+      companyName: updatedTenant.companyName,
+      planName: plan?.name || 'Subscription Plan',
+      loginUrl,
+      subscriptionEndDate: endIso
+    });
+
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor.id,
+      actorEmail: actor.email,
+      tenantId: updatedTenant.id,
+      action: emailResult.sent ? 'ORG_APPROVAL_EMAIL_SENT' : 'ORG_APPROVAL_EMAIL_SKIPPED',
+      resource: 'email',
+      details: { to: updatedTenant.ownerEmail, ...emailResult }
+    }).catch(() => {});
+
+    return {
+      tenant: updatedTenant,
+      subscription: this.evaluateSubscription(updatedTenant, plan),
+      emailResult
+    };
+  }
+
+  public async rejectOrganization(
+    tenantId: string,
+    reason: string,
+    actor: SaasOwnerRecord
+  ): Promise<{ tenant: TenantRecord; emailResult: any }> {
+    const cleanReason = String(reason || '').trim();
+    if (cleanReason.length < 5) {
+      throw Object.assign(new Error('A clear rejection reason (minimum 5 characters) is mandatory.'), {
+        statusCode: 400,
+        code: 'REJECTION_REASON_REQUIRED'
+      });
+    }
+
+    const pool = await this.tryGetRawPool();
+    const existing = await this.getTenantBySubdomainOrId(tenantId);
+    if (!existing) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+
+    if (existing.onboardingStatus === 'APPROVED' && existing.status === 'ACTIVE') {
+      throw Object.assign(new Error('Approved active organizations should be suspended rather than rejected.'), {
+        statusCode: 400,
+        code: 'CANNOT_REJECT_ACTIVE'
+      });
+    }
+
+    await pool.query(
+      `UPDATE \`saas_tenants\`
+       SET \`status\` = 'REJECTED', \`onboarding_status\` = 'REJECTED',
+           \`rejected_by\` = ?, \`rejected_at\` = NOW(), \`rejection_reason\` = ?
+       WHERE \`id\` = ?`,
+      [actor.email, cleanReason, existing.id]
+    );
+
+    // Revoke any active onboarding sessions? Keep read-only status accessible if they log in, so don't wipe status access.
+    const updatedTenant = (await this.getTenantBySubdomainOrId(existing.id))!;
+    const mainDomain = this.getMainDomain();
+    const statusUrl = `https://${mainDomain}/onboarding`;
+
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor.id,
+      actorEmail: actor.email,
+      tenantId: updatedTenant.id,
+      action: 'ORG_REJECTED',
+      resource: 'saas_tenants',
+      details: { reason: cleanReason }
+    }).catch(() => {});
+
+    await this.createSaasNotification({
+      tenantId: updatedTenant.id,
+      type: 'ORG_REJECTED',
+      severity: 'WARNING',
+      title: `Organization Rejected: ${updatedTenant.companyName}`,
+      message: `Rejected by ${actor.email}. Reason: ${cleanReason}`
+    }).catch(() => {});
+
+    const emailResult = await sendOrganizationRejectedEmail({
+      to: updatedTenant.ownerEmail,
+      ownerName: updatedTenant.ownerName,
+      companyName: updatedTenant.companyName,
+      reason: cleanReason,
+      statusUrl
+    });
+
+    await this.appendAuditLog({
+      actorScope: 'SAAS_OWNER',
+      actorId: actor.id,
+      actorEmail: actor.email,
+      tenantId: updatedTenant.id,
+      action: emailResult.sent ? 'ORG_REJECTION_EMAIL_SENT' : 'ORG_REJECTION_EMAIL_SKIPPED',
+      resource: 'email',
+      details: { to: updatedTenant.ownerEmail, ...emailResult }
+    }).catch(() => {});
+
+    return { tenant: updatedTenant, emailResult };
   }
 }
 

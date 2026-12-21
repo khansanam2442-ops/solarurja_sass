@@ -1,0 +1,785 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Sun,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  CreditCard,
+  ShieldCheck,
+  Users,
+  HardDrive,
+  Receipt,
+  LogOut,
+  ArrowRight,
+  ArrowLeft,
+  RefreshCw,
+  XCircle,
+  Lock,
+  Loader2,
+  ExternalLink,
+  Printer
+} from 'lucide-react';
+import { apiClient } from '../../services/apiClient';
+import { MODULE_LABELS, OnboardingContextResponse, PublicSubscriptionPlan } from '../saas/SaasTypes';
+
+declare global {
+  interface Window {
+    Razorpay?: any;
+  }
+}
+
+interface OnboardingPortalPageProps {
+  mainDomain: string;
+}
+
+function loadRazorpayScript(): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (window.Razorpay) {
+      resolve(true);
+      return;
+    }
+    const existing = document.querySelector('script[data-razorpay-checkout="true"]');
+    if (existing) {
+      existing.addEventListener('load', () => resolve(true));
+      existing.addEventListener('error', () => resolve(false));
+      return;
+    }
+    const script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.dataset.razorpayCheckout = 'true';
+    script.onload = () => resolve(true);
+    script.onerror = () => resolve(false);
+    document.body.appendChild(script);
+  });
+}
+
+function formatInr(amount: number): string {
+  return `₹${Number(amount || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ mainDomain }) => {
+  const [loading, setLoading] = useState(true);
+  const [context, setContext] = useState<OnboardingContextResponse | null>(null);
+  const [unauth, setUnauth] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [showPackagePicker, setShowPackagePicker] = useState(false);
+  const [showReceiptModal, setShowReceiptModal] = useState(false);
+
+  // Quick sign-in if session expired
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+
+  const refreshContext = useCallback(async () => {
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const res = await apiClient.getOnboardingMe();
+      if (res.ok && res.data) {
+        setContext(res.data);
+        setUnauth(false);
+        const st = res.data.organization?.onboardingStatus;
+        if (st === 'REGISTERED') setShowPackagePicker(true);
+      } else if (res.status === 401) {
+        setUnauth(true);
+        setContext(null);
+      } else {
+        setErrorMsg(res.message || 'Unable to load organization onboarding status.');
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to reach onboarding API.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshContext();
+  }, [refreshContext]);
+
+  const handleApplicantLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setBusy(true);
+    try {
+      const res = await apiClient.loginOnboarding(email.trim().toLowerCase(), password);
+      if (res.data) {
+        setContext(res.data);
+        setUnauth(false);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Invalid registered email or password.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await apiClient.logoutOnboarding();
+    window.location.assign('/register');
+  };
+
+  const handleSelectPackage = async (plan: PublicSubscriptionPlan) => {
+    const planId = plan.id || plan.code;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const res = await apiClient.selectOnboardingPackage(planId);
+      setContext(res.data);
+      setShowPackagePicker(false);
+      setInfoMsg(`Package "${plan.name}" selected. Review your payable summary below to proceed.`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not select package.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleProceedToPayment = async () => {
+    if (!context?.selectedPlan) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setBusy(true);
+    try {
+      const idempotencyKey = `onb-${context.organization.id}-${context.selectedPlan.id || context.selectedPlan.code}-${Date.now()}`;
+      const orderRes = await apiClient.createOnboardingPaymentOrder(idempotencyKey);
+      setContext(orderRes.data);
+
+      if (orderRes.freeTrialSubmitted) {
+        setInfoMsg('Your free trial request has been submitted and is now awaiting Super Admin approval.');
+        return;
+      }
+
+      const order = orderRes.order;
+      const gateway = orderRes.gateway;
+      if (!gateway?.configured || !gateway?.keyId || !order?.gatewayOrderId) {
+        setErrorMsg(
+          gateway?.message ||
+            'Payment gateway is not configured on the server yet. Please contact the platform administrator.'
+        );
+        return;
+      }
+
+      const scriptOk = await loadRazorpayScript();
+      if (!scriptOk || !window.Razorpay) {
+        setErrorMsg('Unable to load payment checkout script. Please disable script blockers and retry.');
+        return;
+      }
+
+      const rzp = new window.Razorpay({
+        key: gateway.keyId,
+        amount: Math.round(Number(order.totalAmount || 0) * 100),
+        currency: order.currency || 'INR',
+        name: 'Solar Urja ERP',
+        description: `${order.planName} (${order.billingCycle})`,
+        order_id: order.gatewayOrderId,
+        prefill: {
+          name: context.organization.ownerName,
+          email: context.organization.ownerEmail,
+          contact: context.organization.ownerPhone
+        },
+        notes: {
+          orderRef: order.orderRef,
+          tenantCode: context.organization.tenantCode
+        },
+        theme: { color: '#f59e0b' },
+        handler: async (response: {
+          razorpay_order_id: string;
+          razorpay_payment_id: string;
+          razorpay_signature: string;
+        }) => {
+          setBusy(true);
+          setErrorMsg(null);
+          try {
+            const verifyRes = await apiClient.verifyOnboardingPayment({
+              orderRef: order.orderRef,
+              gatewayOrderId: response.razorpay_order_id,
+              gatewayPaymentId: response.razorpay_payment_id,
+              gatewaySignature: response.razorpay_signature
+            });
+            setContext(verifyRes.data);
+            setInfoMsg('Payment verified successfully! Your organization is now awaiting Super Admin approval.');
+          } catch (vErr: any) {
+            setErrorMsg(vErr?.message || 'Payment signature verification failed.');
+            await refreshContext();
+          } finally {
+            setBusy(false);
+          }
+        },
+        modal: {
+          ondismiss: async () => {
+            try {
+              const failRes = await apiClient.reportOnboardingPaymentFailed({
+                orderRef: order.orderRef,
+                gatewayOrderId: order.gatewayOrderId,
+                reason: 'Checkout window closed before payment completion'
+              });
+              setContext(failRes.data);
+            } catch {}
+          }
+        }
+      });
+
+      rzp.on('payment.failed', async (failEvent: any) => {
+        const desc = failEvent?.error?.description || 'Payment failed at gateway';
+        setErrorMsg(`Payment failed: ${desc}`);
+        try {
+          const failRes = await apiClient.reportOnboardingPaymentFailed({
+            orderRef: order.orderRef,
+            gatewayOrderId: order.gatewayOrderId,
+            reason: desc
+          });
+          setContext(failRes.data);
+        } catch {}
+      });
+
+      rzp.open();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to start payment checkout.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center gap-3">
+        <Loader2 className="w-8 h-8 text-amber-400 animate-spin" />
+        <p className="text-xs text-slate-400 font-semibold">Loading organization onboarding status...</p>
+      </div>
+    );
+  }
+
+  if (unauth || !context) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl p-7 shadow-2xl space-y-5">
+          <div className="text-center">
+            <div className="w-12 h-12 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center mx-auto mb-3">
+              <Sun className="w-6 h-6" />
+            </div>
+            <h1 className="text-xl font-black text-slate-900">Onboarding Portal Sign In</h1>
+            <p className="text-xs text-slate-500 mt-1">Sign in with your registered organization email to continue setup or check approval status.</p>
+          </div>
+          {errorMsg && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-800 font-semibold flex items-start gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+          <form onSubmit={handleApplicantLogin} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Business Email</label>
+              <input
+                type="email"
+                required
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
+              <input
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={busy}
+              className="w-full py-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              {busy ? 'Signing in...' : 'Sign In & Check Status'}
+            </button>
+          </form>
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+            <a href="/register" className="font-bold text-amber-700 hover:text-amber-800">Register new organization</a>
+            <a href="/" className="text-slate-500 hover:text-slate-800">Platform home</a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const org = context.organization;
+  const st = org.onboardingStatus;
+  const stepIndex =
+    st === 'REGISTERED'
+      ? 2
+      : ['PACKAGE_SELECTED', 'PAYMENT_PENDING', 'PAYMENT_FAILED'].includes(st)
+        ? 3
+        : 4;
+
+  const isSelectingPackage = st === 'REGISTERED' || (showPackagePicker && ['PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'].includes(st));
+  const isCheckoutStage = !isSelectingPackage && ['PACKAGE_SELECTED', 'PAYMENT_PENDING', 'PAYMENT_FAILED'].includes(st);
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 py-8 px-4 sm:px-6 text-slate-900">
+      <div className="max-w-5xl mx-auto">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+          <div className="flex items-center gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 flex items-center justify-center shadow-lg">
+              <Sun className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-xl font-black text-white">{org.companyName}</h1>
+              <p className="text-xs text-slate-400 font-mono">
+                {org.tenantCode} • https://{mainDomain}/{org.subdomain}
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshContext()}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Refresh Status</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-800 hover:bg-rose-600 text-slate-200 text-xs font-semibold cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Stepper */}
+        <div className="grid grid-cols-4 gap-2 mb-6">
+          {[
+            { num: 1, label: 'Registered' },
+            { num: 2, label: 'Select Package' },
+            { num: 3, label: 'Payment' },
+            { num: 4, label: 'Approval' }
+          ].map((step) => {
+            const done = stepIndex > step.num || st === 'APPROVED';
+            const active = stepIndex === step.num && st !== 'APPROVED';
+            return (
+              <div
+                key={step.num}
+                className={`rounded-2xl px-3 py-2.5 border text-center ${
+                  done
+                    ? 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                    : active
+                      ? 'bg-amber-500/15 border-amber-400/50 text-amber-300'
+                      : 'bg-slate-900/60 border-slate-800 text-slate-500'
+                }`}
+              >
+                <span className="block text-[10px] font-bold uppercase tracking-wider">Step {step.num}</span>
+                <span className="text-xs font-bold">{step.label}</span>
+              </div>
+            );
+          })}
+        </div>
+
+        {errorMsg && (
+          <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+        {infoMsg && (
+          <div className="mb-4 p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-start gap-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-600" />
+            <span>{infoMsg}</span>
+          </div>
+        )}
+
+        {/* STAGE: PACKAGE SELECTION */}
+        {isSelectingPackage && (
+          <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">Choose Your Subscription Package</h2>
+                <p className="text-xs text-slate-500">Package selection and verified payment are mandatory before accessing your ERP workspace.</p>
+              </div>
+              {org.selectedPlanId && (
+                <button
+                  type="button"
+                  onClick={() => setShowPackagePicker(false)}
+                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back to Payment Summary</span>
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {context.plans.map((plan) => {
+                const isSelected = org.selectedPlanId === plan.id;
+                return (
+                  <div
+                    key={plan.id || plan.code}
+                    className={`rounded-2xl border p-5 flex flex-col justify-between transition-all ${
+                      isSelected ? 'border-amber-500 bg-amber-50/40 ring-2 ring-amber-500/20' : 'border-slate-200 bg-slate-50/40 hover:border-amber-400'
+                    }`}
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-900 text-amber-400 mb-1.5">
+                            {plan.billingCycle}
+                          </span>
+                          <h3 className="text-base font-black text-slate-900">{plan.name}</h3>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 min-h-[32px]">{plan.description}</p>
+                      <div className="py-2 border-y border-slate-200">
+                        <div className="text-2xl font-black text-slate-900">
+                          {Number(plan.price) === 0 ? 'Free' : formatInr(plan.price)}
+                        </div>
+                        <p className="text-[11px] text-slate-500">
+                          {Number(plan.price) === 0
+                            ? `${plan.durationDays} days evaluation`
+                            : `+ ${plan.gstRate ?? context.gstRatePercent}% GST (${formatInr(plan.gstAmount ?? 0)}) = ${formatInr(plan.totalAmount ?? plan.price)} / ${plan.durationDays} days`}
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold text-slate-700">
+                        <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                          <Users className="w-3.5 h-3.5 text-amber-600" />
+                          <span>{plan.maxUsers || 15} Users</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
+                          <HardDrive className="w-3.5 h-3.5 text-amber-600" />
+                          <span>{((plan.maxStorageMb || 2048) / 1024).toFixed(1)} GB</span>
+                        </div>
+                      </div>
+                      <ul className="space-y-1.5 text-[11px] text-slate-700">
+                        {(plan.features || []).map((f, i) => (
+                          <li key={i} className="flex items-start gap-1.5">
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                            <span>{f}</span>
+                          </li>
+                        ))}
+                      </ul>
+                      {Array.isArray(plan.enabledModules) && plan.enabledModules.length > 0 && (
+                        <div className="pt-1">
+                          <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Included Modules ({plan.enabledModules.length})</p>
+                          <p className="text-[10px] text-slate-500 leading-relaxed">
+                            {plan.enabledModules.slice(0, 6).map((m) => MODULE_LABELS[m] || m).join(', ')}
+                            {plan.enabledModules.length > 6 ? ` +${plan.enabledModules.length - 6} more` : ''}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSelectPackage(plan)}
+                      className="w-full mt-5 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <span>{isSelected ? 'Keep This Package & Continue' : 'Select Package'}</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* STAGE: PAYMENT CHECKOUT SUMMARY */}
+        {isCheckoutStage && context.selectedPlan && context.paymentSummary && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+            <div className="lg:col-span-2 bg-white rounded-3xl p-6 sm:p-8 shadow-2xl space-y-5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <span className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase mb-1 ${
+                    st === 'PAYMENT_FAILED'
+                      ? 'bg-rose-100 text-rose-700'
+                      : st === 'PAYMENT_PENDING'
+                        ? 'bg-amber-100 text-amber-800'
+                        : 'bg-sky-100 text-sky-800'
+                  }`}>
+                    {st.replace(/_/g, ' ')}
+                  </span>
+                  <h2 className="text-lg font-black text-slate-900">Subscription Payment Summary</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowPackagePicker(true)}
+                  className="text-xs font-bold text-amber-700 hover:text-amber-800 cursor-pointer"
+                >
+                  Change Package
+                </button>
+              </div>
+
+              {st === 'PAYMENT_FAILED' && context.latestOrder?.failureReason && (
+                <div className="p-3.5 rounded-2xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-start gap-2">
+                  <XCircle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                  <div>
+                    <p className="font-bold">Previous payment attempt failed</p>
+                    <p>{context.latestOrder.failureReason}</p>
+                  </div>
+                </div>
+              )}
+
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Selected Package</span>
+                  <span className="font-bold text-slate-900">{context.selectedPlan.name} ({context.selectedPlan.billingCycle})</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Duration</span>
+                  <span className="font-semibold text-slate-900">{context.selectedPlan.durationDays} days</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Users / Storage</span>
+                  <span className="font-semibold text-slate-900">
+                    {context.selectedPlan.maxUsers} users • {((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(1)} GB
+                  </span>
+                </div>
+                <div className="border-t border-slate-200 pt-2 mt-2 flex justify-between">
+                  <span className="text-slate-600">Subtotal</span>
+                  <span className="font-semibold">{formatInr(context.paymentSummary.subtotal)}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-600">GST ({context.paymentSummary.gstRate}%)</span>
+                  <span className="font-semibold">{formatInr(context.paymentSummary.gstAmount)}</span>
+                </div>
+                <div className="border-t border-slate-300 pt-2 mt-1 flex justify-between text-base font-black text-slate-950">
+                  <span>Total Payable</span>
+                  <span>{formatInr(context.paymentSummary.totalAmount)}</span>
+                </div>
+              </div>
+
+              {!context.gateway.configured && context.paymentSummary.totalAmount > 0 && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-amber-600" />
+                    <span>Payment Gateway Configuration Required</span>
+                  </p>
+                  <p>{context.gateway.message}</p>
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={busy || (!context.gateway.configured && context.paymentSummary.totalAmount > 0)}
+                onClick={() => void handleProceedToPayment()}
+                className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-slate-950 text-xs font-black shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              >
+                {busy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <>
+                    <CreditCard className="w-4 h-4" />
+                    <span>
+                      {context.paymentSummary.totalAmount === 0
+                        ? 'Submit Free Trial for Approval'
+                        : st === 'PAYMENT_FAILED'
+                          ? `Retry Secure Payment (${formatInr(context.paymentSummary.totalAmount)})`
+                          : `Pay Securely (${formatInr(context.paymentSummary.totalAmount)})`}
+                    </span>
+                  </>
+                )}
+              </button>
+
+              <p className="text-[11px] text-slate-500 flex items-center gap-1.5 justify-center">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span>All payments are verified server-side via signed gateway confirmation before approval.</span>
+              </p>
+            </div>
+
+            <div className="bg-white rounded-3xl p-6 shadow-2xl space-y-4">
+              <h3 className="text-sm font-black text-slate-900">Organization Summary</h3>
+              <div className="space-y-2 text-xs text-slate-600">
+                <p><span className="text-slate-400">Company:</span> <strong className="text-slate-900">{org.companyName}</strong></p>
+                <p><span className="text-slate-400">Owner:</span> <strong className="text-slate-900">{org.ownerName}</strong></p>
+                <p><span className="text-slate-400">Email:</span> <strong className="text-slate-900">{org.ownerEmail}</strong></p>
+                <p><span className="text-slate-400">Mobile:</span> <strong className="text-slate-900">{org.ownerPhone}</strong></p>
+                <p><span className="text-slate-400">Location:</span> <strong className="text-slate-900">{org.city}, {org.state} - {org.pinCode}</strong></p>
+                {org.gstNumber && <p><span className="text-slate-400">GSTIN:</span> <strong className="font-mono text-slate-900">{org.gstNumber}</strong></p>}
+              </div>
+
+              {context.paymentOrders.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 space-y-2">
+                  <h4 className="text-[11px] font-bold uppercase text-slate-400">Recent Payment Attempts</h4>
+                  {context.paymentOrders.slice(0, 4).map((o) => (
+                    <div key={o.id} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono font-bold text-slate-800 truncate">{o.orderRef}</p>
+                        <p className="text-slate-500">{formatInr(o.totalAmount)}</p>
+                      </div>
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                        o.status === 'VERIFIED' || o.status === 'TRIAL_NO_PAYMENT'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : o.status === 'FAILED'
+                            ? 'bg-rose-100 text-rose-700'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}>
+                        {o.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* STAGE: PENDING APPROVAL / PAYMENT VERIFIED */}
+        {['PENDING_ADMIN_APPROVAL', 'PAYMENT_VERIFIED'].includes(st) && (
+          <div className="bg-white rounded-3xl p-8 shadow-2xl max-w-2xl mx-auto text-center space-y-5">
+            <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-600 flex items-center justify-center mx-auto">
+              <Clock className="w-8 h-8" />
+            </div>
+            <span className="inline-block px-3 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold uppercase tracking-wider">
+              Pending Super Admin Approval
+            </span>
+            <h2 className="text-2xl font-black text-slate-900">Thank You! Your Application Is Under Review</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Your subscription payment has been verified securely. Our platform administrator is reviewing your registration details.
+              ERP workspace access will remain locked until approved, and you will receive an email notification once activated.
+            </p>
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left text-xs space-y-1.5">
+              <div className="flex justify-between"><span className="text-slate-500">Organization</span><strong className="text-slate-900">{org.companyName}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Workspace URL</span><strong className="font-mono text-slate-900">/{org.subdomain}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Selected Package</span><strong className="text-slate-900">{context.selectedPlan?.name || context.latestOrder?.planName}</strong></div>
+              {context.latestOrder && (
+                <>
+                  <div className="flex justify-between"><span className="text-slate-500">Order Reference</span><strong className="font-mono text-slate-900">{context.latestOrder.orderRef}</strong></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Amount</span><strong className="text-slate-900">{formatInr(context.latestOrder.totalAmount)}</strong></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Verification Status</span><strong className="text-emerald-700">{context.latestOrder.status}</strong></div>
+                </>
+              )}
+            </div>
+            {context.receipt && (
+              <button
+                type="button"
+                onClick={() => setShowReceiptModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                <Receipt className="w-4 h-4 text-amber-400" />
+                <span>View Payment Receipt ({context.receipt.invoiceNumber})</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* STAGE: REJECTED */}
+        {st === 'REJECTED' && (
+          <div className="bg-white rounded-3xl p-8 shadow-2xl max-w-2xl mx-auto text-center space-y-5">
+            <div className="w-16 h-16 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center mx-auto">
+              <XCircle className="w-8 h-8" />
+            </div>
+            <span className="inline-block px-3 py-1 rounded-full bg-rose-100 text-rose-700 text-[11px] font-bold uppercase tracking-wider">
+              Registration Rejected
+            </span>
+            <h2 className="text-2xl font-black text-slate-900">Application Not Approved</h2>
+            <div className="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-left text-xs text-rose-900">
+              <p className="font-bold mb-1">Administrator Reason:</p>
+              <p>{org.rejectionReason || 'Your registration could not be approved at this time. Please contact support for details.'}</p>
+            </div>
+            {context.receipt && (
+              <button
+                type="button"
+                onClick={() => setShowReceiptModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+              >
+                <Receipt className="w-4 h-4 text-amber-400" />
+                <span>View Payment Receipt</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* STAGE: APPROVED */}
+        {st === 'APPROVED' && (
+          <div className="bg-white rounded-3xl p-8 shadow-2xl max-w-2xl mx-auto text-center space-y-5">
+            <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-8 h-8" />
+            </div>
+            <span className="inline-block px-3 py-1 rounded-full bg-emerald-100 text-emerald-700 text-[11px] font-bold uppercase tracking-wider">
+              Approved & Active
+            </span>
+            <h2 className="text-2xl font-black text-slate-900">Your ERP Workspace Is Ready!</h2>
+            <p className="text-xs text-slate-600">
+              Sign in at your dedicated workspace URL using your registered email <strong>{org.ownerEmail}</strong> and password.
+            </p>
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <a
+                href={`/${org.subdomain}/login`}
+                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-md"
+              >
+                <span>Open Workspace Login (/{org.subdomain})</span>
+                <ExternalLink className="w-4 h-4" />
+              </a>
+              {context.receipt && (
+                <button
+                  type="button"
+                  onClick={() => setShowReceiptModal(true)}
+                  className="inline-flex items-center gap-2 px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-xs font-bold cursor-pointer"
+                >
+                  <Receipt className="w-4 h-4" />
+                  <span>View Receipt</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Receipt Modal */}
+      {showReceiptModal && context.receipt && (
+        <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-base font-black text-slate-900">Payment Receipt</h3>
+                <p className="text-xs font-mono text-slate-500">{context.receipt.invoiceNumber}</p>
+              </div>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">
+                {context.receipt.status}
+              </span>
+            </div>
+            <div className="text-xs space-y-1.5 text-slate-700">
+              <div className="flex justify-between"><span className="text-slate-500">Organization</span><strong>{org.companyName}</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Package</span><strong>{context.receipt.planName} ({context.receipt.billingCycle})</strong></div>
+              <div className="flex justify-between"><span className="text-slate-500">Subtotal</span><span>{formatInr(context.receipt.subtotal)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-500">GST ({context.receipt.gstRate}%)</span><span>{formatInr(context.receipt.gstAmount)}</span></div>
+              <div className="flex justify-between text-sm font-black text-slate-950 border-t border-slate-200 pt-2">
+                <span>Amount Paid</span><span>{formatInr(context.receipt.totalAmount)}</span>
+              </div>
+              {context.latestOrder?.gatewayPaymentId && (
+                <div className="flex justify-between pt-1"><span className="text-slate-500">Transaction Ref</span><span className="font-mono">{context.latestOrder.gatewayPaymentId}</span></div>
+              )}
+              {context.receipt.paidAt && (
+                <div className="flex justify-between"><span className="text-slate-500">Verified At</span><span>{new Date(context.receipt.paidAt).toLocaleString()}</span></div>
+              )}
+            </div>
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-200">
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                <span>Print</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowReceiptModal(false)}
+                className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
