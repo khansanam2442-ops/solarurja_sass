@@ -59,10 +59,14 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
           <img
             src={brandLogo}
             alt={brandName}
-            className="h-9 sm:h-10 w-auto max-h-11 object-contain group-hover:opacity-90 transition-opacity"
+            className="h-9 sm:h-10 w-auto max-h-11 max-w-[140px] object-contain group-hover:opacity-90 transition-opacity"
             referrerPolicy="no-referrer"
             onError={(e) => {
-              (e.target as HTMLElement).style.display = 'none';
+              const img = e.currentTarget;
+              if (!img.dataset.fallbackApplied) {
+                img.dataset.fallbackApplied = '1';
+                img.src = '/logo-dark.png';
+              }
             }}
           />
           <div className="hidden sm:block min-w-0">

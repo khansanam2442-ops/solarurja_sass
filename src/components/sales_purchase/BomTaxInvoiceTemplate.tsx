@@ -52,6 +52,7 @@ export interface BomTaxInvoiceData {
   companyState: string;
   companyStateCode: string;
   companyEmail: string;
+  companyLogoUrl?: string;
   invoiceNumber: string;
   ewayBillNumber: string;
   formattedDate: string;
@@ -246,6 +247,7 @@ export function buildBomTaxInvoiceDataFromSalesInvoice(params: {
     'Chhattisgarh';
   const fromStateCode = getGstStateCodeWithFallback(fromState, companyGstin, companyAddressLine1);
   const companyEmail = selectedWarehouse?.email || settings.companyEmail || 'billing@solarurja.com';
+  const companyLogoUrl = settings.logoUrl || '/logo-dark.png';
 
   const customerName = invoice.customerName || linkedCustomer?.name || '-';
   const customerGstin = invoice.customerGst || linkedCustomer?.gstNumber || '';
@@ -428,6 +430,7 @@ export function buildBomTaxInvoiceDataFromSalesInvoice(params: {
     companyState: fromState,
     companyStateCode: fromStateCode,
     companyEmail,
+    companyLogoUrl,
     invoiceNumber: invoice.invoiceNumber || '-',
     ewayBillNumber: ewbNo,
     formattedDate,
@@ -495,6 +498,20 @@ export const BomTaxInvoiceTemplate: React.FC<BomTaxInvoiceTemplateProps> = ({
       <div className="border border-black grid grid-cols-2">
         {/* Left: Supplier with Selected Warehouse / Company Address */}
         <div className="p-2 border-r border-black space-y-0.5">
+          {data.companyLogoUrl && (
+            <img
+              src={data.companyLogoUrl}
+              alt={`${data.companyName} logo`}
+              className="h-9 max-w-[140px] object-contain mb-1"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.dataset.fallbackApplied) {
+                  img.dataset.fallbackApplied = '1';
+                  img.src = '/logo-dark.png';
+                }
+              }}
+            />
+          )}
           <div className="font-bold text-sm">{data.companyName}</div>
           <div className="uppercase">{data.companyAddressLine1}</div>
           {data.companyAddressLine2 && <div className="uppercase">{data.companyAddressLine2}</div>}

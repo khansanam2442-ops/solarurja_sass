@@ -2,6 +2,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type { BomTaxInvoiceData } from '../components/sales_purchase/BomTaxInvoiceTemplate';
 import { numberToIndianWords } from './indianNumberWords';
+import { drawBrandLogoInPdf, loadLogoForPdf, LoadedPdfLogo } from './logoLoader';
 
 function fmtAmt(val: number | undefined | null): string {
   const num = Number(val || 0);
@@ -12,7 +13,7 @@ function fmtAmt(val: number | undefined | null): string {
   });
 }
 
-export function generateBomTaxInvoicePdf(data: BomTaxInvoiceData): jsPDF {
+export function generateBomTaxInvoicePdf(data: BomTaxInvoiceData, customLogo?: LoadedPdfLogo | null): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -50,12 +51,18 @@ export function generateBomTaxInvoicePdf(data: BomTaxInvoiceData): jsPDF {
   doc.rect(margin, y, contentWidth, headerBoxH);
   doc.line(margin + halfW, y, margin + halfW, y + headerBoxH);
 
-  // Left: Supplier Info
-  let sy = y + 4.5;
+  // Left: Supplier Info (with organization logo)
+  let sy = y + 3.5;
+  try {
+    const drawn = drawBrandLogoInPdf(doc, customLogo, margin + 2.5, sy, 26, 10, 'bom_company_logo');
+    sy += drawn.height + 2.2;
+  } catch {
+    sy += 1;
+  }
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
-  doc.text(data.companyName, margin + 2.5, sy);
-  sy += 4.2;
+  doc.text(data.companyName, margin + 2.5, sy + 2.2);
+  sy += 6.2;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
@@ -456,4 +463,9 @@ export function generateBomTaxInvoicePdf(data: BomTaxInvoiceData): jsPDF {
   doc.text('This is a Computer Generated Invoice', pageWidth / 2, y + 4.2, { align: 'center' });
 
   return doc;
+}
+
+export async function generateBomTaxInvoicePdfAsync(data: BomTaxInvoiceData): Promise<jsPDF> {
+  const logo = await loadLogoForPdf(data.companyLogoUrl);
+  return generateBomTaxInvoicePdf(data, logo);
 }

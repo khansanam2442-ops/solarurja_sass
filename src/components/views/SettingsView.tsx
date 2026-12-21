@@ -1,12 +1,14 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp, SettingsTab } from '../../context/AppContext';
 import { useAuth, ROLE_DEFINITIONS } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
+import { apiClient } from '../../services/apiClient';
 import { useModuleData } from '../../hooks/useModuleData';
 import { SystemSettings } from '../../types/solar';
 import { RoleBasedAccessControlPanel } from '../settings/RoleBasedAccessControlPanel';
 import { GmailSettingsPanel } from '../settings/GmailSettingsPanel';
 import { TenantSubscriptionPanel } from '../settings/TenantSubscriptionPanel';
+import { DEFAULT_LOGO_URL, isCustomLogoUrl, resolveTenantLogoUrl } from '../../utils/logoLoader';
 import {
   Settings,
   Building2,
@@ -21,15 +23,41 @@ import {
   Zap,
   Users,
   Sliders,
-  Sparkles
+  Sparkles,
+  Upload,
+  Trash2,
+  Image as ImageIcon,
+  Loader2
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const { settings, updateSettings, showToast, triggerRefresh, activeSettingsTab, setActiveSettingsTab } = useApp();
-  const { hasPermission, isAdmin } = useAuth();
+  const { settings, updateSettings, applyServerSettings, showToast, triggerRefresh, activeSettingsTab, setActiveSettingsTab } = useApp();
+  const { hasPermission, isAdmin, tenantBranding, refreshPortalContext } = useAuth();
   useModuleData(['settings', 'acl_config']);
   const [form, setForm] = useState<SystemSettings>({ ...settings });
   const [isTestingTally, setIsTestingTally] = useState(false);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const [isRemovingLogo, setIsRemovingLogo] = useState(false);
+  const [logoError, setLogoError] = useState<string | null>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const logoInputRef = useRef<HTMLInputElement | null>(null);
+
+  const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+  const ALLOWED_LOGO_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
+  const ALLOWED_LOGO_EXTS = ['png', 'jpg', 'jpeg', 'webp'];
+
+  // Keep form synchronized when settings hydrate from MySQL or change via logo actions
+  useEffect(() => {
+    setForm(prev => ({
+      ...prev,
+      ...settings,
+      logoUrl: settings.logoUrl || DEFAULT_LOGO_URL
+    }));
+  }, [settings]);
+
+  const activeLogoUrl = resolveTenantLogoUrl(form.logoUrl || settings.logoUrl || tenantBranding?.logoUrl);
+  const hasCustomLogo = isCustomLogoUrl(activeLogoUrl);
+  const displayPreviewSrc = previewFailed ? DEFAULT_LOGO_URL : activeLogoUrl;
 
   const canGeneral = hasPermission('settings.manage');
   const canTally = hasPermission('settings.tally');
@@ -68,8 +96,89 @@ export const SettingsView: React.FC = () => {
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    updateSettings(form);
-    showToast('System integration settings saved successfully', 'success');
+    updateSettings({
+      ...form,
+      logoUrl: settings.logoUrl || form.logoUrl || DEFAULT_LOGO_URL
+    });
+  };
+
+  const handleLogoFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setLogoError(null);
+    const ext = (file.name.split('.').pop() || '').toLowerCase();
+    if (!ALLOWED_LOGO_TYPES.includes(file.type) || !ALLOWED_LOGO_EXTS.includes(ext)) {
+      setLogoError('Unsupported file type. Please upload a PNG, JPG, JPEG, or WebP image.');
+      return;
+    }
+    if (file.size <= 0) {
+      setLogoError('The selected file is empty.');
+      return;
+    }
+    if (file.size > MAX_LOGO_BYTES) {
+      setLogoError('File is too large. Company logo must be 2 MB or smaller.');
+      return;
+    }
+
+    setIsUploadingLogo(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ''));
+        reader.onerror = () => reject(new Error('Failed to read the selected image file.'));
+        reader.readAsDataURL(file);
+      });
+
+      const result = await apiClient.uploadCompanyLogo(file.name, dataUrl);
+      const nextSettings: SystemSettings = {
+        ...settings,
+        ...form,
+        ...(result.data || {}),
+        logoUrl: result.logoUrl
+      };
+      setPreviewFailed(false);
+      setForm(nextSettings);
+      applyServerSettings(nextSettings);
+      await refreshPortalContext().catch(() => {});
+      showToast(result.message || 'Company logo uploaded successfully.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to upload company logo. Please try again.';
+      setLogoError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsUploadingLogo(false);
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    if (!hasCustomLogo) return;
+    if (!window.confirm('Remove your custom company logo and revert to the default Solar Urja logo across your workspace and documents?')) {
+      return;
+    }
+    setLogoError(null);
+    setIsRemovingLogo(true);
+    try {
+      const result = await apiClient.removeCompanyLogo();
+      const nextSettings: SystemSettings = {
+        ...settings,
+        ...form,
+        ...(result.data || {}),
+        logoUrl: result.logoUrl || DEFAULT_LOGO_URL
+      };
+      setPreviewFailed(false);
+      setForm(nextSettings);
+      applyServerSettings(nextSettings);
+      await refreshPortalContext().catch(() => {});
+      showToast(result.message || 'Company logo removed. Reverted to default branding.', 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to remove company logo.';
+      setLogoError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setIsRemovingLogo(false);
+    }
   };
 
   const handleTestTally = () => {
@@ -279,7 +388,7 @@ export const SettingsView: React.FC = () => {
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">Official Company Email</label>
                   <input
@@ -300,26 +409,87 @@ export const SettingsView: React.FC = () => {
                     className="w-full text-xs border border-slate-200 rounded-xl p-2.5 font-mono"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-bold text-slate-700 mb-1">Company Logo URL</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={form.logoUrl || ''}
-                      onChange={e => setForm({ ...form, logoUrl: e.target.value })}
-                      placeholder="/logo-dark.png or https://..."
-                      className="w-full text-xs border border-slate-200 rounded-xl p-2.5"
-                    />
-                    {form.logoUrl && (
-                      <div className="w-9 h-9 rounded-lg border border-slate-200 bg-white p-1 flex items-center justify-center shrink-0 overflow-hidden">
-                        <img
-                          src={form.logoUrl}
-                          alt="Logo Preview"
-                          className="max-h-full max-w-full object-contain"
-                          onError={e => {
-                            (e.target as HTMLElement).style.display = 'none';
-                          }}
-                        />
+              </div>
+
+              {/* Organization Company Logo Upload */}
+              <div className="pt-2 border-t border-slate-100">
+                <label className="block text-xs font-bold text-slate-700 mb-2">Company Logo</label>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-4 rounded-xl bg-slate-50/80 border border-slate-200/80">
+                  <div className="w-36 h-20 rounded-xl border border-slate-200 bg-white p-2 flex items-center justify-center shrink-0 overflow-hidden shadow-2xs">
+                    {displayPreviewSrc ? (
+                      <img
+                        src={displayPreviewSrc}
+                        alt={`${form.companyName || 'Company'} logo preview`}
+                        className="max-h-full max-w-full object-contain"
+                        onError={() => {
+                          if (!previewFailed) setPreviewFailed(true);
+                        }}
+                      />
+                    ) : (
+                      <ImageIcon className="w-6 h-6 text-slate-300" />
+                    )}
+                  </div>
+
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-xs font-bold text-slate-800">
+                        {hasCustomLogo ? 'Custom organization logo active' : 'Using default Solar Urja logo'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500">
+                      Displayed on your login page, dashboard header, quotations, tax invoices, purchase documents, payslips, and reports. Accepts PNG, JPG, JPEG, or WebP up to 2 MB.
+                    </p>
+
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <input
+                        ref={logoInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
+                        onChange={handleLogoFileSelected}
+                        className="hidden"
+                        disabled={!isAdmin || isUploadingLogo || isRemovingLogo}
+                      />
+                      <button
+                        type="button"
+                        disabled={!isAdmin || isUploadingLogo || isRemovingLogo}
+                        onClick={() => logoInputRef.current?.click()}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer"
+                      >
+                        {isUploadingLogo ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="w-3.5 h-3.5" />
+                        )}
+                        <span>{isUploadingLogo ? 'Uploading...' : hasCustomLogo ? 'Replace Logo' : 'Upload Logo'}</span>
+                      </button>
+
+                      {hasCustomLogo && (
+                        <button
+                          type="button"
+                          disabled={!isAdmin || isUploadingLogo || isRemovingLogo}
+                          onClick={handleRemoveLogo}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-colors cursor-pointer"
+                        >
+                          {isRemovingLogo ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>{isRemovingLogo ? 'Removing...' : 'Remove Logo'}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {!isAdmin && (
+                      <p className="text-[11px] text-amber-700 font-medium">
+                        Only organization Administrators can upload, replace, or remove the company logo.
+                      </p>
+                    )}
+
+                    {logoError && (
+                      <div className="flex items-start gap-1.5 text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1.5">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{logoError}</span>
                       </div>
                     )}
                   </div>

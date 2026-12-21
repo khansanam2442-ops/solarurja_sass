@@ -2,6 +2,7 @@ import React from 'react';
 import { Search, Calendar, Filter, RotateCcw, Download, Printer, X, Warehouse as WarehouseIcon } from 'lucide-react';
 import { ReportCategoryMeta, ReportFilterState } from '../../types/reports';
 import { Warehouse } from '../../types/solar';
+import { useApp } from '../../context/AppContext';
 
 interface ReportFilterBarProps {
   filters: ReportFilterState;
@@ -34,6 +35,7 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
   showWarehouseFilter = false,
   warehouses = []
 }) => {
+  const { settings } = useApp();
   const isFiltered = Boolean(
     filters.fromDate ||
     filters.toDate ||
@@ -81,6 +83,34 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
 
   return (
     <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200/80 shadow-2xs space-y-4">
+      {/* Print-only organization branding header */}
+      <div className="hidden print:flex items-center justify-between border-b border-slate-300 pb-3 mb-2">
+        <div className="flex items-center gap-3">
+          <img
+            src={settings.logoUrl || '/logo-dark.png'}
+            alt={`${settings.companyName || 'Company'} logo`}
+            className="h-10 max-w-[160px] object-contain"
+            onError={(e) => {
+              const img = e.currentTarget;
+              if (!img.dataset.fallbackApplied) {
+                img.dataset.fallbackApplied = '1';
+                img.src = '/logo-dark.png';
+              }
+            }}
+          />
+          <div>
+            <div className="text-sm font-black text-slate-900">{settings.companyName || 'Solar Urja ERP'}</div>
+            {settings.companyGst && (
+              <div className="text-[10px] font-mono text-slate-600">GSTIN: {settings.companyGst}</div>
+            )}
+          </div>
+        </div>
+        <div className="text-right">
+          <div className="text-xs font-bold text-slate-900 uppercase tracking-wider">{categoryMeta.label}</div>
+          <div className="text-[10px] text-slate-500">Generated Report</div>
+        </div>
+      </div>
+
       {/* Top row: Title, result count, and Export Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
         <div className="flex items-center gap-2.5">

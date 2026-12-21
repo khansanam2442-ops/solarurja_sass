@@ -23,7 +23,7 @@ import {
   BomTaxInvoiceTemplate,
   buildBomTaxInvoiceDataFromSalesInvoice
 } from './BomTaxInvoiceTemplate';
-import { generateBomTaxInvoicePdf } from '../../utils/bomTaxInvoicePdf';
+import { generateBomTaxInvoicePdfAsync } from '../../utils/bomTaxInvoicePdf';
 import { determineVendorSupplyType } from '../../utils/gstTaxUtils';
 import {
   computePriceForUnit,
@@ -323,10 +323,10 @@ export const InvoiceCreator: React.FC = () => {
     [viewingInvoice, settings, customers, projects, products, warehouses, boms, bankAccounts]
   );
 
-  const handleDownloadInvoicePdf = (inv: SalesInvoice) => {
+  const handleDownloadInvoicePdf = async (inv: SalesInvoice) => {
     try {
       const data = buildTaxInvoiceDataForInvoice(inv);
-      const pdf = generateBomTaxInvoicePdf(data);
+      const pdf = await generateBomTaxInvoicePdfAsync(data);
       const safeName = (inv.invoiceNumber || 'Tax_Invoice').replace(/[^a-zA-Z0-9_-]/g, '_');
       pdf.save(`${safeName}.pdf`);
       showToast(`Tax Invoice ${inv.invoiceNumber} downloaded as PDF`, 'success');
@@ -2958,7 +2958,7 @@ export const InvoiceCreator: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => triggerSafeWindowPrint([])}
+                  onClick={() => triggerSafeWindowPrint([settings.logoUrl || '/logo-dark.png'])}
                   className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-semibold cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />

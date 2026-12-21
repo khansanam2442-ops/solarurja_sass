@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Quotation } from '../../types/solar';
 import { formatINR, numberToIndianWords } from '../../utils/indianNumberWords';
-import { generateQuotationPdf, WATERMARK_TEXT } from '../../utils/quotationPdfGenerator';
+import { generateQuotationPdfAsync, WATERMARK_TEXT } from '../../utils/quotationPdfGenerator';
 import { useApp } from '../../context/AppContext';
 import { storageService } from '../../services/storage';
 import { PrintPortal, triggerSafeWindowPrint } from '../common/PrintPortal';
@@ -71,11 +71,11 @@ export const QuotationPdfPreviewModal: React.FC<QuotationPdfPreviewModalProps> =
   };
 
   const handlePrint = () => {
-    void triggerSafeWindowPrint(['/logo-dark.png']);
+    void triggerSafeWindowPrint([tenantLogoUrl]);
   };
 
-  const handleDownload = () => {
-    generateQuotationPdf(quotation);
+  const handleDownload = async () => {
+    await generateQuotationPdfAsync(quotation);
   };
 
   const scrollToPage = (pageIndex: number) => {

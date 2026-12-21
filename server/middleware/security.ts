@@ -47,9 +47,15 @@ function normalizeRoutePath(rawPath: string): string {
   return trimmed || '/';
 }
 
+const PUBLIC_TENANT_LOGO_ROUTE_REGEX =
+  /^\/public\/branding\/logo\/[a-z0-9][a-z0-9-]{0,62}\/logo-[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/i;
+
 export function isPublicApiRoute(method: string, path: string): boolean {
   const m = String(method || 'GET').toUpperCase();
   const p = normalizeRoutePath(path);
+  if (m === 'GET' && PUBLIC_TENANT_LOGO_ROUTE_REGEX.test(p)) {
+    return true;
+  }
   return PUBLIC_API_ROUTES.has(`${m} ${p}`);
 }
 

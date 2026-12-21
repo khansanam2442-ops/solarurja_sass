@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { dbManager, DbConnectionError, getDbConfigFromEnv } from '../mysqlDatabase';
@@ -91,7 +92,104 @@ function unlinkTenantUploadFile(req: Request, relativeFilePath: string): void {
   }
 }
 
+const COMPANY_LOGO_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
+const COMPANY_LOGO_FILENAME_REGEX = /^logo-[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/i;
+const DEFAULT_COMPANY_LOGO_URL = '/logo-dark.png';
 
+function getTenantBrandingDirForId(rawTenantId: string): string {
+  const safeTenantId = String(rawTenantId || DEFAULT_TENANT_ID).replace(/[^a-zA-Z0-9_-]/g, '_') || DEFAULT_TENANT_ID;
+  return path.resolve(process.cwd(), 'uploads', 'tenants', safeTenantId, 'branding');
+}
+
+function mimeForLogoFile(filename: string): string {
+  const ext = path.extname(filename).toLowerCase();
+  if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg';
+  if (ext === '.webp') return 'image/webp';
+  return 'image/png';
+}
+
+function extractBrandingFilenameFromLogoUrl(rawUrl: unknown, expectedSlug?: string): string | null {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = rawUrl.trim().split('?')[0].split('#')[0];
+  const pubMatch = trimmed.match(/^\/api\/public\/branding\/logo\/([a-z0-9][a-z0-9-]{0,62})\/(logo-[a-zA-Z0-9_-]+\.(?:png|jpg|jpeg|webp))$/i);
+  if (pubMatch) {
+    const slugInUrl = pubMatch[1].toLowerCase();
+    const filename = pubMatch[2];
+    if (expectedSlug && slugInUrl !== expectedSlug.toLowerCase()) return null;
+    return COMPANY_LOGO_FILENAME_REGEX.test(filename) ? filename : null;
+  }
+  const privMatch = trimmed.match(/^\/api\/uploads\/company-logo\/(logo-[a-zA-Z0-9_-]+\.(?:png|jpg|jpeg|webp))$/i);
+  if (privMatch) {
+    const filename = privMatch[1];
+    return COMPANY_LOGO_FILENAME_REGEX.test(filename) ? filename : null;
+  }
+  return null;
+}
+
+function safeUnlinkTenantBrandingFile(rawTenantId: string, rawLogoUrlOrFilename: unknown): void {
+  const fileName =
+    typeof rawLogoUrlOrFilename === 'string' && COMPANY_LOGO_FILENAME_REGEX.test(rawLogoUrlOrFilename)
+      ? rawLogoUrlOrFilename
+      : extractBrandingFilenameFromLogoUrl(rawLogoUrlOrFilename);
+  if (!fileName || !COMPANY_LOGO_FILENAME_REGEX.test(fileName)) return;
+  const brandingDir = getTenantBrandingDirForId(rawTenantId);
+  const resolved = path.resolve(brandingDir, fileName);
+  if (resolved.startsWith(brandingDir + path.sep) && fs.existsSync(resolved)) {
+    try {
+      const stat = fs.lstatSync(resolved);
+      if (stat.isFile() && !stat.isSymbolicLink()) {
+        fs.unlinkSync(resolved);
+      }
+    } catch {}
+  }
+}
+
+function validateSettingsLogoUrl(rawUrl: unknown, ownSlug: string, ownActiveFilename: string | null): string {
+  if (rawUrl === undefined || rawUrl === null) return DEFAULT_COMPANY_LOGO_URL;
+  if (typeof rawUrl !== 'string') {
+    throw Object.assign(new Error('Invalid company logo URL format.'), { statusCode: 400 });
+  }
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed === DEFAULT_COMPANY_LOGO_URL) {
+    return DEFAULT_COMPANY_LOGO_URL;
+  }
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('javascript:') || lower.startsWith('vbscript:') || lower.startsWith('data:')) {
+    throw Object.assign(new Error('Unsupported logo URL scheme. Please upload a PNG, JPG, JPEG, or WebP logo file.'), { statusCode: 400 });
+  }
+  if (trimmed.includes('..') || /[\r\n]/.test(trimmed)) {
+    throw Object.assign(new Error('Invalid characters in company logo URL.'), { statusCode: 400 });
+  }
+  if (lower.startsWith('/api/public/branding/logo/')) {
+    const ownFile = extractBrandingFilenameFromLogoUrl(trimmed, ownSlug);
+    if (!ownFile) {
+      throw Object.assign(new Error("Access denied: Cannot reference another organization's logo URL."), { statusCode: 400 });
+    }
+    if (ownActiveFilename && ownFile !== ownActiveFilename) {
+      throw Object.assign(new Error('Logo file reference does not match your active uploaded logo.'), { statusCode: 400 });
+    }
+    return trimmed;
+  }
+  if (lower.startsWith('/api/uploads/company-logo/')) {
+    const ownFile = extractBrandingFilenameFromLogoUrl(trimmed);
+    if (!ownFile || (ownActiveFilename && ownFile !== ownActiveFilename)) {
+      throw Object.assign(new Error('Logo file reference does not match your active uploaded logo.'), { statusCode: 400 });
+    }
+    return trimmed;
+  }
+  if (lower.startsWith('/api/uploads/') || lower.startsWith('/uploads/')) {
+    throw Object.assign(new Error('Please use the Company Logo upload button to set an organization logo.'), { statusCode: 400 });
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('bad protocol');
+    }
+    return parsed.toString();
+  } catch {
+    throw Object.assign(new Error('Company logo URL must be a valid uploaded logo path or http(s) URL.'), { statusCode: 400 });
+  }
+}
 
 // Role-based helper functions
 export function isCustomerUser(user: any): boolean {
@@ -407,6 +505,41 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
   }
 });
 
+// Public active organization logo stream (allows branded login screens without exposing other tenants or inactive files)
+apiRouter.get('/public/branding/logo/:slug/:filename', async (req: Request, res: Response) => {
+  try {
+    const rawSlug = String(req.params.slug || '').trim().toLowerCase();
+    const rawFilename = path.basename(String(req.params.filename || '').trim());
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(rawSlug) || !COMPANY_LOGO_FILENAME_REGEX.test(rawFilename)) {
+      return res.status(404).json({ success: false, error: 'Logo not found.' });
+    }
+    const tenant = await saasService.getTenantBySubdomainOrId(rawSlug);
+    if (!tenant || !tenant.logoUrl) {
+      return res.status(404).json({ success: false, error: 'Logo not found.' });
+    }
+    const activeFilename = extractBrandingFilenameFromLogoUrl(tenant.logoUrl, tenant.subdomain);
+    if (!activeFilename || activeFilename !== rawFilename) {
+      return res.status(404).json({ success: false, error: 'Logo not found.' });
+    }
+    const brandingDir = getTenantBrandingDirForId(tenant.id);
+    const fullPath = path.resolve(brandingDir, rawFilename);
+    if (!fullPath.startsWith(brandingDir + path.sep) || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ success: false, error: 'Logo file not found.' });
+    }
+    const stat = fs.lstatSync(fullPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return res.status(404).json({ success: false, error: 'Logo file not found.' });
+    }
+    res.setHeader('Content-Type', mimeForLogoFile(rawFilename));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.sendFile(fullPath);
+  } catch (err: any) {
+    sendApiError(res, err, 'Failed to load company logo');
+  }
+});
+
 // Mount public self-service organization onboarding & signed payment webhooks BEFORE tenant ERP auth
 apiRouter.use('/public/onboarding', onboardingRouter);
 apiRouter.post('/webhooks/payment/:provider', handlePaymentWebhook);
@@ -505,6 +638,24 @@ function requireAdminOnly(req: Request, res: Response, next: () => void) {
     return res.status(403).json({
       success: false,
       message: 'Access denied: Only authorized Administrators can view or modify Gmail email configuration.'
+    });
+  }
+  next();
+}
+
+function requireCompanySettingsAdmin(req: Request, res: Response, next: () => void) {
+  const user = (req as any).user;
+  if (!user) {
+    return res.status(401).json({
+      success: false,
+      message: 'Authentication required. Please log in as an Administrator.'
+    });
+  }
+  const role = String(user.role || '').trim().toUpperCase();
+  if (role !== 'ADMIN' && role !== 'SUPER ADMIN') {
+    return res.status(403).json({
+      success: false,
+      message: 'Access denied: Only authorized Administrators can modify company settings or logo.'
     });
   }
   next();
@@ -5582,13 +5733,238 @@ apiRouter.get('/settings', async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/settings', requireAdminOnly, async (req: Request, res: Response) => {
+apiRouter.post('/settings', requireCompanySettingsAdmin, async (req: RequestWithTenant, res: Response) => {
   try {
-    const s = req.body || {};
-    const saved = await dbManager.saveSettings(s);
+    const incoming = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+    const tenantId = req.portalContext?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+    const existing = (await dbManager.getSettings()) || {};
+    const tenant = await saasService.getTenantBySubdomainOrId(tenantId);
+    const ownSlug = String(tenant?.subdomain || req.portalContext?.subdomain || tenantId).toLowerCase();
+    const ownActiveFilename = extractBrandingFilenameFromLogoUrl(existing.logoUrl || tenant?.logoUrl, ownSlug);
+
+    let nextLogoUrl = typeof existing.logoUrl === 'string' && existing.logoUrl.trim()
+      ? existing.logoUrl.trim()
+      : (tenant?.logoUrl || DEFAULT_COMPANY_LOGO_URL);
+
+    if (Object.prototype.hasOwnProperty.call(incoming, 'logoUrl')) {
+      nextLogoUrl = validateSettingsLogoUrl(incoming.logoUrl, ownSlug, ownActiveFilename);
+    }
+
+    const merged = {
+      ...existing,
+      ...incoming,
+      logoUrl: nextLogoUrl
+    };
+
+    const saved = await dbManager.saveSettings(merged);
+
+    // Keep saas_tenants.logo_url synchronized when logoUrl is reset/updated via settings save
+    const rawPool = dbManager.getRawPool();
+    if (rawPool && tenant && Object.prototype.hasOwnProperty.call(incoming, 'logoUrl') && tenant.logoUrl !== nextLogoUrl) {
+      await rawPool.query('UPDATE `saas_tenants` SET `logo_url` = ? WHERE `id` = ?', [nextLogoUrl, tenant.id]);
+      if (ownActiveFilename && extractBrandingFilenameFromLogoUrl(nextLogoUrl, ownSlug) !== ownActiveFilename) {
+        safeUnlinkTenantBrandingFile(tenant.id, ownActiveFilename);
+      }
+    }
+
     res.json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to save settings');
+  }
+});
+
+// POST /api/settings/company-logo - Upload or replace authenticated organization's logo (PNG, JPG, JPEG, WebP, max 2 MB)
+apiRouter.post('/settings/company-logo', requireCompanySettingsAdmin, async (req: RequestWithTenant, res: Response) => {
+  const tenantId = req.portalContext?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+  const actorTenantId = String((req as any).user?.tenantId || '').trim();
+  if (actorTenantId && tenantId && actorTenantId !== tenantId) {
+    return res.status(403).json({
+      success: false,
+      code: 'TENANT_MISMATCH',
+      message: 'Cross-tenant access denied: Cannot upload logo for a different organization.'
+    });
+  }
+
+  let newDiskFilePath: string | null = null;
+  let previousSettings: Record<string, any> | null = null;
+
+  try {
+    const rawFileName = String(req.body?.fileName || '').trim();
+    const rawFileData = typeof req.body?.fileData === 'string' ? req.body.fileData.trim() : '';
+
+    if (!rawFileName || !rawFileData) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please select a valid PNG, JPG, JPEG, or WebP logo image file.'
+      });
+    }
+
+    // Pre-check raw base64 size before allocating a huge buffer
+    if (rawFileData.length > Math.ceil(COMPANY_LOGO_MAX_BYTES * 1.45)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Company logo exceeds the 2 MB file size limit. Please upload a smaller image.'
+      });
+    }
+
+    // Strictly reject disallowed data URL MIME headers (e.g. image/svg+xml, text/html, application/javascript)
+    const dataUrlMatch = rawFileData.match(/^data:([^;,]+);base64,/i);
+    if (dataUrlMatch) {
+      const declaredMime = dataUrlMatch[1].trim().toLowerCase();
+      if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(declaredMime)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Unsupported logo format. Only PNG, JPG, JPEG, and WebP images are allowed.'
+        });
+      }
+    } else if (/^data:/i.test(rawFileData)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid image encoding. Please upload a PNG, JPG, JPEG, or WebP file.'
+      });
+    }
+
+    // Validate filename extension explicitly
+    const baseName = path.basename(rawFileName);
+    const rawExt = path.extname(baseName).toLowerCase().replace('.', '');
+    if (!['png', 'jpg', 'jpeg', 'webp'].includes(rawExt)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Unsupported file extension. Only .png, .jpg, .jpeg, and .webp logo files are allowed.'
+      });
+    }
+
+    // Magic-byte validation + safe decode
+    const decoded = validateAndDecodeUploadNode(baseName, rawFileData, 'image');
+    if (decoded.buffer.length > COMPANY_LOGO_MAX_BYTES) {
+      return res.status(400).json({
+        success: false,
+        message: 'Company logo exceeds the 2 MB file size limit. Please upload a smaller image.'
+      });
+    }
+
+    // Ensure declared extension matches real file signature
+    const normalizedRawExt = rawExt === 'jpeg' ? 'jpg' : rawExt;
+    if (normalizedRawExt !== decoded.ext) {
+      return res.status(400).json({
+        success: false,
+        message: 'File extension does not match the actual image content. Please upload a genuine PNG, JPG, JPEG, or WebP file.'
+      });
+    }
+
+    const tenant = await saasService.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) {
+      return res.status(404).json({
+        success: false,
+        message: 'Organization workspace not found.'
+      });
+    }
+
+    // Enforce tenant plan storage quota
+    await assertTenantStorageLimit(tenant.id, decoded.buffer.length);
+
+    const brandingDir = getTenantBrandingDirForId(tenant.id);
+    fs.mkdirSync(brandingDir, { recursive: true });
+
+    const diskFileName = `logo-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${decoded.ext}`;
+    const targetPath = path.resolve(brandingDir, diskFileName);
+    if (!targetPath.startsWith(brandingDir + path.sep)) {
+      return res.status(400).json({ success: false, message: 'Invalid storage path.' });
+    }
+
+    // Atomic-style write
+    fs.writeFileSync(targetPath, decoded.buffer);
+    newDiskFilePath = targetPath;
+
+    const logoUrl = `/api/public/branding/logo/${encodeURIComponent(tenant.subdomain)}/${encodeURIComponent(diskFileName)}`;
+
+    previousSettings = (await dbManager.getSettings()) || {};
+    const oldLogoUrl = previousSettings.logoUrl || tenant.logoUrl || null;
+    const nextSettings = {
+      ...previousSettings,
+      logoUrl
+    };
+
+    const rawPool = dbManager.getRawPool();
+    if (!rawPool) {
+      throw new DbConnectionError('MySQL database connection is unavailable.');
+    }
+
+    const savedSettings = await dbManager.saveSettings(nextSettings);
+    await rawPool.query('UPDATE `saas_tenants` SET `logo_url` = ? WHERE `id` = ?', [logoUrl, tenant.id]);
+
+    // Remove previous custom logo only after both DB writes succeed
+    if (oldLogoUrl && oldLogoUrl !== logoUrl) {
+      safeUnlinkTenantBrandingFile(tenant.id, oldLogoUrl);
+    }
+
+    res.json({
+      success: true,
+      logoUrl,
+      data: savedSettings,
+      message: 'Company logo uploaded and saved successfully.'
+    });
+  } catch (err: any) {
+    // Roll back newly written file if database persistence failed
+    if (newDiskFilePath && fs.existsSync(newDiskFilePath)) {
+      try { fs.unlinkSync(newDiskFilePath); } catch {}
+    }
+    if (previousSettings) {
+      try { await dbManager.saveSettings(previousSettings); } catch {}
+    }
+    sendApiError(res, err, 'Failed to upload company logo');
+  }
+});
+
+// DELETE /api/settings/company-logo - Remove custom logo and revert organization to default Solar Urja branding
+apiRouter.delete('/settings/company-logo', requireCompanySettingsAdmin, async (req: RequestWithTenant, res: Response) => {
+  try {
+    const tenantId = req.portalContext?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+    const actorTenantId = String((req as any).user?.tenantId || '').trim();
+    if (actorTenantId && tenantId && actorTenantId !== tenantId) {
+      return res.status(403).json({
+        success: false,
+        code: 'TENANT_MISMATCH',
+        message: 'Cross-tenant access denied: Cannot remove logo for a different organization.'
+      });
+    }
+
+    const tenant = await saasService.getTenantBySubdomainOrId(tenantId);
+    if (!tenant) {
+      return res.status(404).json({ success: false, message: 'Organization workspace not found.' });
+    }
+
+    const existingSettings = (await dbManager.getSettings()) || {};
+    const oldLogoFromSettings = existingSettings.logoUrl || null;
+    const oldLogoFromTenant = tenant.logoUrl || null;
+
+    const nextSettings = {
+      ...existingSettings,
+      logoUrl: DEFAULT_COMPANY_LOGO_URL
+    };
+
+    const rawPool = dbManager.getRawPool();
+    if (!rawPool) {
+      throw new DbConnectionError('MySQL database connection is unavailable.');
+    }
+
+    const savedSettings = await dbManager.saveSettings(nextSettings);
+    await rawPool.query('UPDATE `saas_tenants` SET `logo_url` = ? WHERE `id` = ?', [DEFAULT_COMPANY_LOGO_URL, tenant.id]);
+
+    // Remove previous custom logo file(s) scoped strictly to this tenant
+    safeUnlinkTenantBrandingFile(tenant.id, oldLogoFromSettings);
+    if (oldLogoFromTenant && oldLogoFromTenant !== oldLogoFromSettings) {
+      safeUnlinkTenantBrandingFile(tenant.id, oldLogoFromTenant);
+    }
+
+    res.json({
+      success: true,
+      logoUrl: DEFAULT_COMPANY_LOGO_URL,
+      data: savedSettings,
+      message: 'Company logo removed. Reverted to default Solar Urja branding.'
+    });
+  } catch (err: any) {
+    sendApiError(res, err, 'Failed to remove company logo');
   }
 });
 
@@ -6697,6 +7073,42 @@ apiRouter.get('/uploads/expense-claims/:claimId/:filename', async (req: Request,
     res.sendFile(fullPath);
   } catch (err: any) {
     sendApiError(res, err, 'Failed to stream expense attachment');
+  }
+});
+
+// Authenticated tenant-scoped stream for company branding logo
+apiRouter.get('/uploads/company-logo/:filename', async (req: RequestWithTenant, res: Response) => {
+  try {
+    const actor = (req as any).user;
+    if (!actor) {
+      return res.status(401).json({ success: false, error: 'Authentication required. Please log in.' });
+    }
+    const rawFilename = path.basename(String(req.params.filename || '').trim());
+    if (!COMPANY_LOGO_FILENAME_REGEX.test(rawFilename)) {
+      return res.status(404).json({ success: false, error: 'Logo not found.' });
+    }
+    const tenantId = req.portalContext?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
+    const tenant = await saasService.getTenantBySubdomainOrId(tenantId);
+    const activeFilename = extractBrandingFilenameFromLogoUrl(tenant?.logoUrl, tenant?.subdomain);
+    if (!tenant || !activeFilename || activeFilename !== rawFilename) {
+      return res.status(404).json({ success: false, error: 'Logo not found.' });
+    }
+    const brandingDir = getTenantBrandingDirForId(tenant.id);
+    const fullPath = path.resolve(brandingDir, rawFilename);
+    if (!fullPath.startsWith(brandingDir + path.sep) || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ success: false, error: 'Logo file not found.' });
+    }
+    const stat = fs.lstatSync(fullPath);
+    if (!stat.isFile() || stat.isSymbolicLink()) {
+      return res.status(404).json({ success: false, error: 'Logo file not found.' });
+    }
+    res.setHeader('Content-Type', mimeForLogoFile(rawFilename));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'");
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.sendFile(fullPath);
+  } catch (err: any) {
+    sendApiError(res, err, 'Failed to stream company logo');
   }
 });
 

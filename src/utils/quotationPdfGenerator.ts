@@ -4,6 +4,7 @@ import { Quotation } from '../types/solar';
 import { formatINR, numberToIndianWords } from './indianNumberWords';
 import { REJOY_LOGO_BASE64 } from './logoData';
 import { storageService } from '../services/storage';
+import { drawBrandLogoInPdf, loadLogoForPdf, LoadedPdfLogo } from './logoLoader';
 
 export const WATERMARK_TEXT = 'Solar Urja ERP';
 
@@ -177,7 +178,7 @@ export function applyWatermarkOverlayToDoc(
   }
 }
 
-export function generateQuotationPdf(quote: Quotation): jsPDF {
+export function generateQuotationPdf(quote: Quotation, customLogo?: LoadedPdfLogo | null): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -240,14 +241,14 @@ export function generateQuotationPdf(quote: Quotation): jsPDF {
     doc.setFillColor(primaryColor[0], primaryColor[1], primaryColor[2]);
     doc.rect(0, 0, pageWidth, 3.5, 'F');
 
-    // Official Company Logo Image
+    // Official Company Logo Image (organization-specific with default Solar Urja fallback)
     try {
-      doc.addImage(REJOY_LOGO_BASE64, 'PNG', margin, 5.5, 26, 10.5, 'solarurja_logo', 'FAST');
+      drawBrandLogoInPdf(doc, customLogo, margin, 5.5, 26, 10.5, 'company_brand_logo');
     } catch {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(14);
       doc.setTextColor(primaryDark[0], primaryDark[1], primaryDark[2]);
-      doc.text('SOLAR URJA', margin, 12);
+      doc.text(tenantCompanyName.toUpperCase().slice(0, 18), margin, 12);
     }
 
     // Company Credentials next to Logo
@@ -2017,4 +2018,10 @@ export function generateQuotationPdf(quote: Quotation): jsPDF {
     // In node test environments, doc.save may not find browser DOM
   }
   return doc;
+}
+
+export async function generateQuotationPdfAsync(quote: Quotation): Promise<jsPDF> {
+  const tenantSettings = storageService.getSettings();
+  const logo = await loadLogoForPdf(tenantSettings.logoUrl);
+  return generateQuotationPdf(quote, logo);
 }

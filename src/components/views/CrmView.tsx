@@ -8,7 +8,7 @@ import { StatusBadge } from '../common/StatusBadge';
 import { validateCustomer, DuplicateRecordError } from '../../services/validation';
 import { QuotationModal } from '../crm/QuotationModal';
 import { QuotationPdfPreviewModal } from '../crm/QuotationPdfPreviewModal';
-import { generateQuotationPdf } from '../../utils/quotationPdfGenerator';
+import { generateQuotationPdfAsync } from '../../utils/quotationPdfGenerator';
 import { formatINR } from '../../utils/indianNumberWords';
 import { extractStateCodeFromGstin, INDIAN_GST_STATE_CODES } from '../../utils/gstTaxUtils';
 import { StateAutocomplete, CityAutocomplete } from '../common/IndiaLocationAutocomplete';
@@ -709,9 +709,9 @@ export const CrmView: React.FC<{ defaultTab?: 'LEADS' | 'CUSTOMERS' | 'QUOTATION
     }
   };
 
-  const handleDirectDownloadPdf = (q: Quotation) => {
+  const handleDirectDownloadPdf = async (q: Quotation) => {
     try {
-      generateQuotationPdf(q);
+      await generateQuotationPdfAsync(q);
       showToast(`Downloaded PDF for ${q.quotationNumber}`, 'success');
     } catch (err: any) {
       showToast(`Failed to generate PDF: ${err.message || err}`, 'error');

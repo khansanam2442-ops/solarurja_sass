@@ -191,15 +191,29 @@ export const FinancialReportsTab: React.FC<FinancialReportsTabProps> = ({
       {/* Report Body */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-6 space-y-5">
         <div className="border-b border-slate-200 pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-bold text-slate-900">{settings.companyName}</h2>
-            <p className="text-xs text-slate-500">
-              {reportType === 'PNL' && `Statement of Profit & Loss (${formatDateIN(startDate)} to ${formatDateIN(endDate)})`}
-              {reportType === 'BALANCE_SHEET' && `Balance Sheet as of ${formatDateIN(endDate)}`}
-              {reportType === 'CASH_FLOW' && `Cash Flow Statement (${formatDateIN(startDate)} to ${formatDateIN(endDate)})`}
-              {reportType === 'AR_AGEING' && `Accounts Receivable Ageing Schedule as of ${formatDateIN(endDate)}`}
-              {reportType === 'AP_AGEING' && `Accounts Payable Ageing Schedule as of ${formatDateIN(endDate)}`}
-            </p>
+          <div className="flex items-center gap-3">
+            <img
+              src={settings.logoUrl || '/logo-dark.png'}
+              alt={`${settings.companyName || 'Company'} logo`}
+              className="h-10 max-w-[150px] object-contain shrink-0"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (!img.dataset.fallbackApplied) {
+                  img.dataset.fallbackApplied = '1';
+                  img.src = '/logo-dark.png';
+                }
+              }}
+            />
+            <div>
+              <h2 className="text-base font-bold text-slate-900">{settings.companyName}</h2>
+              <p className="text-xs text-slate-500">
+                {reportType === 'PNL' && `Statement of Profit & Loss (${formatDateIN(startDate)} to ${formatDateIN(endDate)})`}
+                {reportType === 'BALANCE_SHEET' && `Balance Sheet as of ${formatDateIN(endDate)}`}
+                {reportType === 'CASH_FLOW' && `Cash Flow Statement (${formatDateIN(startDate)} to ${formatDateIN(endDate)})`}
+                {reportType === 'AR_AGEING' && `Accounts Receivable Ageing Schedule as of ${formatDateIN(endDate)}`}
+                {reportType === 'AP_AGEING' && `Accounts Payable Ageing Schedule as of ${formatDateIN(endDate)}`}
+              </p>
+            </div>
           </div>
           <div className="text-xs font-mono text-slate-500">GSTIN: {settings.companyGst}</div>
         </div>

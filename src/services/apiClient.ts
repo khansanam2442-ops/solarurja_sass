@@ -2581,6 +2581,38 @@ class ApiClient {
     return await this.handleResponse(res);
   }
 
+  async uploadCompanyLogo(fileName: string, fileData: string): Promise<{ logoUrl: string; data?: any; message?: string }> {
+    const res = await this.request(`${this.baseUrl}/settings/company-logo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileName, fileData })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.message || json?.error || `Failed to upload company logo (HTTP ${res.status}).`);
+    }
+    return {
+      logoUrl: json.logoUrl,
+      data: json.data,
+      message: json.message
+    };
+  }
+
+  async removeCompanyLogo(): Promise<{ logoUrl: string; data?: any; message?: string }> {
+    const res = await this.request(`${this.baseUrl}/settings/company-logo`, {
+      method: 'DELETE'
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json?.success) {
+      throw new Error(json?.message || json?.error || `Failed to remove company logo (HTTP ${res.status}).`);
+    }
+    return {
+      logoUrl: json.logoUrl || '/logo-dark.png',
+      data: json.data,
+      message: json.message
+    };
+  }
+
   // --- Users & Passwords ---
   async getUsers(): Promise<any[]> {
     const res = await this.request(`${this.baseUrl}/users`, {

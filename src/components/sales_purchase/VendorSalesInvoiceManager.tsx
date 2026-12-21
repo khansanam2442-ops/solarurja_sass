@@ -33,7 +33,7 @@ import {
 } from '../../utils/units';
 import { ProductPackagesModal } from './ProductPackagesModal';
 import { numberToIndianWords } from '../../utils/indianNumberWords';
-import { downloadVendorSalesInvoicePdf } from '../../utils/vendorSalesInvoicePdf';
+import { downloadVendorSalesInvoicePdfAsync } from '../../utils/vendorSalesInvoicePdf';
 import { PrintPortal, triggerSafeWindowPrint } from '../common/PrintPortal';
 import { SearchableVendorSelect } from '../common/SearchableVendorSelect';
 import {
@@ -1510,7 +1510,9 @@ export const VendorSalesInvoiceManager: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => downloadVendorSalesInvoicePdf(inv, settings)}
+                            onClick={() => {
+                              void downloadVendorSalesInvoicePdfAsync(inv, settings);
+                            }}
                             title="Download PDF"
                             className="p-1.5 rounded-md border border-slate-200 text-slate-600 hover:text-blue-700 hover:bg-blue-50 cursor-pointer"
                           >
@@ -2508,7 +2510,7 @@ export const VendorSalesInvoiceManager: React.FC = () => {
                   )}
                 <button
                   type="button"
-                  onClick={() => triggerSafeWindowPrint(settings.logoUrl ? [settings.logoUrl] : [])}
+                  onClick={() => triggerSafeWindowPrint([settings.logoUrl || '/logo-dark.png'])}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold cursor-pointer"
                 >
                   <Printer className="w-3.5 h-3.5" />
@@ -2516,7 +2518,9 @@ export const VendorSalesInvoiceManager: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  onClick={() => downloadVendorSalesInvoicePdf(viewingInvoice, settings)}
+                  onClick={() => {
+                    void downloadVendorSalesInvoicePdfAsync(viewingInvoice, settings);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
@@ -3022,9 +3026,18 @@ export const VendorSalesInvoiceManager: React.FC = () => {
             <div className="bg-white p-4 border border-black w-full max-w-none mx-0 text-black text-[11px] leading-tight font-sans">
               <div className="flex items-center justify-between border-b border-black pb-2 mb-2">
                 <div className="flex items-center gap-3">
-                  {settings.logoUrl && (
-                    <img src={settings.logoUrl} alt="Company Logo" className="h-9 object-contain" />
-                  )}
+                  <img
+                    src={settings.logoUrl || '/logo-dark.png'}
+                    alt={`${settings.companyName || 'Company'} Logo`}
+                    className="h-9 max-w-[140px] object-contain"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = '1';
+                        img.src = '/logo-dark.png';
+                      }
+                    }}
+                  />
                   <div>
                     <div className="font-bold text-sm">
                       {settings.companyName || 'SOLAR URJA ERP'}

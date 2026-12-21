@@ -4,6 +4,7 @@ import { SystemSettings, VendorSalesInvoice } from '../types/solar';
 import { numberToIndianWords } from './indianNumberWords';
 import { REJOY_LOGO_BASE64 } from './logoData';
 import { resolveStateNameAndCode } from './gstTaxUtils';
+import { drawBrandLogoInPdf, loadLogoForPdf, LoadedPdfLogo } from './logoLoader';
 
 function fmtAmt(val: number | undefined | null): string {
   const num = Number(val || 0);
@@ -20,7 +21,8 @@ function fmtRs(val: number | undefined | null): string {
 
 export function generateVendorSalesInvoicePdf(
   invoice: VendorSalesInvoice,
-  settings: Partial<SystemSettings>
+  settings: Partial<SystemSettings>,
+  customLogo?: LoadedPdfLogo | null
 ): jsPDF {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -66,7 +68,7 @@ export function generateVendorSalesInvoicePdf(
 
   // Header Logo & Company Details
   try {
-    doc.addImage(REJOY_LOGO_BASE64, 'PNG', margin, 6, 26, 10.5, 'solarurja_logo', 'FAST');
+    drawBrandLogoInPdf(doc, customLogo, margin, 6, 26, 10.5, 'company_brand_logo');
   } catch {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(12);
@@ -450,9 +452,18 @@ export function generateVendorSalesInvoicePdf(
 
 export function downloadVendorSalesInvoicePdf(
   invoice: VendorSalesInvoice,
-  settings: Partial<SystemSettings>
+  settings: Partial<SystemSettings>,
+  customLogo?: LoadedPdfLogo | null
 ): void {
-  const doc = generateVendorSalesInvoicePdf(invoice, settings);
+  const doc = generateVendorSalesInvoicePdf(invoice, settings, customLogo);
   const safeNo = (invoice.invoiceNumber || 'vendor-sales-invoice').replace(/[^a-zA-Z0-9_-]+/g, '_');
   doc.save(`${safeNo}.pdf`);
+}
+
+export async function downloadVendorSalesInvoicePdfAsync(
+  invoice: VendorSalesInvoice,
+  settings: Partial<SystemSettings>
+): Promise<void> {
+  const logo = await loadLogoForPdf(settings.logoUrl);
+  downloadVendorSalesInvoicePdf(invoice, settings, logo);
 }

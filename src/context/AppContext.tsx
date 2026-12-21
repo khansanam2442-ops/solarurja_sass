@@ -98,6 +98,7 @@ interface AppContextType {
   markAllNotificationsRead: () => void;
   settings: SystemSettings;
   updateSettings: (newSettings: SystemSettings) => void;
+  applyServerSettings: (serverSettings: SystemSettings) => void;
   toasts: ToastMessage[];
   showToast: (text: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
   removeToast: (id: string) => void;
@@ -719,6 +720,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     showToast('System configuration saved successfully', 'success');
   };
 
+  const applyServerSettings = (serverSettings: SystemSettings) => {
+    storageService.applyServerSettings(serverSettings);
+    setSettings({
+      ...storageService.getSettings(),
+      ...serverSettings,
+      logoUrl: serverSettings?.logoUrl || '/logo-dark.png'
+    });
+  };
+
   const showToast = (text: string, type: 'success' | 'error' | 'info' | 'warning' = 'info') => {
     const id = `toast-${Date.now()}-${Math.random()}`;
     setToasts(prev => [...prev, { id, text, type }]);
@@ -761,6 +771,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markAllNotificationsRead,
         settings,
         updateSettings,
+        applyServerSettings,
         toasts,
         showToast,
         removeToast,

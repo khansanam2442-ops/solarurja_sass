@@ -1381,6 +1381,29 @@ export const SalesReturnManager: React.FC = () => {
             </div>
 
             <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                <div className="flex items-center gap-3">
+                  <img
+                    src={storageService.getSettings().logoUrl || '/logo-dark.png'}
+                    alt="Company Logo"
+                    className="h-9 max-w-[140px] object-contain"
+                    onError={(e) => {
+                      const img = e.currentTarget;
+                      if (!img.dataset.fallbackApplied) {
+                        img.dataset.fallbackApplied = '1';
+                        img.src = '/logo-dark.png';
+                      }
+                    }}
+                  />
+                  <div>
+                    <div className="font-bold text-slate-900 text-sm">{storageService.getSettings().companyName || 'Solar Urja ERP'}</div>
+                    {storageService.getSettings().companyGst && (
+                      <div className="text-[10px] font-mono text-slate-500">GSTIN: {storageService.getSettings().companyGst}</div>
+                    )}
+                  </div>
+                </div>
+                <div className="text-right text-[10px] text-slate-500 uppercase font-bold">Credit Note</div>
+              </div>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-4 bg-slate-50 p-4 rounded-xl border border-slate-200">
                 <div>
                   <span className="text-slate-400 block">Party</span>

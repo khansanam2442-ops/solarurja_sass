@@ -419,8 +419,11 @@ async function createServerApp(httpServer?: http.Server) {
       const empMatch = relPath.match(/^\/employees\/([^/]+)\/([^/]+)\//i);
       const poMatch = relPath.match(/^\/purchase-bills\/([^/]+)\//i);
       const claimMatch = relPath.match(/^\/expense-claims\/([^/]+)\//i);
+      const brandingMatch = relPath.match(/^\/branding\/(logo-[a-zA-Z0-9_-]+\.(?:png|jpg|jpeg|webp))$/i);
 
-      if (isCustomerUser(actor)) {
+      if (brandingMatch) {
+        // Any authenticated user (including customers) in the active tenant may read their own active org logo
+      } else if (isCustomerUser(actor)) {
         if (!projectMatch) {
           res.status(403).json({ success: false, error: 'Forbidden: Customer accounts cannot access internal files.' });
           return;

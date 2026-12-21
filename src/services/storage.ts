@@ -3259,6 +3259,18 @@ class StorageService {
     this.set(STORAGE_KEYS.SETTINGS, settings, settings);
   }
 
+  applyServerSettings(settings: SystemSettings): void {
+    const normalized: SystemSettings = {
+      ...initialSettings,
+      ...settings,
+      logoUrl: settings?.logoUrl || initialSettings.logoUrl || '/logo-dark.png'
+    };
+    this.memStore.set(STORAGE_KEYS.SETTINGS, normalized);
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('solarpulse_storage_updated', { detail: { collection: 'settings' } }));
+    }
+  }
+
   // ==========================================
   // Products & Inventory Management
   // ==========================================
