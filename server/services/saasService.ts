@@ -18,7 +18,7 @@ import {
   runWithTenantContext
 } from '../utils/tenantRequestContext';
 import { wrapPoolWithTenantIsolation } from '../utils/tenantSqlProxy';
-import { ALL_SOLAR_ERP_TABLES, ensureMultiTenantSchema } from '../migrations/multiTenantMigration';
+import { ALL_SOLAR_ERP_TABLES, ensureMultiTenantSchema, ensureOnboardingSchema } from '../migrations/multiTenantMigration';
 import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
 import {
   isValidTenantSlug,
@@ -230,6 +230,8 @@ const DEFAULT_PLAN_LIMITS = {
 
 class SaasService {
   private static instance: SaasService;
+  private onboardingSchemaVerified = false;
+  private onboardingSchemaPromise: Promise<void> | null = null;
 
   public static getInstance(): SaasService {
     if (!SaasService.instance) {
@@ -251,6 +253,28 @@ class SaasService {
       );
     }
     return pool;
+  }
+
+  /**
+   * Ensures onboarding tables and saas_tenants columns exist before starting any
+   * onboarding transaction (DDL must never execute inside an open MySQL transaction).
+   */
+  private async ensureOnboardingSchemaReady(pool: mysql.Pool): Promise<void> {
+    if (this.onboardingSchemaVerified) return;
+    if (!this.onboardingSchemaPromise) {
+      this.onboardingSchemaPromise = ensureOnboardingSchema(pool)
+        .then(() => {
+          this.onboardingSchemaVerified = true;
+        })
+        .catch((err) => {
+          this.onboardingSchemaVerified = false;
+          throw err;
+        })
+        .finally(() => {
+          this.onboardingSchemaPromise = null;
+        });
+    }
+    await this.onboardingSchemaPromise;
   }
 
   private mapPlanRow(row: any): SubscriptionPlanRecord {
@@ -1544,8 +1568,8 @@ class SaasService {
       );
 
       const userId = `usr-admin-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`;
-      const empCode = `EMP-ADM-${Math.floor(100 + Math.random() * 900)}`;
-      const hashedPassword = await bcrypt.hash(adminPassword, 12);
+      const empCode = `EMP-ADM-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const hashedPassword = await authService.hashPassword(adminPassword);
 
       await db.query(
         `INSERT INTO \`solar_users\` (\`tenant_id\`, \`id\`, \`name\`, \`email\`, \`password\`, \`role\`, \`phone\`, \`department\`, \`designation\`, \`employee_id\`, \`is_field_worker\`, \`status\`)
@@ -1557,7 +1581,9 @@ class SaasService {
         `INSERT INTO \`solar_employee\` (\`tenant_id\`, \`id\`, \`employee_code\`, \`name\`, \`email\`, \`phone\`, \`department\`, \`designation\`, \`system_role\`, \`assigned_role\`, \`login_enabled\`, \`auth_uid\`, \`account_status\`, \`status\`)
          VALUES (?, ?, ?, ?, ?, ?, 'Administration', 'Tenant Administrator', 'Admin', 'Admin', 1, ?, 'ACTIVE', 'ACTIVE')`,
         [tenant.id, userId, empCode, tenant.ownerName, tenant.ownerEmail, tenant.ownerPhone || '', userId]
-      ).catch(() => {});
+      ).catch((empErr: any) => {
+        console.warn('[Tenant Provisioning] Notice inserting admin into solar_employee:', empErr?.code || 'ERR', empErr?.sqlMessage || empErr?.message || empErr);
+      });
 
       await authService.setCredential(db as any, {
         tenantId: tenant.id,
@@ -2845,7 +2871,7 @@ class SaasService {
     if (!industryType || industryType.length < 2) {
       throw Object.assign(new Error('Please select or enter your industry/business type.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
     }
-    if (password.length < 8) {
+    if (password.trim().length < 8) {
       throw Object.assign(new Error('Password must be at least 8 characters long.'), { statusCode: 400, code: 'VALIDATION_ERROR' });
     }
     if (password !== confirmPassword) {
@@ -2859,6 +2885,7 @@ class SaasService {
     }
 
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const plans = await this.listPlans();
     const defaultPlan = plans.find((p) => p.isActive && !p.isCustom) || plans[0];
     if (!defaultPlan) {
@@ -2866,7 +2893,7 @@ class SaasService {
     }
 
     const tenantId = `ten-${crypto.randomBytes(6).toString('hex')}`;
-    const tenantCode = `TEN-${Math.floor(1000 + Math.random() * 9000)}`;
+    const tenantCode = `TEN-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
     const now = new Date();
     const onboardingToken = crypto.randomBytes(32).toString('hex');
 
@@ -2933,7 +2960,7 @@ class SaasService {
       const [dupAlias]: any = await conn.query(
         'SELECT `tenant_id` FROM `saas_tenant_slug_aliases` WHERE LOWER(`slug`) = ? LIMIT 1 FOR UPDATE',
         [subdomain]
-      ).catch(() => [[]]);
+      );
       if (Array.isArray(dupAlias) && dupAlias.length > 0) {
         throw Object.assign(new Error(`Organization slug "/${subdomain}" is reserved by another workspace.`), {
           statusCode: 409,
@@ -2978,10 +3005,9 @@ class SaasService {
 
       await conn.query(
         `INSERT INTO \`saas_tenant_slug_aliases\` (\`slug\`, \`tenant_id\`, \`is_primary\`, \`created_by\`)
-         VALUES (?, ?, 1, 'self-registration')
-         ON DUPLICATE KEY UPDATE \`is_primary\` = 1`,
+         VALUES (?, ?, 1, 'self-registration')`,
         [tenant.subdomain, tenant.id]
-      ).catch(() => {});
+      );
 
       await this.provisionMysqlTenantWorkspace(conn, tenant, password);
 
@@ -2993,8 +3019,37 @@ class SaasService {
 
       await conn.commit();
       txStarted = false;
-    } catch (err) {
+    } catch (err: any) {
       if (txStarted) await conn.rollback().catch(() => {});
+      const errCode = String(err?.code || '').toUpperCase();
+      if (errCode === 'ER_BAD_FIELD_ERROR' || errCode === 'ER_NO_SUCH_TABLE') {
+        this.onboardingSchemaVerified = false;
+      }
+      if (errCode === 'ER_DUP_ENTRY') {
+        const msg = String(err?.sqlMessage || err?.message || '').toLowerCase();
+        if (msg.includes('subdomain') || msg.includes('saas_tenant_slug_aliases') || msg.includes('primary') && msg.includes('slug')) {
+          throw Object.assign(new Error(`Organization slug "/${subdomain}" is already taken. Please choose another.`), {
+            statusCode: 409,
+            code: 'DUPLICATE_TENANT_SLUG'
+          });
+        }
+        if (msg.includes('email')) {
+          throw Object.assign(new Error('This business email is already registered with an organization or user account.'), {
+            statusCode: 409,
+            code: 'DUPLICATE_EMAIL'
+          });
+        }
+        if (msg.includes('company_name')) {
+          throw Object.assign(new Error('An organization with this company name is already registered.'), {
+            statusCode: 409,
+            code: 'DUPLICATE_ORGANIZATION'
+          });
+        }
+        throw Object.assign(new Error('An organization with one of these details is already registered. Please review and retry.'), {
+          statusCode: 409,
+          code: 'DUPLICATE_RECORD'
+        });
+      }
       throw err;
     } finally {
       conn.release();
@@ -3029,6 +3084,7 @@ class SaasService {
     if (!cleanEmail || !cleanPass) return null;
 
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const [tenantRows]: any = await pool.query(
       'SELECT * FROM `saas_tenants` WHERE LOWER(`owner_email`) = ? ORDER BY `created_at` DESC LIMIT 1',
       [cleanEmail]
@@ -3055,7 +3111,7 @@ class SaasService {
     }
 
     if (!passwordHash) return null;
-    const valid = await bcrypt.compare(cleanPass, passwordHash);
+    const valid = await authService.verifyPassword(cleanPass, passwordHash);
     if (!valid) return null;
 
     const onboardingToken = crypto.randomBytes(32).toString('hex');
@@ -3072,6 +3128,7 @@ class SaasService {
     const clean = String(token || '').trim();
     if (!clean || isTokenRevoked(clean)) return { valid: false };
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     try {
       const [rows]: any = await pool.query(
         `SELECT s.tenant_id, s.email, UNIX_TIMESTAMP(s.expires_at) AS expires_unix, UNIX_TIMESTAMP(NOW()) AS now_unix
@@ -3170,6 +3227,7 @@ class SaasService {
     actorEmail: string
   ): Promise<any> {
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
 
@@ -3330,6 +3388,7 @@ class SaasService {
     actorEmail: string
   ): Promise<{ order: any; gateway: any; context: any; freeTrialSubmitted?: boolean }> {
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const tenant = await this.getTenantBySubdomainOrId(tenantId);
     if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
 
@@ -3505,6 +3564,7 @@ class SaasService {
     }
 
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const conn = await pool.getConnection();
     let txStarted = false;
     let settledResult: { alreadySettled: boolean; order: any; invoice: any } | null = null;
@@ -3616,6 +3676,7 @@ class SaasService {
     actorEmail: string
   ): Promise<any> {
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const ref = String(orderRefOrGatewayOrderId || '').trim();
     const safeReason = String(reason || 'Payment cancelled or failed during checkout').slice(0, 400);
 
@@ -3681,6 +3742,7 @@ class SaasService {
       `${provider}:${eventType}:${gatewayOrderId || 'no-ord'}:${gatewayPaymentId || 'no-pmt'}`;
 
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const conn = await pool.getConnection();
     let txStarted = false;
     let newlySettledTenantId: string | null = null;
@@ -3793,6 +3855,7 @@ class SaasService {
     actor: SaasOwnerRecord
   ): Promise<{ tenant: TenantRecord; subscription: EffectiveSubscriptionInfo; emailResult: any }> {
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const conn = await pool.getConnection();
     let txStarted = false;
     let plan: SubscriptionPlanRecord | null = null;
@@ -3946,6 +4009,7 @@ class SaasService {
     }
 
     const pool = await this.tryGetRawPool();
+    await this.ensureOnboardingSchemaReady(pool);
     const existing = await this.getTenantBySubdomainOrId(tenantId);
     if (!existing) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
 

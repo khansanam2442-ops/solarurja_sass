@@ -359,7 +359,11 @@ class MySqlDatabaseManager {
             'saas_subscription_payments',
             'saas_tenant_audit_logs',
             'saas_notifications',
-            'saas_support_tickets'
+            'saas_support_tickets',
+            'saas_tenant_slug_aliases',
+            'saas_onboarding_sessions',
+            'saas_payment_orders',
+            'saas_payment_webhook_events'
           ];
           const [tblMarkerRows]: any = await schemaPoolFast.query(
             `SELECT COUNT(DISTINCT TABLE_NAME) AS cnt FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME IN (?)`,
@@ -373,12 +377,17 @@ class MySqlDatabaseManager {
                  (TABLE_NAME = 'solar_acc_suspense_transfers' AND COLUMN_NAME = 'tenant_id') OR
                  (TABLE_NAME = 'solar_vendor_sales_invoices' AND COLUMN_NAME = 'stock_deductions_json') OR
                  (TABLE_NAME = 'solar_expenses' AND COLUMN_NAME = 'approval_journal_entry_id') OR
-                 (TABLE_NAME = 'solar_employee' AND COLUMN_NAME = 'documents_json')
+                 (TABLE_NAME = 'solar_employee' AND COLUMN_NAME = 'documents_json') OR
+                 (TABLE_NAME = 'saas_tenants' AND COLUMN_NAME IN (
+                   'pin_code', 'industry_type', 'onboarding_status', 'payment_verified',
+                   'selected_plan_id', 'selected_package_at', 'approved_by', 'approved_at',
+                   'rejected_by', 'rejected_at', 'rejection_reason', 'last_payment_order_id'
+                 ))
                )`,
               [this.config.database]
             );
-            if (Number(colMarkerRows?.[0]?.cnt || 0) >= 5) {
-              console.log('[MySQL] Fast-path verified: production schema and multi-tenant columns already up to date.');
+            if (Number(colMarkerRows?.[0]?.cnt || 0) >= 17) {
+              console.log('[MySQL] Fast-path verified: production schema, multi-tenant, and onboarding columns already up to date.');
               return;
             }
           }
@@ -1383,7 +1392,15 @@ class MySqlDatabaseManager {
       const schemaPool = this.rawPool || this.pool;
       await this.ensurePerformanceIndexes();
       await this.ensureHashedPasswords();
-      await ensureMultiTenantSchema(schemaPool!);
+      try {
+        await ensureMultiTenantSchema(schemaPool!);
+      } catch (mtErr: any) {
+        if (mtErr?.code === 'ONBOARDING_SCHEMA_INCOMPLETE') {
+          console.error('[MySQL] Onboarding schema migration incomplete (existing ERP tables remain active):', mtErr?.message || mtErr);
+        } else {
+          throw mtErr;
+        }
+      }
       await authService.initAuthSchema(schemaPool!);
       await runWithTenantContext({ tenantId: DEFAULT_TENANT_ID }, async () => {
         await accountingService.ensureAccountingSchema(wrapPoolWithTenantIsolation(schemaPool!));

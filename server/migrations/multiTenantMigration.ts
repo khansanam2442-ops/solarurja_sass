@@ -71,6 +71,185 @@ export const ALL_SOLAR_ERP_TABLES = [
   'solar_acc_suspense_transfers'
 ];
 
+export const ONBOARDING_TABLES = [
+  'saas_tenant_slug_aliases',
+  'saas_onboarding_sessions',
+  'saas_payment_orders',
+  'saas_payment_webhook_events'
+] as const;
+
+export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string }> = [
+  { name: 'pin_code', definition: "VARCHAR(16) NOT NULL DEFAULT ''" },
+  { name: 'industry_type', definition: "VARCHAR(128) NOT NULL DEFAULT 'Solar EPC'" },
+  { name: 'onboarding_status', definition: "VARCHAR(40) NOT NULL DEFAULT 'APPROVED'" },
+  { name: 'payment_verified', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
+  { name: 'selected_plan_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+  { name: 'selected_package_at', definition: 'DATETIME DEFAULT NULL' },
+  { name: 'approved_by', definition: 'VARCHAR(191) DEFAULT NULL' },
+  { name: 'approved_at', definition: 'DATETIME DEFAULT NULL' },
+  { name: 'rejected_by', definition: 'VARCHAR(191) DEFAULT NULL' },
+  { name: 'rejected_at', definition: 'DATETIME DEFAULT NULL' },
+  { name: 'rejection_reason', definition: 'TEXT DEFAULT NULL' },
+  { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' }
+];
+
+/**
+ * Idempotently ensures the organization registration, onboarding session,
+ * payment order, webhook deduplication tables, and new saas_tenants columns exist.
+ * Logs explicit DDL errors and throws on failure so callers never silently mask
+ * missing columns or insufficient MySQL ALTER/CREATE privileges.
+ */
+export async function ensureOnboardingSchema(rawPool: mysql.Pool): Promise<void> {
+  if (!rawPool) return;
+  const failures: string[] = [];
+
+  const ddlStatements: Array<{ label: string; sql: string }> = [
+    {
+      label: 'table:saas_tenant_slug_aliases',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`saas_tenant_slug_aliases\` (
+          \`slug\` VARCHAR(64) PRIMARY KEY,
+          \`tenant_id\` VARCHAR(64) NOT NULL,
+          \`is_primary\` TINYINT(1) NOT NULL DEFAULT 0,
+          \`created_by\` VARCHAR(191) DEFAULT NULL,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          INDEX \`idx_saas_slug_aliases_tenant\` (\`tenant_id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    },
+    {
+      label: 'table:saas_onboarding_sessions',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`saas_onboarding_sessions\` (
+          \`id\` VARCHAR(128) PRIMARY KEY,
+          \`tenant_id\` VARCHAR(64) NOT NULL,
+          \`email\` VARCHAR(191) NOT NULL,
+          \`ip_address\` VARCHAR(64) DEFAULT NULL,
+          \`user_agent\` TEXT DEFAULT NULL,
+          \`expires_at\` TIMESTAMP NOT NULL,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`last_active_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX \`idx_saas_onb_sess_tenant\` (\`tenant_id\`),
+          INDEX \`idx_saas_onb_sess_expires\` (\`expires_at\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    },
+    {
+      label: 'table:saas_payment_orders',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`saas_payment_orders\` (
+          \`id\` VARCHAR(64) PRIMARY KEY,
+          \`order_ref\` VARCHAR(64) NOT NULL UNIQUE,
+          \`idempotency_key\` VARCHAR(128) NOT NULL UNIQUE,
+          \`tenant_id\` VARCHAR(64) NOT NULL,
+          \`plan_id\` VARCHAR(64) NOT NULL,
+          \`plan_name\` VARCHAR(128) NOT NULL,
+          \`billing_cycle\` VARCHAR(32) NOT NULL,
+          \`duration_days\` INT NOT NULL DEFAULT 30,
+          \`subtotal\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`gst_rate\` DECIMAL(5,2) NOT NULL DEFAULT 18.00,
+          \`gst_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`total_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`currency\` VARCHAR(16) NOT NULL DEFAULT 'INR',
+          \`provider\` VARCHAR(32) NOT NULL DEFAULT 'RAZORPAY',
+          \`gateway_order_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
+          \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
+          \`gateway_signature\` VARCHAR(255) DEFAULT NULL,
+          \`status\` VARCHAR(32) NOT NULL DEFAULT 'CREATED',
+          \`invoice_id\` VARCHAR(64) DEFAULT NULL,
+          \`receipt_number\` VARCHAR(64) DEFAULT NULL,
+          \`failure_reason\` TEXT DEFAULT NULL,
+          \`verified_at\` DATETIME DEFAULT NULL,
+          \`metadata_json\` LONGTEXT DEFAULT NULL,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX \`idx_saas_po_tenant\` (\`tenant_id\`),
+          INDEX \`idx_saas_po_status\` (\`status\`),
+          INDEX \`idx_saas_po_plan\` (\`plan_id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    },
+    {
+      label: 'table:saas_payment_webhook_events',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`saas_payment_webhook_events\` (
+          \`event_id\` VARCHAR(191) PRIMARY KEY,
+          \`provider\` VARCHAR(32) NOT NULL,
+          \`event_type\` VARCHAR(128) NOT NULL,
+          \`gateway_order_id\` VARCHAR(128) DEFAULT NULL,
+          \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL,
+          \`payload_json\` LONGTEXT DEFAULT NULL,
+          \`processing_status\` VARCHAR(32) NOT NULL DEFAULT 'PROCESSED',
+          \`processed_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          INDEX \`idx_saas_wh_order\` (\`gateway_order_id\`),
+          INDEX \`idx_saas_wh_payment\` (\`gateway_payment_id\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
+    }
+  ];
+
+  for (const stmt of ddlStatements) {
+    try {
+      await rawPool.query(stmt.sql);
+    } catch (err: any) {
+      console.error(`[Onboarding Schema Migration] Failed ${stmt.label}:`, err?.code || 'ERR', err?.sqlMessage || err?.message || err);
+      failures.push(`${stmt.label} (${err?.code || 'DDL_ERROR'})`);
+    }
+  }
+
+  for (const col of ONBOARDING_TENANT_COLUMNS) {
+    try {
+      const [colRows]: any = await rawPool.query(
+        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND COLUMN_NAME = ? LIMIT 1`,
+        [col.name]
+      );
+      if (!Array.isArray(colRows) || colRows.length === 0) {
+        await rawPool.query(
+          `ALTER TABLE \`saas_tenants\` ADD COLUMN \`${col.name}\` ${col.definition}`
+        );
+        console.log(`[Onboarding Schema Migration] Added column saas_tenants.${col.name}`);
+      }
+    } catch (err: any) {
+      if (err?.code === 'ER_DUP_FIELDNAME') continue;
+      console.error(
+        `[Onboarding Schema Migration] Failed column saas_tenants.${col.name}:`,
+        err?.code || 'ERR',
+        err?.sqlMessage || err?.message || err
+      );
+      failures.push(`column:saas_tenants.${col.name} (${err?.code || 'DDL_ERROR'})`);
+    }
+  }
+
+  try {
+    const [idxRows]: any = await rawPool.query(
+      `SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS
+       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND INDEX_NAME = 'idx_saas_tenants_onboarding_status' LIMIT 1`
+    );
+    if (!Array.isArray(idxRows) || idxRows.length === 0) {
+      await rawPool.query(
+        'CREATE INDEX `idx_saas_tenants_onboarding_status` ON `saas_tenants` (`onboarding_status`)'
+      );
+    }
+  } catch (err: any) {
+    if (err?.code !== 'ER_DUP_KEYNAME') {
+      console.warn(
+        '[Onboarding Schema Migration] Notice creating index idx_saas_tenants_onboarding_status:',
+        err?.code || 'ERR',
+        err?.sqlMessage || err?.message || err
+      );
+    }
+  }
+
+  if (failures.length > 0) {
+    const error = new Error(`Onboarding schema migration incomplete: ${failures.join(', ')}`) as any;
+    error.code = 'ONBOARDING_SCHEMA_INCOMPLETE';
+    error.statusCode = 503;
+    error.failures = failures;
+    throw error;
+  }
+}
+
 /**
  * Ensures SaaS platform tables exist and upgrades every existing `solar_*`
  * base table with `tenant_id` + tenant-scoped indexes and composite keys.
@@ -297,124 +476,8 @@ export async function ensureMultiTenantSchema(rawPool: mysql.Pool): Promise<void
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
   `);
 
-  await rawPool.query(`
-    CREATE TABLE IF NOT EXISTS \`saas_tenant_slug_aliases\` (
-      \`slug\` VARCHAR(64) PRIMARY KEY,
-      \`tenant_id\` VARCHAR(64) NOT NULL,
-      \`is_primary\` TINYINT(1) NOT NULL DEFAULT 0,
-      \`created_by\` VARCHAR(191) DEFAULT NULL,
-      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX \`idx_saas_slug_aliases_tenant\` (\`tenant_id\`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-  `);
-
-  await rawPool.query(`
-    CREATE TABLE IF NOT EXISTS \`saas_onboarding_sessions\` (
-      \`id\` VARCHAR(128) PRIMARY KEY,
-      \`tenant_id\` VARCHAR(64) NOT NULL,
-      \`email\` VARCHAR(191) NOT NULL,
-      \`ip_address\` VARCHAR(64) DEFAULT NULL,
-      \`user_agent\` TEXT DEFAULT NULL,
-      \`expires_at\` TIMESTAMP NOT NULL,
-      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      \`last_active_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      INDEX \`idx_saas_onb_sess_tenant\` (\`tenant_id\`),
-      INDEX \`idx_saas_onb_sess_expires\` (\`expires_at\`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-  `);
-
-  await rawPool.query(`
-    CREATE TABLE IF NOT EXISTS \`saas_payment_orders\` (
-      \`id\` VARCHAR(64) PRIMARY KEY,
-      \`order_ref\` VARCHAR(64) NOT NULL UNIQUE,
-      \`idempotency_key\` VARCHAR(128) NOT NULL UNIQUE,
-      \`tenant_id\` VARCHAR(64) NOT NULL,
-      \`plan_id\` VARCHAR(64) NOT NULL,
-      \`plan_name\` VARCHAR(128) NOT NULL,
-      \`billing_cycle\` VARCHAR(32) NOT NULL,
-      \`duration_days\` INT NOT NULL DEFAULT 30,
-      \`subtotal\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-      \`gst_rate\` DECIMAL(5,2) NOT NULL DEFAULT 18.00,
-      \`gst_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-      \`total_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
-      \`currency\` VARCHAR(16) NOT NULL DEFAULT 'INR',
-      \`provider\` VARCHAR(32) NOT NULL DEFAULT 'RAZORPAY',
-      \`gateway_order_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
-      \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL UNIQUE,
-      \`gateway_signature\` VARCHAR(255) DEFAULT NULL,
-      \`status\` VARCHAR(32) NOT NULL DEFAULT 'CREATED',
-      \`invoice_id\` VARCHAR(64) DEFAULT NULL,
-      \`receipt_number\` VARCHAR(64) DEFAULT NULL,
-      \`failure_reason\` TEXT DEFAULT NULL,
-      \`verified_at\` DATETIME DEFAULT NULL,
-      \`metadata_json\` LONGTEXT DEFAULT NULL,
-      \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-      INDEX \`idx_saas_po_tenant\` (\`tenant_id\`),
-      INDEX \`idx_saas_po_status\` (\`status\`),
-      INDEX \`idx_saas_po_plan\` (\`plan_id\`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-  `);
-
-  await rawPool.query(`
-    CREATE TABLE IF NOT EXISTS \`saas_payment_webhook_events\` (
-      \`event_id\` VARCHAR(191) PRIMARY KEY,
-      \`provider\` VARCHAR(32) NOT NULL,
-      \`event_type\` VARCHAR(128) NOT NULL,
-      \`gateway_order_id\` VARCHAR(128) DEFAULT NULL,
-      \`gateway_payment_id\` VARCHAR(128) DEFAULT NULL,
-      \`payload_json\` LONGTEXT DEFAULT NULL,
-      \`processing_status\` VARCHAR(32) NOT NULL DEFAULT 'PROCESSED',
-      \`processed_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-      INDEX \`idx_saas_wh_order\` (\`gateway_order_id\`),
-      INDEX \`idx_saas_wh_payment\` (\`gateway_payment_id\`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-  `);
-
-  // Non-destructive column upgrades on saas_tenants for registration, payment & approval workflow
-  const tenantNewColumns: Array<{ name: string; definition: string }> = [
-    { name: 'pin_code', definition: "VARCHAR(16) NOT NULL DEFAULT ''" },
-    { name: 'industry_type', definition: "VARCHAR(128) NOT NULL DEFAULT 'Solar EPC'" },
-    { name: 'onboarding_status', definition: "VARCHAR(40) NOT NULL DEFAULT 'APPROVED'" },
-    { name: 'payment_verified', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
-    { name: 'selected_plan_id', definition: 'VARCHAR(64) DEFAULT NULL' },
-    { name: 'selected_package_at', definition: 'DATETIME DEFAULT NULL' },
-    { name: 'approved_by', definition: 'VARCHAR(191) DEFAULT NULL' },
-    { name: 'approved_at', definition: 'DATETIME DEFAULT NULL' },
-    { name: 'rejected_by', definition: 'VARCHAR(191) DEFAULT NULL' },
-    { name: 'rejected_at', definition: 'DATETIME DEFAULT NULL' },
-    { name: 'rejection_reason', definition: 'TEXT DEFAULT NULL' },
-    { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' }
-  ];
-
-  for (const col of tenantNewColumns) {
-    try {
-      const [colRows]: any = await rawPool.query(
-        `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
-         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND COLUMN_NAME = ? LIMIT 1`,
-        [col.name]
-      );
-      if (!Array.isArray(colRows) || colRows.length === 0) {
-        await rawPool.query(
-          `ALTER TABLE \`saas_tenants\` ADD COLUMN \`${col.name}\` ${col.definition}`
-        ).catch(() => {});
-      }
-    } catch {
-      // Non-fatal schema check
-    }
-  }
-
-  try {
-    const [idxRows]: any = await rawPool.query(
-      `SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS
-       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'saas_tenants' AND INDEX_NAME = 'idx_saas_tenants_onboarding_status' LIMIT 1`
-    );
-    if (!Array.isArray(idxRows) || idxRows.length === 0) {
-      await rawPool.query(
-        'CREATE INDEX `idx_saas_tenants_onboarding_status` ON `saas_tenants` (`onboarding_status`)'
-      ).catch(() => {});
-    }
-  } catch {}
+  // Non-destructive onboarding tables, saas_tenants columns, and index upgrade
+  await ensureOnboardingSchema(rawPool);
 
   // 2. Seed baseline plans & default tenant non-destructively
   await rawPool.query(`

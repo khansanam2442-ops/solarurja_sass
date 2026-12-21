@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { authRateLimiter, scrubClientErrorMessage } from '../middleware/security';
 import { authService } from '../services/authService';
@@ -43,26 +44,69 @@ function clearOnboardingCookie(res: Response, req: Request): void {
   });
 }
 
-function sendOnboardingError(res: Response, err: any, fallback: string): void {
+function sendOnboardingError(res: Response, err: any, fallback: string, routeLabel = 'onboarding'): void {
+  const requestId = String(res.getHeader('X-Request-Id') || crypto.randomBytes(6).toString('hex'));
   const errCode = String(err?.code || '').toUpperCase();
   const isDbUnavailable =
     errCode === 'DB_UNAVAILABLE' ||
     err?.name === 'DbConnectionError' ||
     ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(errCode);
+  const isSchemaError =
+    errCode === 'ONBOARDING_SCHEMA_INCOMPLETE' ||
+    errCode === 'ER_BAD_FIELD_ERROR' ||
+    errCode === 'ER_NO_SUCH_TABLE' ||
+    errCode === 'ER_DBACCESS_DENIED_ERROR' ||
+    errCode === 'ER_TABLEACCESS_DENIED_ERROR';
+  const isDuplicateError = errCode === 'ER_DUP_ENTRY';
+  const isDbBusy = errCode === 'ER_LOCK_WAIT_TIMEOUT' || errCode === 'ER_LOCK_DEADLOCK';
 
-  const status = isDbUnavailable
-    ? 503
-    : typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+  let status: number;
+  let code: string;
+  let safeMsg: string;
+
+  if (isDbUnavailable) {
+    status = 503;
+    code = 'DB_UNAVAILABLE';
+    safeMsg = 'Database service is temporarily unavailable. Please retry shortly.';
+  } else if (isSchemaError) {
+    status = 503;
+    code = 'SCHEMA_MIGRATION_REQUIRED';
+    safeMsg = 'Organization registration database schema is not up to date. Please contact the platform administrator to run the pending migration.';
+  } else if (isDuplicateError) {
+    status = 409;
+    code = 'DUPLICATE_RECORD';
+    safeMsg = 'An organization, email address, or URL slug with these details is already registered.';
+  } else if (isDbBusy) {
+    status = 503;
+    code = 'DB_BUSY';
+    safeMsg = 'The registration service is temporarily busy. Please try again in a few seconds.';
+  } else {
+    status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
       ? err.statusCode
       : 500;
-  const safeMsg = isDbUnavailable
-    ? 'Database service is temporarily unavailable. Please retry shortly.'
-    : scrubClientErrorMessage(err, fallback, status);
+    code = err?.code || 'ONBOARDING_ERROR';
+    safeMsg = scrubClientErrorMessage(err, fallback, status);
+  }
+
+  // Log server-side error details securely (never log request bodies, passwords, cookies, or tokens)
+  const logPayload = {
+    status,
+    code: errCode || code,
+    message: err?.sqlMessage || err?.message || fallback,
+    ...(Array.isArray(err?.failures) ? { failures: err.failures } : {})
+  };
+  if (status >= 500) {
+    console.error(`[Onboarding API Error][reqId=${requestId}][${routeLabel}]`, logPayload);
+  } else {
+    console.warn(`[Onboarding API Rejected][reqId=${requestId}][${routeLabel}]`, logPayload);
+  }
+
   res.status(status).json({
     success: false,
-    code: isDbUnavailable ? 'DB_UNAVAILABLE' : (err?.code || 'ONBOARDING_ERROR'),
+    code,
     message: safeMsg,
-    error: safeMsg
+    error: safeMsg,
+    requestId
   });
 }
 
@@ -90,7 +134,7 @@ onboardingRouter.get('/plans', async (_req: Request, res: Response) => {
       gateway: paymentGatewayService.getPublicGatewayConfig()
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to load subscription packages.');
+    sendOnboardingError(res, err, 'Failed to load subscription packages.', 'GET /plans');
   }
 });
 
@@ -101,7 +145,7 @@ onboardingRouter.get('/check-slug', async (req: Request, res: Response) => {
     const result = await saasService.checkSlugAvailability({ slug, companyName });
     res.json({ success: true, data: result });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to check slug availability.');
+    sendOnboardingError(res, err, 'Failed to check slug availability.', 'GET /check-slug');
   }
 });
 
@@ -120,7 +164,7 @@ onboardingRouter.post('/register', authRateLimiter, async (req: Request, res: Re
       message: 'Organization registered successfully. Please select a subscription package to continue.'
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Organization registration failed.');
+    sendOnboardingError(res, err, 'Organization registration failed.', 'POST /register');
   }
 });
 
@@ -155,7 +199,7 @@ onboardingRouter.post('/login', authRateLimiter, async (req: Request, res: Respo
       data: context
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Unable to sign in to onboarding portal.');
+    sendOnboardingError(res, err, 'Unable to sign in to onboarding portal.', 'POST /login');
   }
 });
 
@@ -169,7 +213,7 @@ onboardingRouter.post('/logout', async (req: Request, res: Response) => {
     res.json({ success: true, message: 'Signed out from onboarding portal.' });
   } catch (err: any) {
     clearOnboardingCookie(res, req);
-    sendOnboardingError(res, err, 'Failed to sign out.');
+    sendOnboardingError(res, err, 'Failed to sign out.', 'POST /logout');
   }
 });
 
@@ -198,7 +242,7 @@ async function requireOnboardingSession(req: Request, res: Response, next: () =>
     (req as any).onboardingEmail = check.email || check.tenant.ownerEmail;
     next();
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to verify onboarding session.');
+    sendOnboardingError(res, err, 'Failed to verify onboarding session.', 'AUTH /onboarding');
   }
 }
 
@@ -208,7 +252,7 @@ onboardingRouter.get('/me', requireOnboardingSession, async (req: Request, res: 
     const context = await saasService.getOnboardingContext(tenant.id);
     res.json({ success: true, data: context });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to load organization onboarding status.');
+    sendOnboardingError(res, err, 'Failed to load organization onboarding status.', 'GET /me');
   }
 });
 
@@ -232,7 +276,7 @@ onboardingRouter.post('/select-package', requireOnboardingSession, async (req: R
       message: 'Subscription package selected. Proceed to payment to continue.'
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to save selected package.');
+    sendOnboardingError(res, err, 'Failed to save selected package.', 'POST /select-package');
   }
 });
 
@@ -253,7 +297,7 @@ onboardingRouter.post('/create-payment-order', requireOnboardingSession, async (
         : 'Payment order initialized securely.'
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to initialize payment order.');
+    sendOnboardingError(res, err, 'Failed to initialize payment order.', 'POST /create-payment-order');
   }
 });
 
@@ -282,7 +326,7 @@ onboardingRouter.post('/verify-payment', requireOnboardingSession, async (req: R
         : 'Payment verified successfully. Your organization is now pending Super Admin approval.'
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Payment verification failed.');
+    sendOnboardingError(res, err, 'Payment verification failed.', 'POST /verify-payment');
   }
 });
 
@@ -302,7 +346,7 @@ onboardingRouter.post('/payment-failed', requireOnboardingSession, async (req: R
       message: 'Payment failure recorded. You may retry payment whenever ready.'
     });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Failed to record payment status.');
+    sendOnboardingError(res, err, 'Failed to record payment status.', 'POST /payment-failed');
   }
 });
 
@@ -321,6 +365,6 @@ export async function handlePaymentWebhook(req: Request, res: Response): Promise
     });
     res.status(200).json({ success: true, ...result });
   } catch (err: any) {
-    sendOnboardingError(res, err, 'Webhook processing failed.');
+    sendOnboardingError(res, err, 'Webhook processing failed.', 'POST /webhooks/payment');
   }
 }
