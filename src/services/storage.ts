@@ -149,7 +149,7 @@ const initialSettings: SystemSettings = {
   companyPhone: '',
   companyEmail: 'support@solarurja.com',
   companyGst: '',
-  logoUrl: '/logo-dark.png',
+  logoUrl: '',
   currencySymbol: '₹',
   taxRatePercent: 18,
   tallyServerUrl: (typeof import.meta !== 'undefined' && import.meta.env && import.meta.env.VITE_TALLY_SERVER_URL) ? import.meta.env.VITE_TALLY_SERVER_URL : '',
@@ -3249,10 +3249,10 @@ class StorageService {
   // --- Settings ---
   getSettings(): SystemSettings {
     const settings = this.get<SystemSettings>(STORAGE_KEYS.SETTINGS, initialSettings);
-    if (!settings.logoUrl) {
-      settings.logoUrl = initialSettings.logoUrl || '/logo-dark.png';
-    }
-    return settings;
+    return {
+      ...settings,
+      logoUrl: settings?.logoUrl || ''
+    };
   }
 
   saveSettings(settings: SystemSettings): void {
@@ -3263,7 +3263,7 @@ class StorageService {
     const normalized: SystemSettings = {
       ...initialSettings,
       ...settings,
-      logoUrl: settings?.logoUrl || initialSettings.logoUrl || '/logo-dark.png'
+      logoUrl: settings?.logoUrl || ''
     };
     this.memStore.set(STORAGE_KEYS.SETTINGS, normalized);
     if (typeof window !== 'undefined') {

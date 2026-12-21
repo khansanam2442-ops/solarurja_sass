@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import {
-  Sun,
   LayoutDashboard,
   Building2,
   CreditCard,
@@ -38,6 +37,7 @@ import {
   Link2
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { isValidTenantSlug, normalizeDomainHost, slugifyCompanyName } from '../../../shared/tenantSlugRules';
 import {
   BillingCycle,
@@ -452,19 +452,27 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-slate-950 text-white border-b border-slate-800 px-4 sm:px-6 h-16 flex items-center justify-between gap-4 print:hidden">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 flex items-center justify-center shadow-lg shadow-amber-500/20 shrink-0">
-            <Sun className="w-6 h-6" />
+      <header className="sticky top-0 z-30 bg-slate-950 text-white border-b border-slate-800 px-3 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-4 print:hidden">
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="bg-white rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm shrink-0 flex items-center">
+            <img
+              src={PLATFORM_LOGO_URL}
+              alt={PLATFORM_BRAND_NAME}
+              width={PLATFORM_LOGO_WIDTH}
+              height={PLATFORM_LOGO_HEIGHT}
+              loading="eager"
+              decoding="async"
+              className="h-6 sm:h-7 w-auto max-w-[138px] sm:max-w-[190px] object-contain block"
+            />
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0 hidden sm:block">
             <div className="flex items-center gap-2">
-              <h1 className="text-sm sm:text-base font-black tracking-tight truncate">Solar Urja ERP SaaS</h1>
-              <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[10px] font-bold uppercase">
+              <h1 className="sr-only">{PLATFORM_BRAND_NAME} Super Admin Dashboard</h1>
+              <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[10px] font-bold uppercase whitespace-nowrap">
                 Owner Control Plane
               </span>
             </div>
-            <p className="text-[11px] text-slate-400 truncate">
+            <p className="text-[11px] text-slate-400 truncate mt-0.5">
               Main Domain: {mainDomain} • Multi-Tenant Subscription Engine
             </p>
           </div>

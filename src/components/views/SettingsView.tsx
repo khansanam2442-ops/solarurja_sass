@@ -51,13 +51,14 @@ export const SettingsView: React.FC = () => {
     setForm(prev => ({
       ...prev,
       ...settings,
-      logoUrl: settings.logoUrl || DEFAULT_LOGO_URL
+      logoUrl: settings.logoUrl || ''
     }));
   }, [settings]);
 
-  const activeLogoUrl = resolveTenantLogoUrl(form.logoUrl || settings.logoUrl || tenantBranding?.logoUrl);
-  const hasCustomLogo = isCustomLogoUrl(activeLogoUrl);
-  const displayPreviewSrc = previewFailed ? DEFAULT_LOGO_URL : activeLogoUrl;
+  const rawConfiguredLogo = String(form.logoUrl || settings.logoUrl || tenantBranding?.logoUrl || '').trim();
+  const activeLogoUrl = rawConfiguredLogo ? resolveTenantLogoUrl(rawConfiguredLogo) : '';
+  const hasCustomLogo = Boolean(activeLogoUrl) && isCustomLogoUrl(activeLogoUrl);
+  const displayPreviewSrc = previewFailed || !activeLogoUrl ? '' : activeLogoUrl;
 
   const canGeneral = hasPermission('settings.manage');
   const canTally = hasPermission('settings.tally');
@@ -98,7 +99,7 @@ export const SettingsView: React.FC = () => {
     e.preventDefault();
     updateSettings({
       ...form,
-      logoUrl: settings.logoUrl || form.logoUrl || DEFAULT_LOGO_URL
+      logoUrl: settings.logoUrl || form.logoUrl || ''
     });
   };
 
@@ -433,7 +434,11 @@ export const SettingsView: React.FC = () => {
                   <div className="flex-1 min-w-0 space-y-2">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-bold text-slate-800">
-                        {hasCustomLogo ? 'Custom organization logo active' : 'Using default Solar Urja logo'}
+                        {hasCustomLogo
+                          ? 'Custom organization logo active'
+                          : displayPreviewSrc
+                            ? 'Organization logo active'
+                            : 'No organization logo uploaded yet'}
                       </span>
                     </div>
                     <p className="text-[11px] text-slate-500">

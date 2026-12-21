@@ -466,8 +466,8 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
         found: true,
         mainDomain: ctx.mainDomain,
         branding: {
-          companyName: ctx.branding?.companyName || 'Solar Urja ERP',
-          logoUrl: ctx.branding?.logoUrl || '/logo-dark.png'
+          companyName: ctx.branding?.companyName || 'SolarUrjaCRM.com',
+          logoUrl: ctx.branding?.logoUrl || '/assets/aistudio/solar_urja_logo_07b84efe.jpeg'
         },
         saasAuth,
         publicPlans
@@ -485,7 +485,7 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
       ...(!ctx.found && ctx.requestedSubdomain ? { requestedSubdomain: ctx.requestedSubdomain } : {}),
       branding: {
         companyName: ctx.branding?.companyName || 'Solar Urja ERP',
-        logoUrl: ctx.branding?.logoUrl || '/logo-dark.png'
+        logoUrl: ctx.branding?.logoUrl || ''
       },
       ...(ctx.found && ctx.subscription && !ctx.subscription.accessAllowed
         ? {

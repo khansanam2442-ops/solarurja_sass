@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Sun,
   ShieldCheck,
   Lock,
   Mail,
@@ -17,6 +16,7 @@ import {
   Database
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { SaasOwner } from './SaasTypes';
 
 interface SaasLoginViewProps {
@@ -162,14 +162,24 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
 
       <div className="w-full max-w-md relative z-10">
         <div className="text-center mb-6">
-          <div className="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 shadow-xl shadow-amber-500/20 mb-3">
-            <Sun className="w-8 h-8" />
+          <div className="inline-flex items-center justify-center bg-white rounded-2xl px-5 py-3 shadow-xl shadow-slate-950/35 border border-white/80 mb-3 max-w-full">
+            <img
+              src={PLATFORM_LOGO_URL}
+              alt={PLATFORM_BRAND_NAME}
+              width={PLATFORM_LOGO_WIDTH}
+              height={PLATFORM_LOGO_HEIGHT}
+              loading="eager"
+              decoding="async"
+              className="h-10 sm:h-12 w-auto max-w-[260px] sm:max-w-[320px] object-contain block"
+            />
           </div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-[11px] font-bold tracking-wide uppercase mb-2 ml-2">
-            <Layers className="w-3.5 h-3.5" />
-            <span>Central SaaS Owner Portal</span>
+          <div className="flex justify-center mb-2">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-[11px] font-bold tracking-wide uppercase">
+              <Layers className="w-3.5 h-3.5" />
+              <span>Central Super Admin Portal</span>
+            </div>
           </div>
-          <h1 className="text-2xl font-black text-white tracking-tight">Solar Urja ERP SaaS</h1>
+          <h1 className="sr-only">{PLATFORM_BRAND_NAME} — Central Super Admin Login</h1>
           <p className="text-xs text-slate-400 mt-1 font-medium">
             {initState === 'setup_required'
               ? 'First-time setup: Initialize Platform Super Administrator'

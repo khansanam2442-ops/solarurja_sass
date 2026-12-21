@@ -320,7 +320,7 @@ class SaasService {
       pinCode: String(row.pin_code || ''),
       gstNumber: String(row.gst_number || ''),
       industryType: String(row.industry_type || 'Solar EPC'),
-      logoUrl: String(row.logo_url || '/logo-dark.png'),
+      logoUrl: row.logo_url ? String(row.logo_url).trim() : '',
       status: rawStatus,
       suspensionReason: row.suspension_reason || null,
       onboardingStatus: rawOnb,
@@ -543,8 +543,8 @@ class SaasService {
         tenant: null,
         subscription: null,
         branding: {
-          companyName: 'Solar Urja ERP — SaaS Control Plane',
-          logoUrl: '/logo-dark.png'
+          companyName: 'SolarUrjaCRM.com',
+          logoUrl: '/assets/aistudio/solar_urja_logo_07b84efe.jpeg'
         }
       };
     }
@@ -584,7 +584,7 @@ class SaasService {
       subscription,
       branding: {
         companyName: tenant.companyName,
-        logoUrl: tenant.logoUrl || '/logo-dark.png',
+        logoUrl: tenant.logoUrl || '',
         companyEmail: tenant.ownerEmail,
         companyPhone: tenant.ownerPhone
       }
@@ -1335,7 +1335,7 @@ class SaasService {
       city: String(input.city || ''),
       state: String(input.state || ''),
       gstNumber: String(input.gstNumber || ''),
-      logoUrl: String(input.logoUrl || '/logo-dark.png'),
+      logoUrl: String(input.logoUrl || '').trim(),
       status: 'ACTIVE',
       suspensionReason: null,
       onboardingStatus: 'APPROVED',
@@ -1550,7 +1550,7 @@ class SaasService {
         companyPhone: tenant.ownerPhone || '',
         companyEmail: tenant.ownerEmail,
         companyGst: tenant.gstNumber || '',
-        logoUrl: tenant.logoUrl || '/logo-dark.png',
+        logoUrl: tenant.logoUrl || '',
         currencySymbol: '₹',
         taxRatePercent: 18,
         tallyCompany: `${tenant.companyName} 2026-27`
@@ -1724,7 +1724,7 @@ class SaasService {
       city: updates.city !== undefined ? String(updates.city) : existing.city,
       state: updates.state !== undefined ? String(updates.state) : existing.state,
       gstNumber: updates.gstNumber !== undefined ? String(updates.gstNumber) : existing.gstNumber,
-      logoUrl: updates.logoUrl !== undefined ? String(updates.logoUrl || '/logo-dark.png') : existing.logoUrl,
+      logoUrl: updates.logoUrl !== undefined ? String(updates.logoUrl || '').trim() : existing.logoUrl,
       gracePeriodDays: updates.gracePeriodDays !== undefined ? Math.max(0, Number(updates.gracePeriodDays)) : existing.gracePeriodDays,
       userLimitOverride: updates.userLimitOverride !== undefined ? updates.userLimitOverride : existing.userLimitOverride,
       storageLimitMbOverride: updates.storageLimitMbOverride !== undefined ? updates.storageLimitMbOverride : existing.storageLimitMbOverride,
@@ -2913,7 +2913,7 @@ class SaasService {
       pinCode,
       gstNumber,
       industryType,
-      logoUrl: '/logo-dark.png',
+      logoUrl: '',
       status: 'PENDING',
       suspensionReason: null,
       onboardingStatus: 'REGISTERED',

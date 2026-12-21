@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  Sun,
   Building2,
   User,
   Mail,
@@ -19,6 +18,7 @@ import {
   Briefcase
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { slugifyCompanyName } from '../../../shared/tenantSlugRules';
 
 interface OrganizationRegisterPageProps {
@@ -175,13 +175,21 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
     <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 py-8 px-4 sm:px-6 text-slate-900">
       <div className="max-w-4xl mx-auto">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 flex items-center justify-center shadow-lg shadow-amber-500/20">
-              <Sun className="w-6 h-6" />
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="bg-white rounded-xl px-3 py-1.5 shadow-lg inline-flex items-center self-start sm:self-auto shrink-0">
+              <img
+                src={PLATFORM_LOGO_URL}
+                alt={PLATFORM_BRAND_NAME}
+                width={PLATFORM_LOGO_WIDTH}
+                height={PLATFORM_LOGO_HEIGHT}
+                loading="eager"
+                decoding="async"
+                className="h-7 sm:h-8 w-auto max-w-[165px] sm:max-w-[205px] object-contain block"
+              />
             </div>
             <div>
               <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">Register Your Organization</h1>
-              <p className="text-xs text-slate-400">Launch your dedicated Solar Urja ERP workspace on {mainDomain}</p>
+              <p className="text-xs text-slate-400">Launch your dedicated workspace on {mainDomain}</p>
             </div>
           </div>
           <a

@@ -248,7 +248,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const DEFAULT_BRANDING: TenantBranding = {
   companyName: 'Solar Urja ERP',
-  logoUrl: '/logo-dark.png'
+  logoUrl: ''
 };
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

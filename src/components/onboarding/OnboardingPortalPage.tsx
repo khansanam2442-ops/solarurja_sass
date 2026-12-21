@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Sun,
+  Building2,
   CheckCircle2,
   Clock,
   AlertCircle,
@@ -20,6 +20,7 @@ import {
   Printer
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { MODULE_LABELS, OnboardingContextResponse, PublicSubscriptionPlan } from '../saas/SaasTypes';
 
 declare global {
@@ -333,9 +334,15 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
       <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-3xl p-7 shadow-2xl space-y-5">
           <div className="text-center">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500 text-slate-950 flex items-center justify-center mx-auto mb-3">
-              <Sun className="w-6 h-6" />
-            </div>
+            <img
+              src={PLATFORM_LOGO_URL}
+              alt={PLATFORM_BRAND_NAME}
+              width={PLATFORM_LOGO_WIDTH}
+              height={PLATFORM_LOGO_HEIGHT}
+              loading="eager"
+              decoding="async"
+              className="h-10 sm:h-11 w-auto max-w-[240px] object-contain mx-auto mb-3"
+            />
             <h1 className="text-xl font-black text-slate-900">Onboarding Portal Sign In</h1>
             <p className="text-xs text-slate-500 mt-1">Sign in with your registered organization email to continue setup or check approval status.</p>
           </div>
@@ -400,8 +407,8 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
       <div className="max-w-5xl mx-auto">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 flex items-center justify-center shadow-lg">
-              <Sun className="w-6 h-6" />
+            <div className="w-11 h-11 rounded-2xl bg-slate-800 border border-slate-700 text-amber-400 flex items-center justify-center shadow-lg shrink-0">
+              <Building2 className="w-6 h-6" />
             </div>
             <div>
               <h1 className="text-xl font-black text-white">{org.companyName}</h1>

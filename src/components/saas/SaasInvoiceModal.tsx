@@ -1,5 +1,6 @@
 import React from 'react';
 import { Printer, X, CheckCircle2, Clock, CreditCard, Building2 } from 'lucide-react';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { SaasInvoice, TenantRecord } from './SaasTypes';
 
 interface SaasInvoiceModalProps {
@@ -78,7 +79,15 @@ export const SaasInvoiceModal: React.FC<SaasInvoiceModalProps> = ({
         <div className="p-6 sm:p-8 space-y-6 text-slate-900 text-xs">
           <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 border-b border-slate-200 pb-6">
             <div>
-              <h2 className="text-xl font-black text-slate-950 tracking-tight">SOLAR URJA ERP SAAS</h2>
+              <img
+                src={PLATFORM_LOGO_URL}
+                alt={PLATFORM_BRAND_NAME}
+                width={PLATFORM_LOGO_WIDTH}
+                height={PLATFORM_LOGO_HEIGHT}
+                decoding="async"
+                className="h-9 sm:h-10 w-auto max-w-[220px] object-contain mb-2"
+              />
+              <h2 className="sr-only">{PLATFORM_BRAND_NAME}</h2>
               <p className="text-slate-500 font-medium mt-0.5">Cloud Multi-Tenant Solar EPC Platform</p>
               <p className="text-slate-500 mt-1">Portal: {mainDomain}</p>
               <p className="text-slate-500">Billing Desk: billing@{mainDomain}</p>

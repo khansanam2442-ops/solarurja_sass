@@ -36,7 +36,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
   if (!currentUser) return null;
 
   const brandName = settings?.companyName || tenantBranding.companyName || 'Solar Urja ERP';
-  const brandLogo = settings?.logoUrl || tenantBranding.logoUrl || '/logo-dark.png';
+  const brandLogo = String(settings?.logoUrl || tenantBranding.logoUrl || '').trim();
 
   return (
     <header className="fixed top-0 left-0 right-0 z-40 flex items-center justify-between h-16 px-3 sm:px-6 bg-white border-b border-slate-200/80 shadow-2xs">
@@ -56,19 +56,26 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
           className="flex items-center gap-2.5 cursor-pointer select-none group min-w-0"
           title={brandName}
         >
-          <img
-            src={brandLogo}
-            alt={brandName}
-            className="h-9 sm:h-10 w-auto max-h-11 max-w-[140px] object-contain group-hover:opacity-90 transition-opacity"
-            referrerPolicy="no-referrer"
-            onError={(e) => {
-              const img = e.currentTarget;
-              if (!img.dataset.fallbackApplied) {
-                img.dataset.fallbackApplied = '1';
-                img.src = '/logo-dark.png';
-              }
-            }}
-          />
+          {brandLogo ? (
+            <img
+              src={brandLogo}
+              alt={brandName}
+              className="h-9 sm:h-10 w-auto max-h-11 max-w-[140px] object-contain group-hover:opacity-90 transition-opacity"
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.style.display = 'none';
+                const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
+                if (fallback) fallback.style.display = 'flex';
+              }}
+            />
+          ) : null}
+          <div
+            style={{ display: brandLogo ? 'none' : 'flex' }}
+            className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-slate-900 text-amber-400 items-center justify-center font-black text-sm shrink-0"
+            aria-hidden="true"
+          >
+            {brandName.charAt(0).toUpperCase()}
+          </div>
           <div className="hidden sm:block min-w-0">
             <p className="text-xs font-black text-slate-900 truncate max-w-[180px] leading-tight">{brandName}</p>
             <p className="text-[10px] font-mono text-slate-500 truncate">

@@ -22,7 +22,7 @@ import {
 export const LoginView: React.FC = () => {
   const { login, register, resetPassword, loading, tenantBranding, portalContext } = useAuth();
   const displayCompanyName = tenantBranding?.companyName || 'Solar Urja ERP';
-  const displayLogo = tenantBranding?.logoUrl || '/logo-dark.png';
+  const displayLogo = String(tenantBranding?.logoUrl || '').trim();
   const cleanMainDomain = String(portalContext?.mainDomain || 'cloud.klyiatechnology.com')
     .trim()
     .toLowerCase()
@@ -163,19 +163,21 @@ export const LoginView: React.FC = () => {
         {/* Brand Header */}
         <div className="text-center mb-6">
           <div className="flex justify-center mb-3.5">
-            <img
-              src={displayLogo}
-              alt={displayCompanyName}
-              className="h-16 w-auto object-contain drop-shadow-md"
-              onError={(e) => {
-                (e.target as HTMLElement).style.display = 'none';
-                const fallback = document.getElementById('login-brand-fallback');
-                if (fallback) fallback.style.display = 'inline-flex';
-              }}
-            />
+            {displayLogo ? (
+              <img
+                src={displayLogo}
+                alt={displayCompanyName}
+                className="h-16 w-auto object-contain drop-shadow-md"
+                onError={(e) => {
+                  (e.target as HTMLElement).style.display = 'none';
+                  const fallback = document.getElementById('login-brand-fallback');
+                  if (fallback) fallback.style.display = 'inline-flex';
+                }}
+              />
+            ) : null}
             <div
               id="login-brand-fallback"
-              style={{ display: 'none' }}
+              style={{ display: displayLogo ? 'none' : 'inline-flex' }}
               className="items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 shadow-xl shadow-amber-500/20"
             >
               <Sun className="w-8 h-8" />

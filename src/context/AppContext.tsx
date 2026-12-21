@@ -725,7 +725,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setSettings({
       ...storageService.getSettings(),
       ...serverSettings,
-      logoUrl: serverSettings?.logoUrl || '/logo-dark.png'
+      logoUrl: serverSettings?.logoUrl || ''
     });
   };
 
