@@ -12,7 +12,7 @@ export const DashboardView: React.FC = () => {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="solar-dashboard-ui space-y-6 pb-2">
       {hasPlanModuleAccess('live_tracking') && <FieldLocationSharer />}
       <DynamicErpDashboard />
     </div>
