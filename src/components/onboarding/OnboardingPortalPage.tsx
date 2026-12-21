@@ -70,6 +70,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const [busy, setBusy] = useState(false);
   const [showPackagePicker, setShowPackagePicker] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const [billingCycleChoice, setBillingCycleChoice] = useState<'MONTHLY' | 'YEARLY'>('YEARLY');
   const idempotencyKeyRef = useRef<{ scope: string; key: string } | null>(null);
 
   const getOrCreateIdempotencyKey = useCallback((orgId: string, planId: string, forceNew = false) => {
@@ -116,6 +117,10 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         setContext(res.data);
         setUnauth(false);
         const st = res.data.organization?.onboardingStatus;
+        const orgCycle = String(res.data.organization?.selectedBillingCycle || '').toUpperCase();
+        if (orgCycle === 'MONTHLY' || orgCycle === 'YEARLY') {
+          setBillingCycleChoice(orgCycle);
+        }
         if (st === 'REGISTERED') setShowPackagePicker(true);
       } else if (res.status === 401) {
         setUnauth(true);
@@ -156,19 +161,26 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     window.location.assign('/register');
   };
 
-  const handleSelectPackage = async (plan: PublicSubscriptionPlan) => {
+  const handleSelectPackage = async (plan: PublicSubscriptionPlan, overrideCycle?: 'MONTHLY' | 'YEARLY' | 'CUSTOM', quoteId?: string) => {
     const planId = plan.id || plan.code;
+    const cycleToSend: 'MONTHLY' | 'YEARLY' | 'CUSTOM' = plan.isCustom
+      ? 'CUSTOM'
+      : (overrideCycle || billingCycleChoice);
     setErrorMsg(null);
     setErrorRefId(null);
     setErrorMeta(null);
     setInfoMsg(null);
     setBusy(true);
     try {
-      const res = await apiClient.selectOnboardingPackage(planId);
+      const res = await apiClient.selectOnboardingPackage(planId, cycleToSend, quoteId);
       idempotencyKeyRef.current = null;
       setContext(res.data);
       setShowPackagePicker(false);
-      setInfoMsg(`Package "${plan.name}" selected. Review your payable summary below to proceed.`);
+      setInfoMsg(
+        plan.isCustom
+          ? `Approved Custom Enterprise quotation selected. Review your payable summary below to proceed.`
+          : `Package "${plan.name}" (${cycleToSend}) selected. Review your payable summary below to proceed.`
+      );
     } catch (err: any) {
       setFormattedError(err, 'Could not select package.');
     } finally {
@@ -184,7 +196,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     setInfoMsg(null);
     setBusy(true);
     try {
-      const planKey = context.selectedPlan.id || context.selectedPlan.code;
+      const planKey = `${context.selectedPlan.id || context.selectedPlan.code}-${context.paymentSummary?.billingCycle || context.organization.selectedBillingCycle || 'MONTHLY'}`;
       const forceNewAttempt = context.organization.onboardingStatus === 'PAYMENT_FAILED';
       const idempotencyKey = getOrCreateIdempotencyKey(context.organization.id, planKey, forceNewAttempt);
       const orderRes = await apiClient.createOnboardingPaymentOrder(idempotencyKey);
@@ -493,26 +505,66 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         {/* STAGE: PACKAGE SELECTION */}
         {isSelectingPackage && (
           <div className="bg-white rounded-3xl p-6 sm:p-8 shadow-2xl space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-lg font-black text-slate-900">Choose Your Subscription Package</h2>
                 <p className="text-xs text-slate-500">Package selection and verified payment are mandatory before accessing your ERP workspace.</p>
               </div>
-              {org.selectedPlanId && (
-                <button
-                  type="button"
-                  onClick={() => setShowPackagePicker(false)}
-                  className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  <span>Back to Payment Summary</span>
-                </button>
-              )}
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="inline-flex items-center bg-slate-100 border border-slate-200 rounded-xl p-1">
+                  <button
+                    type="button"
+                    onClick={() => setBillingCycleChoice('MONTHLY')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      billingCycleChoice === 'MONTHLY'
+                        ? 'bg-slate-900 text-white'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBillingCycleChoice('YEARLY')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                      billingCycleChoice === 'YEARLY'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Yearly (Save 2 mo)
+                  </button>
+                </div>
+                {org.selectedPlanId && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPackagePicker(false)}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back to Payment Summary</span>
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {context.plans.map((plan) => {
-                const isSelected = org.selectedPlanId === plan.id;
+                const isCustomPlan = Boolean(plan.isCustom || plan.requiresQuote || plan.code === 'CUSTOM_ENTERPRISE');
+                const approvedQuote = isCustomPlan ? context.approvedCustomQuote : null;
+                const isSelected =
+                  org.selectedPlanId === plan.id &&
+                  (isCustomPlan || String(org.selectedBillingCycle || '').toUpperCase() === billingCycleChoice);
+
+                const activePricing = !isCustomPlan
+                  ? (billingCycleChoice === 'YEARLY' ? plan.yearlyPricing : plan.monthlyPricing)
+                  : null;
+                const basePrice = !isCustomPlan
+                  ? (billingCycleChoice === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice) ?? plan.price
+                  : null;
+                const annualSaving = !isCustomPlan ? Number(plan.annualSaving || 0) : 0;
+                const durationLabel = billingCycleChoice === 'YEARLY' ? '365 days (Yearly)' : '30 days (Monthly)';
+
                 return (
                   <div
                     key={plan.id || plan.code}
@@ -523,31 +575,71 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-900 text-amber-400 mb-1.5">
-                            {plan.billingCycle}
+                          <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold uppercase mb-1.5 ${
+                            isCustomPlan ? 'bg-indigo-900 text-amber-300' : 'bg-slate-900 text-amber-400'
+                          }`}>
+                            {isCustomPlan ? 'CUSTOM QUOTE' : billingCycleChoice}
                           </span>
                           <h3 className="text-base font-black text-slate-900">{plan.name}</h3>
+                          {plan.targetCustomer && (
+                            <p className="text-[11px] font-semibold text-amber-700 mt-0.5">{plan.targetCustomer}</p>
+                          )}
                         </div>
+                        {!isCustomPlan && billingCycleChoice === 'YEARLY' && annualSaving > 0 && (
+                          <span className="px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-bold whitespace-nowrap">
+                            Save {formatInr(annualSaving).replace('.00', '')}
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs text-slate-600 min-h-[32px]">{plan.description}</p>
-                      <div className="py-2 border-y border-slate-200">
-                        <div className="text-2xl font-black text-slate-900">
-                          {Number(plan.price) === 0 ? 'Free' : formatInr(plan.price)}
-                        </div>
-                        <p className="text-[11px] text-slate-500">
-                          {Number(plan.price) === 0
-                            ? `${plan.durationDays} days evaluation`
-                            : `+ ${plan.gstRate ?? context.gstRatePercent}% GST (${formatInr(plan.gstAmount ?? 0)}) = ${formatInr(plan.totalAmount ?? plan.price)} / ${plan.durationDays} days`}
-                        </p>
+                      <div className="py-2.5 border-y border-slate-200">
+                        {isCustomPlan ? (
+                          approvedQuote ? (
+                            <>
+                              <div className="text-xl font-black text-indigo-900">{formatInr(approvedQuote.agreedPrice)}</div>
+                              <p className="text-[11px] text-emerald-700 font-semibold">
+                                Approved Quote {approvedQuote.quoteNumber} • Total {formatInr(approvedQuote.totalAmount)} incl. {approvedQuote.gstRate}% GST
+                              </p>
+                              {approvedQuote.validUntil && (
+                                <p className="text-[10px] text-slate-500">Valid until {new Date(approvedQuote.validUntil).toLocaleDateString()}</p>
+                              )}
+                            </>
+                          ) : (
+                            <>
+                              <div className="text-2xl font-black text-slate-900">Custom Pricing</div>
+                              <p className="text-[11px] text-slate-500">
+                                Requires a Super Admin-approved quotation with agreed pricing before checkout.
+                              </p>
+                            </>
+                          )
+                        ) : (
+                          <>
+                            <div className="text-2xl font-black text-slate-900">
+                              {formatInr(Number(basePrice || 0))}
+                              <span className="text-xs font-semibold text-slate-500">
+                                /{billingCycleChoice === 'YEARLY' ? 'year' : 'month'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              + {activePricing?.gstRate ?? plan.gstRate ?? context.gstRatePercent}% GST ({formatInr(activePricing?.gstAmount ?? 0)}) ={' '}
+                              <strong className="text-slate-800">{formatInr(activePricing?.totalAmount ?? Number(basePrice || 0))}</strong> • {durationLabel}
+                            </p>
+                            {billingCycleChoice === 'YEARLY' && annualSaving > 0 && (
+                              <p className="text-[11px] font-bold text-emerald-700 mt-1">
+                                Annual Saving: {formatInr(annualSaving)} compared to monthly billing
+                              </p>
+                            )}
+                          </>
+                        )}
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold text-slate-700">
                         <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
                           <Users className="w-3.5 h-3.5 text-amber-600" />
-                          <span>{plan.maxUsers || 15} Users</span>
+                          <span>{isCustomPlan ? (approvedQuote ? `${approvedQuote.maxUsers} Users` : 'Custom Users') : `${plan.maxUsers || 15} Users`}</span>
                         </div>
                         <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
                           <HardDrive className="w-3.5 h-3.5 text-amber-600" />
-                          <span>{((plan.maxStorageMb || 2048) / 1024).toFixed(1)} GB</span>
+                          <span>{isCustomPlan ? (approvedQuote ? `${(approvedQuote.maxStorageMb / 1024).toFixed(0)} GB` : 'Custom Storage') : `${((plan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}</span>
                         </div>
                       </div>
                       <ul className="space-y-1.5 text-[11px] text-slate-700">
@@ -568,15 +660,33 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                         </div>
                       )}
                     </div>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleSelectPackage(plan)}
-                      className="w-full mt-5 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
-                    >
-                      <span>{isSelected ? 'Keep This Package & Continue' : 'Select Package'}</span>
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </button>
+                    {isCustomPlan && !approvedQuote ? (
+                      <div className="mt-5 p-3 rounded-xl bg-slate-100 border border-slate-200 text-center text-[11px] font-bold text-slate-600">
+                        Quotation Required — Contact Super Admin for agreed Custom Enterprise pricing
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() =>
+                          void handleSelectPackage(
+                            plan,
+                            isCustomPlan ? 'CUSTOM' : billingCycleChoice,
+                            approvedQuote?.id
+                          )
+                        }
+                        className="w-full mt-5 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                      >
+                        <span>
+                          {isCustomPlan
+                            ? 'Accept Approved Quote & Continue'
+                            : isSelected
+                              ? `Keep ${plan.name} (${billingCycleChoice})`
+                              : `Select ${plan.name} (${billingCycleChoice})`}
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -623,22 +733,40 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2 text-xs">
                 <div className="flex justify-between">
                   <span className="text-slate-500">Selected Package</span>
-                  <span className="font-bold text-slate-900">{context.selectedPlan.name} ({context.selectedPlan.billingCycle})</span>
+                  <span className="font-bold text-slate-900">
+                    {context.selectedPlan.name} ({context.paymentSummary.billingCycle || org.selectedBillingCycle || context.selectedPlan.billingCycle})
+                  </span>
                 </div>
+                {context.paymentSummary.quoteNumber && (
+                  <div className="flex justify-between">
+                    <span className="text-slate-500">Approved Quote Ref</span>
+                    <span className="font-mono font-bold text-indigo-800">{context.paymentSummary.quoteNumber}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
-                  <span className="text-slate-500">Duration</span>
-                  <span className="font-semibold text-slate-900">{context.selectedPlan.durationDays} days</span>
+                  <span className="text-slate-500">Billing Cycle & Duration</span>
+                  <span className="font-semibold text-slate-900">
+                    {context.paymentSummary.billingCycle || org.selectedBillingCycle || 'MONTHLY'} • {context.paymentSummary.durationDays || context.selectedPlan.durationDays} days
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Users / Storage</span>
                   <span className="font-semibold text-slate-900">
-                    {context.selectedPlan.maxUsers} users • {((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(1)} GB
+                    {context.selectedPlan.isCustom && context.approvedCustomQuote
+                      ? `${context.approvedCustomQuote.maxUsers} users • ${(context.approvedCustomQuote.maxStorageMb / 1024).toFixed(0)} GB`
+                      : `${context.selectedPlan.maxUsers} users • ${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}
                   </span>
                 </div>
                 <div className="border-t border-slate-200 pt-2 mt-2 flex justify-between">
-                  <span className="text-slate-600">Subtotal</span>
+                  <span className="text-slate-600">Base Price</span>
                   <span className="font-semibold">{formatInr(context.paymentSummary.subtotal)}</span>
                 </div>
+                {Number(context.paymentSummary.annualSaving || 0) > 0 && (
+                  <div className="flex justify-between text-emerald-700 font-bold">
+                    <span>Annual Saving</span>
+                    <span>- {formatInr(context.paymentSummary.annualSaving || 0)}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span className="text-slate-600">GST ({context.paymentSummary.gstRate}%)</span>
                   <span className="font-semibold">{formatInr(context.paymentSummary.gstAmount)}</span>

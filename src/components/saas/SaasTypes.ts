@@ -1,4 +1,4 @@
-export type BillingCycle = 'TRIAL' | 'MONTHLY' | 'QUARTERLY' | 'HALF_YEARLY' | 'ANNUAL' | 'CUSTOM';
+export type BillingCycle = 'TRIAL' | 'MONTHLY' | 'QUARTERLY' | 'HALF_YEARLY' | 'ANNUAL' | 'YEARLY' | 'CUSTOM';
 
 export type PortalMode = 'SAAS_MAIN' | 'TENANT';
 
@@ -18,9 +18,16 @@ export interface SubscriptionPlan {
   code: string;
   name: string;
   description: string;
+  targetCustomer?: string;
   billingCycle: BillingCycle;
   durationDays: number;
   price: number;
+  monthlyPrice?: number | null;
+  yearlyPrice?: number | null;
+  annualSaving?: number | null;
+  sortOrder?: number;
+  pricingVersion?: string;
+  requiresQuote?: boolean;
   currency: string;
   maxUsers: number;
   maxStorageMb: number;
@@ -29,6 +36,36 @@ export interface SubscriptionPlan {
   features: string[];
   isActive: boolean;
   isCustom: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomQuoteRecord {
+  id: string;
+  quoteNumber: string;
+  tenantId: string;
+  companyName?: string;
+  subdomain?: string;
+  planId: string;
+  billingCycle: BillingCycle | string;
+  durationDays: number;
+  agreedPrice: number;
+  gstRate: number;
+  gstAmount: number;
+  totalAmount: number;
+  totalAmountSubunits?: number;
+  currency: string;
+  maxUsers: number;
+  maxStorageMb: number;
+  gracePeriodDays: number;
+  enabledModules: string[];
+  notes: string;
+  status: 'DRAFT' | 'SENT' | 'APPROVED' | 'PAID' | 'EXPIRED' | 'REJECTED' | string;
+  validUntil?: string | null;
+  createdBy?: string | null;
+  approvedBy?: string | null;
+  approvedAt?: string | null;
+  paidOrderId?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -77,6 +114,8 @@ export interface EffectiveSubscriptionInfo {
   daysUntilExpiry: number;
   startDate: string;
   endDate: string;
+  renewalStatus?: 'ONBOARDING' | 'PENDING_APPROVAL' | 'REJECTED' | 'INACTIVE' | 'EXPIRED' | 'GRACE_PERIOD' | 'DUE_SOON' | 'UPCOMING' | 'ACTIVE';
+  pricingVersion?: string | null;
   blockCode?: string;
   blockMessage?: string;
   limits: {
@@ -93,21 +132,39 @@ export interface TenantBranding {
   companyPhone?: string;
 }
 
+export interface PublicSubscriptionPlanPricing {
+  subtotal: number;
+  gstRate: number;
+  gstAmount: number;
+  totalAmount: number;
+  totalAmountSubunits: number;
+}
+
 export interface PublicSubscriptionPlan {
   id?: string;
   code: string;
   name: string;
   description: string;
+  targetCustomer?: string;
   billingCycle: BillingCycle;
   durationDays: number;
-  price: number;
+  price: number | null;
+  monthlyPrice?: number | null;
+  yearlyPrice?: number | null;
+  annualSaving?: number | null;
+  monthlyPricing?: PublicSubscriptionPlanPricing | null;
+  yearlyPricing?: PublicSubscriptionPlanPricing | null;
   gstRate?: number;
   gstAmount?: number;
-  totalAmount?: number;
+  totalAmount?: number | null;
   currency: string;
   maxUsers?: number;
   maxStorageMb?: number;
   gracePeriodDays?: number;
+  sortOrder?: number;
+  isCustom?: boolean;
+  requiresQuote?: boolean;
+  pricingVersion?: string;
   enabledModules?: string[];
   features: string[];
 }
@@ -121,10 +178,13 @@ export interface PaymentOrderRecord {
   planName: string;
   billingCycle: string;
   durationDays: number;
+  quoteId?: string | null;
+  annualSaving?: number;
   subtotal: number;
   gstRate: number;
   gstAmount: number;
   totalAmount: number;
+  amountSubunits?: number;
   currency: string;
   provider: string;
   gatewayOrderId?: string | null;
@@ -159,6 +219,8 @@ export interface OnboardingContextResponse {
     onboardingStatus: OnboardingStatus;
     paymentVerified: boolean;
     selectedPlanId: string | null;
+    selectedBillingCycle?: string;
+    selectedQuoteId?: string | null;
     selectedPackageAt: string | null;
     rejectionReason: string | null;
     approvedAt: string | null;
@@ -168,11 +230,18 @@ export interface OnboardingContextResponse {
   };
   subscription: EffectiveSubscriptionInfo;
   selectedPlan: PublicSubscriptionPlan | null;
+  approvedCustomQuote?: CustomQuoteRecord | null;
   paymentSummary: {
+    billingCycle?: string;
+    durationDays?: number;
     subtotal: number;
     gstRate: number;
     gstAmount: number;
     totalAmount: number;
+    totalAmountSubunits?: number;
+    annualSaving?: number;
+    quoteId?: string | null;
+    quoteNumber?: string | null;
   } | null;
   latestOrder: PaymentOrderRecord | null;
   paymentOrders: PaymentOrderRecord[];
@@ -188,6 +257,8 @@ export interface OnboardingContextResponse {
     message?: string;
   };
   gstRatePercent: number;
+  pricingVersion?: string;
+  migrationPolicy?: string;
 }
 
 export interface SaasInitStatusResponse {
@@ -264,6 +335,9 @@ export interface TenantRecord {
   onboardingStatus?: OnboardingStatus;
   paymentVerified?: boolean;
   selectedPlanId?: string | null;
+  selectedBillingCycle?: string;
+  selectedQuoteId?: string | null;
+  pricingVersion?: string | null;
   selectedPackageAt?: string | null;
   approvedBy?: string | null;
   approvedAt?: string | null;
@@ -271,6 +345,9 @@ export interface TenantRecord {
   rejectedAt?: string | null;
   rejectionReason?: string | null;
   lastPaymentOrderId?: string | null;
+  lastPaymentAmount?: number | null;
+  lastPaymentStatus?: string | null;
+  lastPaymentDate?: string | null;
   currentPlanId: string;
   subscriptionStatus: 'PENDING' | 'TRIAL' | 'ACTIVE' | 'EXPIRED' | 'CANCELLED' | 'SUSPENDED';
   subscriptionStartDate: string;

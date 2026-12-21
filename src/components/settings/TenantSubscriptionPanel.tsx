@@ -123,17 +123,26 @@ export const TenantSubscriptionPanel: React.FC = () => {
               <Sparkles className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-black text-slate-900">
                   {subscription?.planName || 'Active SaaS Plan'}
                 </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-amber-300">
+                  {subscription?.billingCycle || 'MONTHLY'}
+                </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
                   {subscription?.effectiveStatus || 'ACTIVE'}
                 </span>
+                {subscription?.renewalStatus && subscription.renewalStatus !== 'ACTIVE' && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800">
+                    Renewal: {subscription.renewalStatus.replace(/_/g, ' ')}
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5">
-                Workspace Subdomain: <span className="font-mono font-bold text-slate-700">{tenant?.subdomain || 'default'}</span> •{' '}
-                Valid until {subscription?.endDate?.slice(0, 10) || '—'} ({subscription?.daysUntilExpiry ?? 0} day(s) remaining)
+                Workspace: <span className="font-mono font-bold text-slate-700">/{tenant?.subdomain || 'default'}</span> •{' '}
+                Start: {subscription?.startDate?.slice(0, 10) || '—'} •{' '}
+                Expiry: {subscription?.endDate?.slice(0, 10) || '—'} ({subscription?.daysUntilExpiry ?? 0} day(s) remaining)
               </p>
             </div>
           </div>

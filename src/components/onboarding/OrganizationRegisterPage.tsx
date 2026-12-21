@@ -20,6 +20,11 @@ import {
 import { apiClient } from '../../services/apiClient';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { slugifyCompanyName } from '../../../shared/tenantSlugRules';
+import {
+  computePricingBreakdown,
+  formatInrExact,
+  OFFICIAL_PRICING_PLANS
+} from '../../../shared/pricingCatalog';
 
 interface OrganizationRegisterPageProps {
   mainDomain: string;
@@ -38,6 +43,7 @@ const INDUSTRY_OPTIONS = [
 
 export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> = ({ mainDomain }) => {
   const [mode, setMode] = useState<'register' | 'signin'>('register');
+  const [previewCycle, setPreviewCycle] = useState<'MONTHLY' | 'YEARLY'>('YEARLY');
 
   // Registration form fields
   const [companyName, setCompanyName] = useState('');
@@ -221,6 +227,90 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
               <span className="text-xs font-bold">{step.label}</span>
             </div>
           ))}
+        </div>
+
+        {/* Official Pricing Preview (Monthly / Yearly) */}
+        <div className="mb-6 bg-slate-900/80 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+            <div>
+              <h2 className="text-sm sm:text-base font-black text-white">Subscription Plans & Pricing</h2>
+              <p className="text-[11px] text-slate-400">All prices exclude 18% GST. Final payable amount is calculated securely on the server after registration.</p>
+            </div>
+            <div className="inline-flex items-center bg-slate-950 border border-slate-700 rounded-xl p-1 self-start sm:self-auto">
+              <button
+                type="button"
+                onClick={() => setPreviewCycle('MONTHLY')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  previewCycle === 'MONTHLY'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Monthly
+              </button>
+              <button
+                type="button"
+                onClick={() => setPreviewCycle('YEARLY')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                  previewCycle === 'YEARLY'
+                    ? 'bg-amber-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
+              >
+                Yearly (Save up to ₹15,989)
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            {OFFICIAL_PRICING_PLANS.map((plan) => {
+              const basePrice = previewCycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;
+              const breakdown = basePrice !== null ? computePricingBreakdown(basePrice, 18) : null;
+              return (
+                <div
+                  key={plan.id}
+                  className={`rounded-2xl p-3.5 border flex flex-col justify-between ${
+                    plan.id === 'plan-growth'
+                      ? 'bg-amber-500/10 border-amber-400/60'
+                      : 'bg-slate-950/60 border-slate-800'
+                  }`}
+                >
+                  <div>
+                    <div className="flex items-center justify-between gap-1 mb-1">
+                      <h3 className="text-xs font-black text-white">{plan.name}</h3>
+                      {plan.id === 'plan-growth' && (
+                        <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">Popular</span>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-400 min-h-[26px]">{plan.targetCustomer}</p>
+                    <div className="mt-2 pt-2 border-t border-slate-800">
+                      {plan.isCustom || breakdown === null ? (
+                        <>
+                          <p className="text-lg font-black text-amber-300">Custom</p>
+                          <p className="text-[10px] text-slate-400">Quotation-based pricing</p>
+                        </>
+                      ) : (
+                        <>
+                          <p className="text-lg font-black text-white">
+                            {formatInrExact(breakdown.subtotal, false)}
+                            <span className="text-[10px] font-semibold text-slate-400">/{previewCycle === 'YEARLY' ? 'yr' : 'mo'}</span>
+                          </p>
+                          <p className="text-[10px] text-slate-400">
+                            {formatInrExact(breakdown.totalAmount)} incl. 18% GST
+                          </p>
+                          {previewCycle === 'YEARLY' && plan.annualSaving ? (
+                            <p className="mt-1 inline-block text-[10px] font-bold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 rounded px-1.5 py-0.5">
+                              Save {formatInrExact(plan.annualSaving, false)}/yr
+                            </p>
+                          ) : null}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
 
         <div className="bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden">

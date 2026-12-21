@@ -1,6 +1,11 @@
 import mysql from 'mysql2/promise';
 import { DEFAULT_TENANT_ID } from '../utils/tenantRequestContext';
 import { isValidTenantSlug, slugifyCompanyName } from '../../shared/tenantSlugRules';
+import {
+  LEGACY_PLAN_IDS,
+  OFFICIAL_PRICING_PLANS,
+  OFFICIAL_PRICING_VERSION
+} from '../../shared/pricingCatalog';
 
 export const ALL_SOLAR_ERP_TABLES = [
   'solar_users',
@@ -75,7 +80,8 @@ export const ONBOARDING_TABLES = [
   'saas_tenant_slug_aliases',
   'saas_onboarding_sessions',
   'saas_payment_orders',
-  'saas_payment_webhook_events'
+  'saas_payment_webhook_events',
+  'saas_custom_quotes'
 ] as const;
 
 export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string }> = [
@@ -84,6 +90,9 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'onboarding_status', definition: "VARCHAR(40) NOT NULL DEFAULT 'APPROVED'" },
   { name: 'payment_verified', definition: 'TINYINT(1) NOT NULL DEFAULT 1' },
   { name: 'selected_plan_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+  { name: 'selected_billing_cycle', definition: "VARCHAR(16) NOT NULL DEFAULT 'MONTHLY'" },
+  { name: 'selected_quote_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+  { name: 'pricing_version', definition: 'VARCHAR(32) DEFAULT NULL' },
   { name: 'selected_package_at', definition: 'DATETIME DEFAULT NULL' },
   { name: 'approved_by', definition: 'VARCHAR(191) DEFAULT NULL' },
   { name: 'approved_at', definition: 'DATETIME DEFAULT NULL' },
@@ -92,6 +101,117 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'rejection_reason', definition: 'TEXT DEFAULT NULL' },
   { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' }
 ];
+
+export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> = [
+  { name: 'monthly_price', definition: 'DECIMAL(12,2) DEFAULT NULL' },
+  { name: 'yearly_price', definition: 'DECIMAL(12,2) DEFAULT NULL' },
+  { name: 'annual_saving', definition: 'DECIMAL(12,2) DEFAULT NULL' },
+  { name: 'target_customer', definition: 'VARCHAR(191) DEFAULT NULL' },
+  { name: 'sort_order', definition: 'INT NOT NULL DEFAULT 100' },
+  { name: 'pricing_version', definition: "VARCHAR(32) NOT NULL DEFAULT 'legacy'" }
+];
+
+export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
+  { name: 'quote_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+  { name: 'annual_saving', definition: 'DECIMAL(12,2) NOT NULL DEFAULT 0.00' }
+];
+
+/**
+ * Idempotently upgrades saas_subscription_plans & saas_payment_orders for the
+ * official v2_2026 catalog and seeds the 5 official plans while marking legacy
+ * plans inactive (never deleting them or altering existing subscriptions).
+ */
+export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<void> {
+  if (!rawPool) return;
+
+  const ensureCols = async (tableName: string, cols: Array<{ name: string; definition: string }>) => {
+    for (const col of cols) {
+      try {
+        const [rows]: any = await rawPool.query(
+          `SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS
+           WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ? LIMIT 1`,
+          [tableName, col.name]
+        );
+        if (!Array.isArray(rows) || rows.length === 0) {
+          await rawPool.query(`ALTER TABLE \`${tableName}\` ADD COLUMN \`${col.name}\` ${col.definition}`);
+        }
+      } catch (err: any) {
+        if (err?.code === 'ER_DUP_FIELDNAME' || err?.code === 'ER_NO_SUCH_TABLE') continue;
+        console.warn(`[Pricing Migration] Notice adding ${tableName}.${col.name}:`, err?.code || err?.message);
+      }
+    }
+  };
+
+  await ensureCols('saas_subscription_plans', PRICING_PLAN_COLUMNS);
+  await ensureCols('saas_payment_orders', PAYMENT_ORDER_EXTRA_COLUMNS);
+
+  // Upsert the 5 official v2_2026 plans only if the plans table exists
+  try {
+    for (const plan of OFFICIAL_PRICING_PLANS) {
+      await rawPool.query(
+        `INSERT INTO \`saas_subscription_plans\`
+         (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`,
+          \`monthly_price\`, \`yearly_price\`, \`annual_saving\`, \`target_customer\`, \`sort_order\`,
+          \`pricing_version\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`grace_period_days\`,
+          \`enabled_modules_json\`, \`features_json\`, \`is_active\`, \`is_custom\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         ON DUPLICATE KEY UPDATE
+           \`code\` = VALUES(\`code\`),
+           \`name\` = VALUES(\`name\`),
+           \`description\` = VALUES(\`description\`),
+           \`billing_cycle\` = VALUES(\`billing_cycle\`),
+           \`duration_days\` = VALUES(\`duration_days\`),
+           \`price\` = VALUES(\`price\`),
+           \`monthly_price\` = VALUES(\`monthly_price\`),
+           \`yearly_price\` = VALUES(\`yearly_price\`),
+           \`annual_saving\` = VALUES(\`annual_saving\`),
+           \`target_customer\` = VALUES(\`target_customer\`),
+           \`sort_order\` = VALUES(\`sort_order\`),
+           \`pricing_version\` = VALUES(\`pricing_version\`),
+           \`max_users\` = VALUES(\`max_users\`),
+           \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
+           \`grace_period_days\` = VALUES(\`grace_period_days\`),
+           \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
+           \`features_json\` = VALUES(\`features_json\`),
+           \`is_active\` = 1,
+           \`is_custom\` = VALUES(\`is_custom\`)`,
+        [
+          plan.id,
+          plan.code,
+          plan.name,
+          plan.description,
+          plan.defaultBillingCycle,
+          plan.durationDays,
+          plan.isCustom ? 0 : (plan.monthlyPrice ?? 0),
+          plan.monthlyPrice,
+          plan.yearlyPrice,
+          plan.annualSaving,
+          plan.targetCustomer,
+          plan.sortOrder,
+          OFFICIAL_PRICING_VERSION,
+          plan.currency,
+          plan.maxUsers,
+          plan.maxStorageMb,
+          plan.gracePeriodDays,
+          JSON.stringify(plan.enabledModules),
+          JSON.stringify(plan.features),
+          plan.isCustom ? 1 : 0
+        ]
+      );
+    }
+
+    // Deactivate legacy plans without deleting them so existing tenants keep full history
+    const placeholders = LEGACY_PLAN_IDS.map(() => '?').join(', ');
+    await rawPool.query(
+      `UPDATE \`saas_subscription_plans\` SET \`is_active\` = 0, \`pricing_version\` = 'legacy' WHERE \`id\` IN (${placeholders})`,
+      [...LEGACY_PLAN_IDS]
+    );
+  } catch (err: any) {
+    if (err?.code !== 'ER_NO_SUCH_TABLE') {
+      console.warn('[Pricing Migration] Notice seeding official pricing plans:', err?.code || err?.message);
+    }
+  }
+}
 
 /**
  * Idempotently ensures the organization registration, onboarding session,
@@ -185,6 +305,40 @@ export async function ensureOnboardingSchema(rawPool: mysql.Pool): Promise<void>
           INDEX \`idx_saas_wh_payment\` (\`gateway_payment_id\`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
       `
+    },
+    {
+      label: 'table:saas_custom_quotes',
+      sql: `
+        CREATE TABLE IF NOT EXISTS \`saas_custom_quotes\` (
+          \`id\` VARCHAR(64) PRIMARY KEY,
+          \`quote_number\` VARCHAR(64) NOT NULL UNIQUE,
+          \`tenant_id\` VARCHAR(64) NOT NULL,
+          \`plan_id\` VARCHAR(64) NOT NULL DEFAULT 'plan-custom',
+          \`billing_cycle\` VARCHAR(32) NOT NULL DEFAULT 'CUSTOM',
+          \`duration_days\` INT NOT NULL DEFAULT 365,
+          \`agreed_price\` DECIMAL(12,2) NOT NULL,
+          \`gst_rate\` DECIMAL(5,2) NOT NULL DEFAULT 18.00,
+          \`gst_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`total_amount\` DECIMAL(12,2) NOT NULL DEFAULT 0.00,
+          \`currency\` VARCHAR(16) NOT NULL DEFAULT 'INR',
+          \`max_users\` INT NOT NULL DEFAULT 250,
+          \`max_storage_mb\` INT NOT NULL DEFAULT 102400,
+          \`grace_period_days\` INT NOT NULL DEFAULT 15,
+          \`enabled_modules_json\` LONGTEXT DEFAULT NULL,
+          \`notes\` TEXT DEFAULT NULL,
+          \`status\` VARCHAR(32) NOT NULL DEFAULT 'DRAFT',
+          \`valid_until\` DATETIME DEFAULT NULL,
+          \`created_by\` VARCHAR(191) DEFAULT NULL,
+          \`approved_by\` VARCHAR(191) DEFAULT NULL,
+          \`approved_at\` DATETIME DEFAULT NULL,
+          \`paid_order_id\` VARCHAR(64) DEFAULT NULL,
+          \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+          \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+          INDEX \`idx_saas_cq_tenant\` (\`tenant_id\`),
+          INDEX \`idx_saas_cq_status\` (\`status\`),
+          INDEX \`idx_saas_cq_valid\` (\`valid_until\`)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+      `
     }
   ];
 
@@ -240,6 +394,8 @@ export async function ensureOnboardingSchema(rawPool: mysql.Pool): Promise<void>
       );
     }
   }
+
+  await ensurePricingCatalogSchema(rawPool);
 
   if (failures.length > 0) {
     const error = new Error(`Onboarding schema migration incomplete: ${failures.join(', ')}`) as any;
@@ -479,24 +635,14 @@ export async function ensureMultiTenantSchema(rawPool: mysql.Pool): Promise<void
   // Non-destructive onboarding tables, saas_tenants columns, and index upgrade
   await ensureOnboardingSchema(rawPool);
 
-  // 2. Seed baseline plans & default tenant non-destructively
-  await rawPool.query(`
-    INSERT IGNORE INTO \`saas_subscription_plans\`
-    (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`grace_period_days\`, \`enabled_modules_json\`, \`features_json\`, \`is_active\`, \`is_custom\`)
-    VALUES
-    ('plan-trial', 'FREE_TRIAL', 'Free Trial (14 Days)', 'Full-featured 14-day evaluation plan for solar EPC evaluation', 'TRIAL', 14, 0.00, 'INR', 5, 512, 3, '["dashboard","crm","projects","survey","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Up to 5 team users","512 MB document storage","All core Solar EPC modules","3-day grace window"]', 1, 0),
-    ('plan-monthly', 'MONTHLY_PRO', 'Monthly Standard', 'Monthly SaaS plan for growing solar EPC contractors', 'MONTHLY', 30, 4999.00, 'INR', 15, 2048, 7, '["dashboard","crm","projects","survey","live_tracking","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Up to 15 team users","2 GB document storage","Live GPS field tracking","Full Accounting & GST"]', 1, 0),
-    ('plan-quarterly', 'QUARTERLY_GROWTH', 'Quarterly Growth', 'Quarterly billing with 10% savings and expanded capacity', 'QUARTERLY', 90, 13499.00, 'INR', 25, 5120, 7, '["dashboard","crm","projects","survey","live_tracking","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Up to 25 team users","5 GB storage","Priority ticket support","All ERP modules"]', 1, 0),
-    ('plan-half-yearly', 'HALF_YEARLY_SCALE', 'Half-Yearly Scale', '6-month subscription for multi-branch EPC organizations', 'HALF_YEARLY', 180, 24999.00, 'INR', 50, 10240, 10, '["dashboard","crm","projects","survey","live_tracking","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Up to 50 team users","10 GB storage","10-day grace period","Dedicated onboarding"]', 1, 0),
-    ('plan-annual', 'ANNUAL_ENTERPRISE', 'Annual Enterprise', 'Annual plan with maximum savings, highest limits and priority SLA', 'ANNUAL', 365, 44999.00, 'INR', 100, 25600, 14, '["dashboard","crm","projects","survey","live_tracking","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Up to 100 team users","25 GB storage","14-day grace period","Full Enterprise ERP"]', 1, 0),
-    ('plan-custom', 'CUSTOM_ENTERPRISE', 'Custom Enterprise', 'Tailored pricing, limits, and module entitlement bundle', 'CUSTOM', 365, 0.00, 'INR', 250, 51200, 15, '["dashboard","crm","projects","survey","live_tracking","inventory","finance","hrms","service","reports","users","settings","customer_portal"]', '["Custom user & storage quotas","Custom contract duration","Custom enabled modules"]', 1, 1)
-  `);
+  // 2. Ensure official v2_2026 pricing plans & preserve legacy plans non-destructively
+  await ensurePricingCatalogSchema(rawPool);
 
   await rawPool.query(`
     INSERT IGNORE INTO \`saas_tenants\`
-    (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`, \`address\`, \`city\`, \`state\`, \`gst_number\`, \`logo_url\`, \`status\`, \`current_plan_id\`, \`subscription_status\`, \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`)
+    (\`id\`, \`tenant_code\`, \`company_name\`, \`subdomain\`, \`owner_name\`, \`owner_email\`, \`owner_phone\`, \`address\`, \`city\`, \`state\`, \`gst_number\`, \`logo_url\`, \`status\`, \`current_plan_id\`, \`selected_billing_cycle\`, \`pricing_version\`, \`subscription_status\`, \`subscription_start_date\`, \`subscription_end_date\`, \`grace_period_days\`)
     VALUES
-    (?, 'TEN-0001', 'Solar Urja ERP', 'default', 'Primary Organization Admin', 'admin@solarurja.com', '+91 98250 12345', 'Primary Operations Center', 'Bhilai', 'Chhattisgarh', '', '/logo-dark.png', 'ACTIVE', 'plan-annual', 'ACTIVE', NOW(), DATE_ADD(NOW(), INTERVAL 365 DAY), 14)
+    (?, 'TEN-0001', 'Solar Urja ERP', 'default', 'Primary Organization Admin', 'admin@solarurja.com', '+91 98250 12345', 'Primary Operations Center', 'Bhilai', 'Chhattisgarh', '', '/logo-dark.png', 'ACTIVE', 'plan-enterprise', 'YEARLY', 'v2_2026', 'ACTIVE', NOW(), DATE_ADD(NOW(), INTERVAL 365 DAY), 14)
   `, [DEFAULT_TENANT_ID]);
 
   // 2b. Migrate existing tenant slugs non-destructively & register slug aliases

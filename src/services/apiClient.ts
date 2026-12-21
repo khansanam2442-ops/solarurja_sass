@@ -3823,6 +3823,49 @@ class ApiClient {
     await this.handleResponse(res);
   }
 
+  async getSaasCustomQuotes(tenantId?: string): Promise<any[]> {
+    const qs = tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : '';
+    const res = await this.saasRequest(`/custom-quotes${qs}`);
+    return (await this.handleResponse(res)) || [];
+  }
+
+  async createSaasCustomQuote(payload: {
+    tenantId: string;
+    agreedPrice: number;
+    billingCycle?: string;
+    durationDays?: number;
+    maxUsers?: number;
+    maxStorageMb?: number;
+    gracePeriodDays?: number;
+    enabledModules?: string[];
+    validUntil?: string | null;
+    notes?: string;
+    approveImmediately?: boolean;
+  }): Promise<{ data: any; message?: string }> {
+    const res = await this.saasRequest('/custom-quotes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to create Custom Enterprise quotation');
+  }
+
+  async approveSaasCustomQuote(quoteId: string): Promise<{ data: any; message?: string }> {
+    const res = await this.saasRequest(`/custom-quotes/${encodeURIComponent(quoteId)}/approve`, {
+      method: 'POST'
+    });
+    return await this.parseJsonStrict(res, 'Failed to approve quotation');
+  }
+
+  async rejectSaasCustomQuote(quoteId: string, reason?: string): Promise<{ data: any; message?: string }> {
+    const res = await this.saasRequest(`/custom-quotes/${encodeURIComponent(quoteId)}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reason })
+    });
+    return await this.parseJsonStrict(res, 'Failed to reject quotation');
+  }
+
   async getSaasTenants(): Promise<TenantRecord[]> {
     const res = await this.saasRequest('/tenants');
     return (await this.handleResponse(res)) || [];
@@ -4092,11 +4135,19 @@ class ApiClient {
     return { ok: false, status: res.status, message: json.message || json.error };
   }
 
-  async selectOnboardingPackage(planId: string): Promise<{ data: any; message?: string }> {
+  async selectOnboardingPackage(
+    planId: string,
+    billingCycle?: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+    quoteId?: string
+  ): Promise<{ data: any; message?: string }> {
     const res = await this.onboardingRequest('/select-package', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ planId })
+      body: JSON.stringify({
+        planId,
+        ...(billingCycle ? { billingCycle } : {}),
+        ...(quoteId ? { quoteId } : {})
+      })
     });
     return await this.parseJsonStrict(res, 'Failed to select package');
   }

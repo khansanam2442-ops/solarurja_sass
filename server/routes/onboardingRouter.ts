@@ -161,6 +161,7 @@ onboardingRouter.get('/plans', async (_req: Request, res: Response) => {
     res.json({
       success: true,
       data: plans,
+      pricingVersion: 'v2_2026',
       gstRatePercent: getSubscriptionGstRatePercent(),
       gateway: paymentGatewayService.getPublicGatewayConfig()
     });
@@ -292,6 +293,8 @@ onboardingRouter.post('/select-package', requireOnboardingSession, async (req: R
     const tenant = (req as any).onboardingTenant;
     const actorEmail = (req as any).onboardingEmail;
     const planId = String(req.body?.planId || '').trim();
+    const billingCycle = req.body?.billingCycle ? String(req.body.billingCycle).trim().toUpperCase() : undefined;
+    const quoteId = req.body?.quoteId ? String(req.body.quoteId).trim() : undefined;
     if (!planId) {
       res.status(400).json({
         success: false,
@@ -300,7 +303,7 @@ onboardingRouter.post('/select-package', requireOnboardingSession, async (req: R
       });
       return;
     }
-    const context = await saasService.selectOnboardingPackage(tenant.id, planId, actorEmail);
+    const context = await saasService.selectOnboardingPackage(tenant.id, planId, actorEmail, billingCycle, quoteId);
     res.json({
       success: true,
       data: context,

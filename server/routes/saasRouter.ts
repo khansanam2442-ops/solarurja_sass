@@ -283,6 +283,69 @@ saasRouter.delete('/plans/:id', async (req: RequestWithTenant, res: Response) =>
   }
 });
 
+// Custom Enterprise Quotations (Super Admin-only)
+saasRouter.get('/custom-quotes', async (req: Request, res: Response) => {
+  try {
+    const tenantId = typeof req.query.tenantId === 'string' ? req.query.tenantId : undefined;
+    const quotes = await saasService.listCustomQuotes(tenantId);
+    res.json({ success: true, data: quotes });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to load Custom Enterprise quotations.');
+  }
+});
+
+saasRouter.post('/custom-quotes', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (!req.saasOwner) {
+      res.status(401).json({ success: false, message: 'SaaS Owner authentication required.' });
+      return;
+    }
+    const quote = await saasService.createCustomQuote(req.body || {}, req.saasOwner);
+    res.status(201).json({
+      success: true,
+      data: quote,
+      message: `Custom Enterprise quotation ${quote.quoteNumber} created (${quote.status}).`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to create Custom Enterprise quotation.');
+  }
+});
+
+saasRouter.post('/custom-quotes/:id/approve', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (!req.saasOwner) {
+      res.status(401).json({ success: false, message: 'SaaS Owner authentication required.' });
+      return;
+    }
+    const quote = await saasService.approveCustomQuote(req.params.id, req.saasOwner);
+    res.json({
+      success: true,
+      data: quote,
+      message: `Quotation ${quote.quoteNumber} approved for checkout.`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to approve Custom Enterprise quotation.');
+  }
+});
+
+saasRouter.post('/custom-quotes/:id/reject', async (req: RequestWithTenant, res: Response) => {
+  try {
+    if (!req.saasOwner) {
+      res.status(401).json({ success: false, message: 'SaaS Owner authentication required.' });
+      return;
+    }
+    const reason = String(req.body?.reason || '').trim();
+    const quote = await saasService.rejectCustomQuote(req.params.id, reason, req.saasOwner);
+    res.json({
+      success: true,
+      data: quote,
+      message: `Quotation ${quote.quoteNumber} rejected.`
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to reject Custom Enterprise quotation.');
+  }
+});
+
 // Tenants & Provisioning
 saasRouter.get('/tenants', async (req: Request, res: Response) => {
   try {

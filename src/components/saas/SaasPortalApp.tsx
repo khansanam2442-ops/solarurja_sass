@@ -41,6 +41,7 @@ import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_
 import { isValidTenantSlug, normalizeDomainHost, slugifyCompanyName } from '../../../shared/tenantSlugRules';
 import {
   BillingCycle,
+  CustomQuoteRecord,
   MODULE_LABELS,
   PaymentOrderRecord,
   SaasAuditLog,
@@ -53,6 +54,13 @@ import {
   SubscriptionPlan,
   TenantRecord
 } from './SaasTypes';
+import {
+  computeAnnualSaving,
+  computePricingBreakdown,
+  formatInrExact,
+  resolvePlanBasePrice,
+  SUBSCRIPTION_MIGRATION_POLICY
+} from '../../../shared/pricingCatalog';
 import { SaasInvoiceModal } from './SaasInvoiceModal';
 
 interface SaasPortalAppProps {
@@ -109,6 +117,24 @@ const formatOnboardingLabel = (status?: string) =>
     .replace(/_/g, ' ')
     .replace(/\b\w/g, (c) => c.toUpperCase());
 
+const renewalStatusBadgeClass = (status?: string) => {
+  switch (String(status || 'ACTIVE').toUpperCase()) {
+    case 'ACTIVE':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+    case 'UPCOMING':
+      return 'bg-sky-50 text-sky-700 border-sky-200';
+    case 'DUE_SOON':
+    case 'GRACE_PERIOD':
+    case 'PENDING_APPROVAL':
+      return 'bg-amber-50 text-amber-800 border-amber-200';
+    case 'EXPIRED':
+    case 'REJECTED':
+      return 'bg-rose-50 text-rose-700 border-rose-200';
+    default:
+      return 'bg-slate-100 text-slate-600 border-slate-200';
+  }
+};
+
 export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain, onLogout }) => {
   const [activeTab, setActiveTab] = useState<SaasTab>('OVERVIEW');
   const [loading, setLoading] = useState(true);
@@ -117,6 +143,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [dashboard, setDashboard] = useState<SaasDashboardSummary | null>(null);
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [customQuotes, setCustomQuotes] = useState<CustomQuoteRecord[]>([]);
   const [invoices, setInvoices] = useState<SaasInvoice[]>([]);
   const [payments, setPayments] = useState<SaasPayment[]>([]);
   const [notifications, setNotifications] = useState<SaasNotification[]>([]);
@@ -138,6 +165,8 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [detailLoading, setDetailLoading] = useState(false);
 
   const [planModalData, setPlanModalData] = useState<Partial<SubscriptionPlan> | null>(null);
+  const [showCreateQuoteModal, setShowCreateQuoteModal] = useState(false);
+  const [quoteBusyId, setQuoteBusyId] = useState<string | null>(null);
   const [viewingInvoice, setViewingInvoice] = useState<SaasInvoice | null>(null);
   const [paymentModalInvoice, setPaymentModalInvoice] = useState<SaasInvoice | null>(null);
   const [editingTicket, setEditingTicket] = useState<SaasSupportTicket | null>(null);
@@ -160,16 +189,18 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [dashRes, tenantsList, plansRes, invList, pmtList, notifList, logList, ticketList] = await Promise.all([
-        apiClient.getSaasDashboard(),
-        apiClient.getSaasTenants(),
-        apiClient.getSaasPlans(),
-        apiClient.getSaasInvoices(),
-        apiClient.getSaasPayments(),
-        apiClient.getSaasNotifications(),
-        apiClient.getSaasAuditLogs(undefined, 150),
-        apiClient.getSaasSupportTickets()
-      ]);
+      const [dashRes, tenantsList, plansRes, invList, pmtList, notifList, logList, ticketList, quoteList] =
+        await Promise.all([
+          apiClient.getSaasDashboard(),
+          apiClient.getSaasTenants(),
+          apiClient.getSaasPlans(),
+          apiClient.getSaasInvoices(),
+          apiClient.getSaasPayments(),
+          apiClient.getSaasNotifications(),
+          apiClient.getSaasAuditLogs(undefined, 150),
+          apiClient.getSaasSupportTickets(),
+          apiClient.getSaasCustomQuotes().catch(() => [])
+        ]);
       setDashboard(dashRes.data);
       setTenants(tenantsList);
       setPlans(plansRes.plans);
@@ -178,6 +209,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       setNotifications(notifList);
       setAuditLogs(logList);
       setTickets(ticketList);
+      setCustomQuotes(Array.isArray(quoteList) ? quoteList : []);
     } catch (err: any) {
       notify(err.message || 'Failed to load SaaS Owner portal data.', 'error');
     } finally {
@@ -917,9 +949,53 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               </button>
                             </div>
                             <span>Owner: {tenant.ownerName} ({tenant.ownerEmail})</span>
+                          </div>
+
+                          {/* Subscription, Billing Cycle, Payment & Renewal Summary */}
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 bg-slate-50 border border-slate-200/70 rounded-xl px-3 py-2 text-[11px] text-slate-600">
                             <span>
-                              Plan: <strong className="text-slate-900">{sub.planName}</strong> • Ends{' '}
-                              {tenant.subscriptionEndDate.slice(0, 10)}
+                              Plan: <strong className="text-slate-900">{sub.planName}</strong>
+                            </span>
+                            <span>
+                              Cycle:{' '}
+                              <span className="inline-flex px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-800 font-bold text-[10px]">
+                                {sub.billingCycle || tenant.selectedBillingCycle || 'MONTHLY'}
+                              </span>
+                            </span>
+                            <span>
+                              Amount:{' '}
+                              <strong className="text-slate-900">
+                                {tenant.lastPaymentAmount !== null && tenant.lastPaymentAmount !== undefined
+                                  ? formatInrExact(tenant.lastPaymentAmount)
+                                  : '—'}
+                              </strong>
+                              {tenant.lastPaymentStatus ? (
+                                <span className="ml-1 text-[10px] font-semibold text-slate-500">
+                                  ({tenant.lastPaymentStatus})
+                                </span>
+                              ) : null}
+                            </span>
+                            <span>
+                              Start:{' '}
+                              <strong className="font-mono text-slate-800">
+                                {tenant.subscriptionStartDate ? tenant.subscriptionStartDate.slice(0, 10) : '—'}
+                              </strong>
+                            </span>
+                            <span>
+                              Expiry:{' '}
+                              <strong className="font-mono text-slate-800">
+                                {tenant.subscriptionEndDate ? tenant.subscriptionEndDate.slice(0, 10) : '—'}
+                              </strong>
+                            </span>
+                            <span className="inline-flex items-center gap-1">
+                              Renewal:{' '}
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${renewalStatusBadgeClass(
+                                  sub.renewalStatus
+                                )}`}
+                              >
+                                {formatOnboardingLabel(sub.renewalStatus || sub.effectiveStatus)}
+                              </span>
                             </span>
                           </div>
 
@@ -1065,126 +1141,321 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
               </div>
             )}
 
-            {/* TAB 3: SUBSCRIPTION PLANS */}
+            {/* TAB 3: SUBSCRIPTION PLANS & CUSTOM QUOTATIONS */}
             {activeTab === 'PLANS' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between">
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <h2 className="text-lg font-black text-slate-900">SaaS Subscription Plans</h2>
+                    <h2 className="text-lg font-black text-slate-900">SaaS Subscription Plans & Quotations</h2>
                     <p className="text-xs text-slate-500">
-                      Configure pricing, billing cycles, user quotas, storage caps, grace windows, and module entitlements.
+                      Authoritative v2_2026 package catalog, Monthly/Yearly savings, GST pricing, and Custom Enterprise quotations.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setPlanModalData({
-                        name: '',
-                        code: '',
-                        description: '',
-                        billingCycle: 'CUSTOM',
-                        durationDays: 30,
-                        price: 4999,
-                        currency: 'INR',
-                        maxUsers: 15,
-                        maxStorageMb: 2048,
-                        gracePeriodDays: 7,
-                        enabledModules: [...ALL_MODULES],
-                        isActive: true,
-                        isCustom: true
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Add Custom Plan</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateQuoteModal(true)}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+                    >
+                      <FileText className="w-4 h-4" />
+                      <span>Create Custom Quote</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setPlanModalData({
+                          name: '',
+                          code: '',
+                          description: '',
+                          targetCustomer: '',
+                          billingCycle: 'CUSTOM',
+                          durationDays: 365,
+                          price: 0,
+                          monthlyPrice: null,
+                          yearlyPrice: null,
+                          annualSaving: null,
+                          currency: 'INR',
+                          maxUsers: 25,
+                          maxStorageMb: 10240,
+                          gracePeriodDays: 10,
+                          enabledModules: [...ALL_MODULES],
+                          isActive: true,
+                          isCustom: true
+                        })
+                      }
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>Add Custom Plan</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Migration Policy Notice */}
+                <div className="bg-amber-50/80 border border-amber-200 rounded-2xl px-4 py-3 text-xs text-amber-950 flex items-start gap-2.5">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                  <p>
+                    <strong className="font-bold">Migration Policy:</strong> {SUBSCRIPTION_MIGRATION_POLICY}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                  {plans.map((plan) => (
-                    <div
-                      key={plan.id}
-                      className="bg-white rounded-2xl p-5 border border-slate-200/80 shadow-2xs flex flex-col justify-between space-y-4"
-                    >
-                      <div className="space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                              {plan.billingCycle}
-                            </span>
-                            <h3 className="text-base font-black text-slate-900 mt-1.5">{plan.name}</h3>
-                            <p className="text-[11px] font-mono text-slate-400">{plan.code}</p>
+                  {plans.map((plan) => {
+                    const isCustomPlan = Boolean(plan.isCustom || plan.billingCycle === 'CUSTOM');
+                    const monthly = plan.monthlyPrice ?? (!isCustomPlan ? plan.price : null);
+                    const yearly = plan.yearlyPrice ?? null;
+                    const saving =
+                      plan.annualSaving ??
+                      (monthly && yearly ? computeAnnualSaving(monthly, yearly) : 0);
+                    return (
+                      <div
+                        key={plan.id}
+                        className={`bg-white rounded-2xl p-5 border shadow-2xs flex flex-col justify-between space-y-4 ${
+                          plan.isActive ? 'border-slate-200/80' : 'border-slate-200 bg-slate-50/70 opacity-85'
+                        }`}
+                      >
+                        <div className="space-y-3">
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
+                                    plan.isActive
+                                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                      : 'bg-slate-200 text-slate-600 border-slate-300'
+                                  }`}
+                                >
+                                  {plan.isActive ? 'Active' : 'Legacy (Inactive)'}
+                                </span>
+                                <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                  {isCustomPlan ? 'QUOTE ONLY' : plan.billingCycle}
+                                </span>
+                              </div>
+                              <h3 className="text-base font-black text-slate-900 mt-1.5">{plan.name}</h3>
+                              <p className="text-[11px] font-mono text-slate-400">{plan.code}</p>
+                            </div>
+                            <div className="text-right shrink-0">
+                              {isCustomPlan ? (
+                                <>
+                                  <p className="text-base font-black text-slate-950">Custom</p>
+                                  <p className="text-[10px] text-amber-700 font-semibold">Quotation Required</p>
+                                </>
+                              ) : yearly !== null && monthly !== null ? (
+                                <>
+                                  <p className="text-lg font-black text-slate-950">{formatInr(monthly, plan.currency)}<span className="text-[11px] font-semibold text-slate-500">/mo</span></p>
+                                  <p className="text-[11px] font-bold text-slate-700">{formatInr(yearly, plan.currency)}/yr</p>
+                                  {saving > 0 && (
+                                    <p className="text-[10px] font-bold text-emerald-700">Save {formatInr(saving, plan.currency)}/yr</p>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <p className="text-xl font-black text-slate-950">{formatInr(plan.price, plan.currency)}</p>
+                                  <p className="text-[11px] text-slate-500">{plan.durationDays} days</p>
+                                </>
+                              )}
+                            </div>
                           </div>
-                          <div className="text-right">
-                            <p className="text-xl font-black text-slate-950">{formatInr(plan.price, plan.currency)}</p>
-                            <p className="text-[11px] text-slate-500">{plan.durationDays} days</p>
+
+                          {plan.targetCustomer && (
+                            <p className="text-[11px] font-semibold text-indigo-700 bg-indigo-50/70 border border-indigo-100 rounded-lg px-2.5 py-1">
+                              {plan.targetCustomer}
+                            </p>
+                          )}
+
+                          <p className="text-xs text-slate-600">{plan.description}</p>
+
+                          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-[11px]">
+                            <div>
+                              <p className="text-slate-400 font-semibold">Users</p>
+                              <p className="font-black text-slate-900">{plan.maxUsers}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Storage</p>
+                              <p className="font-black text-slate-900">{plan.maxStorageMb} MB</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Grace</p>
+                              <p className="font-black text-slate-900">{plan.gracePeriodDays}d</p>
+                            </div>
+                          </div>
+
+                          <div>
+                            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
+                              Enabled Modules ({plan.enabledModules.length})
+                            </p>
+                            <div className="flex flex-wrap gap-1">
+                              {plan.enabledModules.map((mod) => (
+                                <span
+                                  key={mod}
+                                  className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold"
+                                >
+                                  {mod}
+                                </span>
+                              ))}
+                            </div>
                           </div>
                         </div>
 
-                        <p className="text-xs text-slate-600">{plan.description}</p>
-
-                        <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-[11px]">
-                          <div>
-                            <p className="text-slate-400 font-semibold">Users</p>
-                            <p className="font-black text-slate-900">{plan.maxUsers}</p>
-                          </div>
-                          <div>
-                            <p className="text-slate-400 font-semibold">Storage</p>
-                            <p className="font-black text-slate-900">{plan.maxStorageMb} MB</p>
-                          </div>
-                          <div>
-                            <p className="text-slate-400 font-semibold">Grace</p>
-                            <p className="font-black text-slate-900">{plan.gracePeriodDays}d</p>
-                          </div>
-                        </div>
-
-                        <div>
-                          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                            Enabled Modules ({plan.enabledModules.length})
-                          </p>
-                          <div className="flex flex-wrap gap-1">
-                            {plan.enabledModules.map((mod) => (
-                              <span
-                                key={mod}
-                                className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-semibold"
-                              >
-                                {mod}
-                              </span>
-                            ))}
-                          </div>
+                        <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+                          <button
+                            type="button"
+                            onClick={() => setPlanModalData(plan)}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Delete plan "${plan.name}"?`)) return;
+                              try {
+                                await apiClient.deleteSaasPlan(plan.id);
+                                notify(`Plan "${plan.name}" deleted.`);
+                                await loadAll(true);
+                              } catch (err: any) {
+                                notify(err.message || 'Cannot delete assigned plan.', 'error');
+                              }
+                            }}
+                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Delete</span>
+                          </button>
                         </div>
                       </div>
+                    );
+                  })}
+                </div>
 
-                      <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                        <button
-                          type="button"
-                          onClick={() => setPlanModalData(plan)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          <span>Edit</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            if (!window.confirm(`Delete plan "${plan.name}"?`)) return;
-                            try {
-                              await apiClient.deleteSaasPlan(plan.id);
-                              notify(`Plan "${plan.name}" deleted.`);
-                              await loadAll(true);
-                            } catch (err: any) {
-                              notify(err.message || 'Cannot delete assigned plan.', 'error');
-                            }
-                          }}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 text-xs font-bold cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Delete</span>
-                        </button>
-                      </div>
+                {/* Custom Enterprise Quotations Panel */}
+                <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
+                  <div className="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <h3 className="text-sm font-black text-slate-900">Custom Enterprise Quotations</h3>
+                      <p className="text-xs text-slate-500">
+                        Organizations can check out on Custom Enterprise only after a Super Admin approves a quotation with an agreed price.
+                      </p>
                     </div>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateQuoteModal(true)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Create Quote</span>
+                    </button>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-[11px] font-bold text-slate-500 uppercase border-b border-slate-200">
+                        <tr>
+                          <th className="py-3 px-4">Quote #</th>
+                          <th className="py-3 px-4">Organization</th>
+                          <th className="py-3 px-4">Term</th>
+                          <th className="py-3 px-4 text-right">Agreed Price</th>
+                          <th className="py-3 px-4 text-right">GST</th>
+                          <th className="py-3 px-4 text-right">Total Payable</th>
+                          <th className="py-3 px-4">Valid Until</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {customQuotes.length === 0 ? (
+                          <tr>
+                            <td colSpan={9} className="py-6 text-center text-slate-400">
+                              No Custom Enterprise quotations created yet.
+                            </td>
+                          </tr>
+                        ) : (
+                          customQuotes.map((q) => (
+                            <tr key={q.id} className="hover:bg-slate-50/70">
+                              <td className="py-3 px-4 font-mono font-bold text-slate-900">{q.quoteNumber}</td>
+                              <td className="py-3 px-4">
+                                <p className="font-semibold text-slate-800">{q.companyName || q.tenantId}</p>
+                                {q.subdomain && <p className="text-[10px] font-mono text-slate-400">/{q.subdomain}</p>}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600">
+                                {q.billingCycle} • {q.durationDays}d
+                                <p className="text-[10px] text-slate-400">
+                                  {q.maxUsers} users • {q.maxStorageMb} MB
+                                </p>
+                              </td>
+                              <td className="py-3 px-4 text-right font-semibold text-slate-800">
+                                {formatInrExact(q.agreedPrice)}
+                              </td>
+                              <td className="py-3 px-4 text-right text-slate-600">
+                                {formatInrExact(q.gstAmount)} ({q.gstRate}%)
+                              </td>
+                              <td className="py-3 px-4 text-right font-black text-slate-900">
+                                {formatInrExact(q.totalAmount)}
+                              </td>
+                              <td className="py-3 px-4 font-mono text-slate-500">
+                                {q.validUntil ? String(q.validUntil).slice(0, 10) : 'No expiry'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClass(
+                                    q.status
+                                  )}`}
+                                >
+                                  {q.status}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                                {(q.status === 'DRAFT' || q.status === 'SENT') && (
+                                  <button
+                                    type="button"
+                                    disabled={quoteBusyId === q.id}
+                                    onClick={async () => {
+                                      setQuoteBusyId(q.id);
+                                      try {
+                                        await apiClient.approveSaasCustomQuote(q.id);
+                                        notify(`Quotation ${q.quoteNumber} approved for checkout.`);
+                                        await loadAll(true);
+                                      } catch (err: any) {
+                                        notify(err.message || 'Failed to approve quotation.', 'error');
+                                      } finally {
+                                        setQuoteBusyId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold cursor-pointer"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
+                                {['DRAFT', 'SENT', 'APPROVED'].includes(q.status) && (
+                                  <button
+                                    type="button"
+                                    disabled={quoteBusyId === q.id}
+                                    onClick={async () => {
+                                      const reason = window.prompt(`Reason for rejecting ${q.quoteNumber}?`, '');
+                                      if (reason === null) return;
+                                      setQuoteBusyId(q.id);
+                                      try {
+                                        await apiClient.rejectSaasCustomQuote(q.id, reason);
+                                        notify(`Quotation ${q.quoteNumber} rejected.`);
+                                        await loadAll(true);
+                                      } catch (err: any) {
+                                        notify(err.message || 'Failed to reject quotation.', 'error');
+                                      } finally {
+                                        setQuoteBusyId(null);
+                                      }
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 disabled:opacity-50 text-rose-700 border border-rose-200 font-bold cursor-pointer"
+                                  >
+                                    Reject
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               </div>
             )}
@@ -1554,6 +1825,20 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
           onSaved={async () => {
             setPlanModalData(null);
             notify('Subscription plan saved.');
+            await loadAll(true);
+          }}
+          onError={(msg) => notify(msg, 'error')}
+        />
+      )}
+
+      {/* MODAL: Create Custom Enterprise Quotation */}
+      {showCreateQuoteModal && (
+        <CreateCustomQuoteModal
+          tenants={tenants}
+          onClose={() => setShowCreateQuoteModal(false)}
+          onCreated={async (msg) => {
+            setShowCreateQuoteModal(false);
+            notify(msg);
             await loadAll(true);
           }}
           onError={(msg) => notify(msg, 'error')}
@@ -1968,12 +2253,25 @@ const CreateTenantModal: React.FC<{
   const [adminPassword, setAdminPassword] = useState('');
   const [gstNumber, setGstNumber] = useState('');
   const [address, setAddress] = useState('');
-  const [planId, setPlanId] = useState(plans[1]?.id || plans[0]?.id || 'plan-monthly');
+  const activePlans = useMemo(() => plans.filter((p) => p.isActive), [plans]);
+  const defaultPlan = activePlans.find((p) => !p.isCustom) || activePlans[0] || plans[0];
+  const [planId, setPlanId] = useState(defaultPlan?.id || 'plan-starter');
+  const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [customPrice, setCustomPrice] = useState('');
   const [markPaid, setMarkPaid] = useState(true);
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [submitting, setSubmitting] = useState(false);
 
-  const selectedPlan = plans.find((p) => p.id === planId) || plans[0];
+  const selectedPlan = plans.find((p) => p.id === planId) || defaultPlan;
+  const isCustomSelected = Boolean(selectedPlan?.isCustom || selectedPlan?.billingCycle === 'CUSTOM');
+  const basePrice = isCustomSelected
+    ? (customPrice ? Number(customPrice) : 0)
+    : (selectedPlan ? resolvePlanBasePrice(selectedPlan, billingCycle) ?? 0 : 0);
+  const pricingPreview = computePricingBreakdown(basePrice, 18);
+  const annualSavingPreview =
+    !isCustomSelected && billingCycle === 'YEARLY' && selectedPlan
+      ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
+      : 0;
 
   const handleCompanyChange = (val: string) => {
     setCompanyName(val);
@@ -2013,6 +2311,10 @@ const CreateTenantModal: React.FC<{
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCustomSelected && (!customPrice || Number(customPrice) <= 0)) {
+      onError('Custom Enterprise requires an explicit positive agreed price.');
+      return;
+    }
     setSubmitting(true);
     try {
       const res = await apiClient.createSaasTenant({
@@ -2025,6 +2327,8 @@ const CreateTenantModal: React.FC<{
         gstNumber,
         address,
         planId,
+        billingCycle: isCustomSelected ? 'CUSTOM' : billingCycle,
+        customPrice: isCustomSelected ? Number(customPrice) : undefined,
         markPaid,
         paymentMode
       });
@@ -2174,13 +2478,47 @@ const CreateTenantModal: React.FC<{
               onChange={(e) => setPlanId(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
             >
-              {plans.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} — {formatInr(p.price, p.currency)} / {p.durationDays}d
-                </option>
-              ))}
+              {(activePlans.length ? activePlans : plans).map((p) => {
+                const isCust = Boolean(p.isCustom || p.billingCycle === 'CUSTOM');
+                const labelPrice = isCust
+                  ? 'Custom Quote'
+                  : `${formatInr(resolvePlanBasePrice(p, billingCycle) ?? p.price, p.currency)} / ${billingCycle === 'YEARLY' ? 'yr' : 'mo'}`;
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name} — {labelPrice}
+                  </option>
+                );
+              })}
             </select>
           </div>
+
+          {!isCustomSelected ? (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Billing Cycle *</label>
+              <select
+                value={billingCycle}
+                onChange={(e) => setBillingCycle(e.target.value === 'YEARLY' ? 'YEARLY' : 'MONTHLY')}
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+              >
+                <option value="MONTHLY">Monthly (30 days)</option>
+                <option value="YEARLY">Yearly (365 days)</option>
+              </select>
+            </div>
+          ) : (
+            <div>
+              <label className="block font-bold text-slate-700 mb-1">Agreed Custom Price (INR, excl. GST) *</label>
+              <input
+                type="number"
+                required
+                min={1}
+                step="0.01"
+                value={customPrice}
+                onChange={(e) => setCustomPrice(e.target.value)}
+                placeholder="Enter agreed contract price"
+                className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+              />
+            </div>
+          )}
         </div>
 
         <div className="text-xs">
@@ -2193,24 +2531,40 @@ const CreateTenantModal: React.FC<{
           />
         </div>
 
-        {selectedPlan && selectedPlan.price > 0 && (
-          <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
-              <input type="checkbox" checked={markPaid} onChange={(e) => setMarkPaid(e.target.checked)} />
-              <span>Mark Initial Invoice Paid ({formatInr(selectedPlan.price * 1.18)} incl. 18% GST)</span>
-            </label>
-            {markPaid && (
-              <select
-                value={paymentMode}
-                onChange={(e) => setPaymentMode(e.target.value)}
-                className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold"
-              >
-                <option value="UPI">UPI</option>
-                <option value="NEFT">NEFT / RTGS</option>
-                <option value="RAZORPAY">Razorpay / Card</option>
-                <option value="BANK_TRANSFER">Bank Transfer</option>
-              </select>
-            )}
+        {selectedPlan && pricingPreview.totalAmount > 0 && (
+          <div className="bg-slate-50 rounded-2xl p-3 border border-slate-200 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+              <span>
+                Base: <strong className="text-slate-900">{formatInrExact(pricingPreview.subtotal)}</strong> • GST (18%):{' '}
+                <strong className="text-slate-900">{formatInrExact(pricingPreview.gstAmount)}</strong>
+                {annualSavingPreview > 0 && (
+                  <span className="ml-2 text-emerald-700 font-bold">
+                    Annual Saving: {formatInrExact(annualSavingPreview)}
+                  </span>
+                )}
+              </span>
+              <span className="font-black text-slate-900">
+                Total: {formatInrExact(pricingPreview.totalAmount)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-slate-200">
+              <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input type="checkbox" checked={markPaid} onChange={(e) => setMarkPaid(e.target.checked)} />
+                <span>Mark Initial Invoice Paid ({formatInrExact(pricingPreview.totalAmount)})</span>
+              </label>
+              {markPaid && (
+                <select
+                  value={paymentMode}
+                  onChange={(e) => setPaymentMode(e.target.value)}
+                  className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg font-semibold"
+                >
+                  <option value="UPI">UPI</option>
+                  <option value="NEFT">NEFT / RTGS</option>
+                  <option value="RAZORPAY">Razorpay / Card</option>
+                  <option value="BANK_TRANSFER">Bank Transfer</option>
+                </select>
+              )}
+            </div>
           </div>
         )}
 
@@ -2486,7 +2840,15 @@ const ManageSubscriptionModal: React.FC<{
   onSaved: (msg: string) => void;
   onError: (msg: string) => void;
 }> = ({ tenant, plans, onClose, onSaved, onError }) => {
+  const initialCycleRaw = String(tenant.subscription?.billingCycle || tenant.selectedBillingCycle || 'MONTHLY').toUpperCase();
+  const initialCycle: 'MONTHLY' | 'YEARLY' | 'CUSTOM' =
+    initialCycleRaw === 'YEARLY' || initialCycleRaw === 'ANNUAL'
+      ? 'YEARLY'
+      : initialCycleRaw === 'CUSTOM'
+        ? 'CUSTOM'
+        : 'MONTHLY';
   const [planId, setPlanId] = useState(tenant.currentPlanId);
+  const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY' | 'CUSTOM'>(initialCycle);
   const [actionType, setActionType] = useState<'RENEWAL' | 'UPGRADE' | 'DOWNGRADE' | 'CUSTOM_OVERRIDE'>('RENEWAL');
   const [customDurationDays, setCustomDurationDays] = useState('');
   const [customPrice, setCustomPrice] = useState('');
@@ -2495,12 +2857,30 @@ const ManageSubscriptionModal: React.FC<{
   const [paymentMode, setPaymentMode] = useState('UPI');
   const [saving, setSaving] = useState(false);
 
+  const selectedPlan = plans.find((p) => p.id === planId) || plans[0];
+  const isCustomPlan = Boolean(selectedPlan?.isCustom || selectedPlan?.billingCycle === 'CUSTOM');
+  const resolvedBase = customPrice
+    ? Number(customPrice)
+    : selectedPlan && !isCustomPlan
+      ? resolvePlanBasePrice(selectedPlan, billingCycle === 'CUSTOM' ? 'MONTHLY' : billingCycle) ?? 0
+      : 0;
+  const breakdown = computePricingBreakdown(resolvedBase, 18);
+  const annualSaving =
+    !isCustomPlan && billingCycle === 'YEARLY' && selectedPlan && !customPrice
+      ? (selectedPlan.annualSaving ?? computeAnnualSaving(selectedPlan.monthlyPrice, selectedPlan.yearlyPrice))
+      : 0;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCustomPlan && (!customPrice || Number(customPrice) <= 0)) {
+      onError('Custom Enterprise requires an explicit agreed price.');
+      return;
+    }
     setSaving(true);
     try {
       await apiClient.changeSaasTenantSubscription(tenant.id, {
         planId,
+        billingCycle: isCustomPlan ? 'CUSTOM' : billingCycle,
         actionType,
         customDurationDays: customDurationDays ? Number(customDurationDays) : undefined,
         customPrice: customPrice ? Number(customPrice) : undefined,
@@ -2508,7 +2888,7 @@ const ManageSubscriptionModal: React.FC<{
         markPaid,
         paymentMode
       });
-      onSaved(`Subscription updated (${actionType}) for ${tenant.companyName}.`);
+      onSaved(`Subscription updated (${actionType} • ${isCustomPlan ? 'CUSTOM' : billingCycle}) for ${tenant.companyName}.`);
     } catch (err: any) {
       onError(err.message || 'Failed to update tenant subscription.');
     } finally {
@@ -2547,12 +2927,46 @@ const ManageSubscriptionModal: React.FC<{
               onChange={(e) => setPlanId(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
             >
-              {plans.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({formatInr(p.price, p.currency)})
-                </option>
-              ))}
+              {plans.map((p) => {
+                const isCust = Boolean(p.isCustom || p.billingCycle === 'CUSTOM');
+                const priceLabel = isCust
+                  ? 'Custom Quote'
+                  : formatInr(resolvePlanBasePrice(p, billingCycle === 'CUSTOM' ? 'MONTHLY' : billingCycle) ?? p.price, p.currency);
+                return (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({priceLabel}){p.isActive ? '' : ' [Legacy]'}
+                  </option>
+                );
+              })}
             </select>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Billing Cycle</label>
+            <select
+              value={isCustomPlan ? 'CUSTOM' : billingCycle}
+              disabled={isCustomPlan}
+              onChange={(e) => setBillingCycle(e.target.value as 'MONTHLY' | 'YEARLY' | 'CUSTOM')}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold disabled:opacity-60"
+            >
+              <option value="MONTHLY">Monthly (30 days)</option>
+              <option value="YEARLY">Yearly (365 days)</option>
+              <option value="CUSTOM">Custom Term</option>
+            </select>
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">
+              {isCustomPlan ? 'Agreed Custom Price (INR) *' : 'Custom Price Override (INR)'}
+            </label>
+            <input
+              type="number"
+              required={isCustomPlan}
+              min={isCustomPlan ? 1 : 0}
+              step="0.01"
+              value={customPrice}
+              onChange={(e) => setCustomPrice(e.target.value)}
+              placeholder={isCustomPlan ? 'Required for Custom Enterprise' : 'Default from plan'}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
           </div>
           <div>
             <label className="block font-bold text-slate-700 mb-1">Custom Duration (Days)</label>
@@ -2561,18 +2975,7 @@ const ManageSubscriptionModal: React.FC<{
               min={1}
               value={customDurationDays}
               onChange={(e) => setCustomDurationDays(e.target.value)}
-              placeholder="Default from plan"
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-            />
-          </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Custom Price Override (INR)</label>
-            <input
-              type="number"
-              min={0}
-              value={customPrice}
-              onChange={(e) => setCustomPrice(e.target.value)}
-              placeholder="Default from plan"
+              placeholder={billingCycle === 'YEARLY' ? 'Default: 365 days' : 'Default: 30 days'}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -2586,7 +2989,7 @@ const ManageSubscriptionModal: React.FC<{
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
-          <div>
+          <div className="sm:col-span-2">
             <label className="block font-bold text-slate-700 mb-1">Payment Mode</label>
             <select
               value={paymentMode}
@@ -2598,6 +3001,27 @@ const ManageSubscriptionModal: React.FC<{
               <option value="RAZORPAY">Razorpay / Card</option>
               <option value="BANK_TRANSFER">Bank Transfer</option>
             </select>
+          </div>
+        </div>
+
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1 text-[11px]">
+          <div className="flex justify-between">
+            <span className="text-slate-600">Base Price ({isCustomPlan ? 'CUSTOM' : billingCycle})</span>
+            <span className="font-bold text-slate-900">{formatInrExact(breakdown.subtotal)}</span>
+          </div>
+          {annualSaving > 0 && (
+            <div className="flex justify-between text-emerald-700 font-bold">
+              <span>Annual Saving vs Monthly</span>
+              <span>{formatInrExact(annualSaving)}</span>
+            </div>
+          )}
+          <div className="flex justify-between">
+            <span className="text-slate-600">GST ({breakdown.gstRate}%)</span>
+            <span className="font-bold text-slate-900">{formatInrExact(breakdown.gstAmount)}</span>
+          </div>
+          <div className="flex justify-between pt-1 border-t border-slate-200 text-xs font-black text-slate-950">
+            <span>Total Payable</span>
+            <span>{formatInrExact(breakdown.totalAmount)}</span>
           </div>
         </div>
 
@@ -2632,14 +3056,23 @@ const PlanEditorModal: React.FC<{
   const [name, setName] = useState(initialPlan.name || '');
   const [code, setCode] = useState(initialPlan.code || '');
   const [description, setDescription] = useState(initialPlan.description || '');
+  const [targetCustomer, setTargetCustomer] = useState(initialPlan.targetCustomer || '');
   const [billingCycle, setBillingCycle] = useState<BillingCycle>(initialPlan.billingCycle || 'MONTHLY');
   const [durationDays, setDurationDays] = useState(String(initialPlan.durationDays || 30));
-  const [price, setPrice] = useState(String(initialPlan.price ?? 4999));
+  const [monthlyPrice, setMonthlyPrice] = useState(
+    initialPlan.monthlyPrice !== null && initialPlan.monthlyPrice !== undefined ? String(initialPlan.monthlyPrice) : ''
+  );
+  const [yearlyPrice, setYearlyPrice] = useState(
+    initialPlan.yearlyPrice !== null && initialPlan.yearlyPrice !== undefined ? String(initialPlan.yearlyPrice) : ''
+  );
   const [maxUsers, setMaxUsers] = useState(String(initialPlan.maxUsers || 15));
   const [maxStorageMb, setMaxStorageMb] = useState(String(initialPlan.maxStorageMb || 2048));
   const [gracePeriodDays, setGracePeriodDays] = useState(String(initialPlan.gracePeriodDays ?? 7));
   const [enabledModules, setEnabledModules] = useState<string[]>(initialPlan.enabledModules || [...ALL_MODULES]);
   const [saving, setSaving] = useState(false);
+
+  const isCustomPlan = billingCycle === 'CUSTOM';
+  const computedSaving = !isCustomPlan ? computeAnnualSaving(Number(monthlyPrice || 0), Number(yearlyPrice || 0)) : 0;
 
   const toggleModule = (mod: string) => {
     setEnabledModules((prev) => (prev.includes(mod) ? prev.filter((m) => m !== mod) : [...prev, mod]));
@@ -2649,19 +3082,26 @@ const PlanEditorModal: React.FC<{
     e.preventDefault();
     setSaving(true);
     try {
+      const mVal = !isCustomPlan && monthlyPrice ? Number(monthlyPrice) : null;
+      const yVal = !isCustomPlan && yearlyPrice ? Number(yearlyPrice) : null;
       await apiClient.saveSaasPlan({
         id: initialPlan.id,
         name,
         code,
         description,
+        targetCustomer,
         billingCycle,
         durationDays: Number(durationDays || 30),
-        price: Number(price || 0),
+        price: isCustomPlan ? 0 : (mVal ?? Number(initialPlan.price || 0)),
+        monthlyPrice: mVal,
+        yearlyPrice: yVal,
+        annualSaving: isCustomPlan ? null : computeAnnualSaving(mVal, yVal),
         maxUsers: Number(maxUsers || 10),
         maxStorageMb: Number(maxStorageMb || 1024),
         gracePeriodDays: Number(gracePeriodDays ?? 7),
         enabledModules,
-        isCustom: billingCycle === 'CUSTOM'
+        isCustom: isCustomPlan,
+        requiresQuote: isCustomPlan
       });
       onSaved();
     } catch (err: any) {
@@ -2708,24 +3148,51 @@ const PlanEditorModal: React.FC<{
               onChange={(e) => setBillingCycle(e.target.value as BillingCycle)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
             >
-              <option value="TRIAL">TRIAL</option>
               <option value="MONTHLY">MONTHLY</option>
+              <option value="YEARLY">YEARLY</option>
+              <option value="CUSTOM">CUSTOM (Quote Only)</option>
+              <option value="TRIAL">TRIAL</option>
               <option value="QUARTERLY">QUARTERLY</option>
               <option value="HALF_YEARLY">HALF_YEARLY</option>
               <option value="ANNUAL">ANNUAL</option>
-              <option value="CUSTOM">CUSTOM</option>
             </select>
           </div>
-          <div>
-            <label className="block font-bold text-slate-700 mb-1">Price (INR)</label>
-            <input
-              type="number"
-              min={0}
-              value={price}
-              onChange={(e) => setPrice(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
-            />
-          </div>
+          {isCustomPlan ? (
+            <div className="sm:col-span-3 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-amber-900 font-semibold">
+              Custom Enterprise uses per-organization approved quotations. Default prices are disabled so no arbitrary price can be charged.
+            </div>
+          ) : (
+            <>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Monthly Price (INR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={monthlyPrice}
+                  onChange={(e) => setMonthlyPrice(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Yearly Price (INR)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={yearlyPrice}
+                  onChange={(e) => setYearlyPrice(e.target.value)}
+                  className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Annual Saving (Auto)</label>
+                <div className="w-full px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl font-bold text-emerald-800">
+                  {formatInrExact(computedSaving)}
+                </div>
+              </div>
+            </>
+          )}
           <div>
             <label className="block font-bold text-slate-700 mb-1">Duration (Days)</label>
             <input
@@ -2756,13 +3223,22 @@ const PlanEditorModal: React.FC<{
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
-          <div className="sm:col-span-2">
+          <div>
             <label className="block font-bold text-slate-700 mb-1">Storage Limit (MB)</label>
             <input
               type="number"
               min={50}
               value={maxStorageMb}
               onChange={(e) => setMaxStorageMb(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div className="sm:col-span-2">
+            <label className="block font-bold text-slate-700 mb-1">Target Customer</label>
+            <input
+              value={targetCustomer}
+              onChange={(e) => setTargetCustomer(e.target.value)}
+              placeholder="e.g. Growing EPC; 5–10 employees"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -3006,6 +3482,228 @@ const SupportTicketModal: React.FC<{
             className="px-5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer"
           >
             {saving ? 'Updating...' : 'Update Ticket'}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+};
+
+const CreateCustomQuoteModal: React.FC<{
+  tenants: TenantRecord[];
+  onClose: () => void;
+  onCreated: (msg: string) => void;
+  onError: (msg: string) => void;
+}> = ({ tenants, onClose, onCreated, onError }) => {
+  const [tenantId, setTenantId] = useState(tenants[0]?.id || '');
+  const [agreedPrice, setAgreedPrice] = useState('');
+  const [billingCycle, setBillingCycle] = useState<'CUSTOM' | 'YEARLY' | 'MONTHLY'>('YEARLY');
+  const [durationDays, setDurationDays] = useState('365');
+  const [maxUsers, setMaxUsers] = useState('150');
+  const [maxStorageMb, setMaxStorageMb] = useState('102400');
+  const [gracePeriodDays, setGracePeriodDays] = useState('15');
+  const [validUntil, setValidUntil] = useState(() => {
+    const d = new Date(Date.now() + 30 * 86400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const [notes, setNotes] = useState('');
+  const [approveImmediately, setApproveImmediately] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const preview = computePricingBreakdown(Number(agreedPrice || 0), 18);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const numericPrice = Number(agreedPrice || 0);
+    if (!tenantId) {
+      onError('Select an organization for this quotation.');
+      return;
+    }
+    if (!Number.isFinite(numericPrice) || numericPrice <= 0) {
+      onError('Agreed price must be a positive INR amount.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const res = await apiClient.createSaasCustomQuote({
+        tenantId,
+        agreedPrice: numericPrice,
+        billingCycle,
+        durationDays: Number(durationDays || 365),
+        maxUsers: Number(maxUsers || 150),
+        maxStorageMb: Number(maxStorageMb || 102400),
+        gracePeriodDays: Number(gracePeriodDays || 15),
+        validUntil: validUntil || null,
+        notes,
+        approveImmediately
+      });
+      onCreated(res.message || 'Custom Enterprise quotation created.');
+    } catch (err: any) {
+      onError(err.message || 'Failed to create Custom Enterprise quotation.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto">
+      <form onSubmit={handleSubmit} className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl space-y-4 text-xs my-6">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+          <h3 className="text-base font-black text-slate-900">Create Custom Enterprise Quotation</h3>
+          <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="sm:col-span-2">
+            <label className="block font-bold text-slate-700 mb-1">Organization *</label>
+            <select
+              required
+              value={tenantId}
+              onChange={(e) => setTenantId(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+            >
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.companyName} (/{t.subdomain})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Agreed Base Price (INR, excl. GST) *</label>
+            <input
+              type="number"
+              required
+              min={1}
+              step="0.01"
+              value={agreedPrice}
+              onChange={(e) => setAgreedPrice(e.target.value)}
+              placeholder="e.g. 125000"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-bold"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Billing Cycle</label>
+            <select
+              value={billingCycle}
+              onChange={(e) => {
+                const next = e.target.value as 'CUSTOM' | 'YEARLY' | 'MONTHLY';
+                setBillingCycle(next);
+                if (next === 'MONTHLY') setDurationDays('30');
+                if (next === 'YEARLY') setDurationDays('365');
+              }}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-semibold"
+            >
+              <option value="YEARLY">Yearly (365d)</option>
+              <option value="MONTHLY">Monthly (30d)</option>
+              <option value="CUSTOM">Custom Term</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Contract Duration (Days)</label>
+            <input
+              type="number"
+              min={1}
+              value={durationDays}
+              onChange={(e) => setDurationDays(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Valid Until</label>
+            <input
+              type="date"
+              value={validUntil}
+              onChange={(e) => setValidUntil(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Users</label>
+            <input
+              type="number"
+              min={1}
+              value={maxUsers}
+              onChange={(e) => setMaxUsers(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Storage Limit (MB)</label>
+            <input
+              type="number"
+              min={50}
+              value={maxStorageMb}
+              onChange={(e) => setMaxStorageMb(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Grace Period (Days)</label>
+            <input
+              type="number"
+              min={0}
+              value={gracePeriodDays}
+              onChange={(e) => setGracePeriodDays(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">Commercial Terms / Notes</label>
+          <textarea
+            rows={2}
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder="Custom SLA, onboarding deliverables, branch scope..."
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+          />
+        </div>
+
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 space-y-1 text-[11px]">
+          <div className="flex justify-between">
+            <span className="text-slate-600">Agreed Base Price</span>
+            <span className="font-bold text-slate-900">{formatInrExact(preview.subtotal)}</span>
+          </div>
+          <div className="flex justify-between">
+            <span className="text-slate-600">GST ({preview.gstRate}%)</span>
+            <span className="font-bold text-slate-900">{formatInrExact(preview.gstAmount)}</span>
+          </div>
+          <div className="flex justify-between pt-1 border-t border-slate-200 text-xs font-black text-slate-950">
+            <span>Total Payable ({preview.totalAmountSubunits} paise)</span>
+            <span>{formatInrExact(preview.totalAmount)}</span>
+          </div>
+        </div>
+
+        <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={approveImmediately}
+            onChange={(e) => setApproveImmediately(e.target.checked)}
+          />
+          <span>Approve immediately so the organization can proceed to Razorpay checkout</span>
+        </label>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl bg-slate-100 font-bold cursor-pointer">
+            Cancel
+          </button>
+          <button
+            type="submit"
+            disabled={saving || !tenantId}
+            className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold cursor-pointer disabled:opacity-50"
+          >
+            {saving ? 'Saving...' : 'Create Quotation'}
           </button>
         </div>
       </form>
