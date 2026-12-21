@@ -313,7 +313,7 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">Popular</span>
                       )}
                     </div>
-                    <p className="text-[10px] text-slate-400 min-h-[26px]">{plan.targetCustomer}</p>
+                    <p className="text-[10px] text-slate-400 min-h-[28px]">{plan.description || plan.targetCustomer}</p>
                     <div className="mt-2 pt-2 border-t border-slate-800">
                       {plan.isCustom || breakdown === null ? (
                         <>
@@ -347,6 +347,25 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
                         </>
                       )}
                     </div>
+                    {!plan.isCustom && (
+                      <div className="mt-2 pt-2 border-t border-slate-800/80 space-y-1 text-[10px] text-slate-300">
+                        <p className="font-semibold text-slate-200">
+                          {plan.maxUsers} users • {(plan.maxStorageMb / 1024).toFixed(0)} GB storage
+                        </p>
+                        <p className="text-slate-400">
+                          {plan.maxActiveProjects.toLocaleString('en-IN')} active projects • {plan.maxLeads.toLocaleString('en-IN')} leads
+                        </p>
+                        {plan.maxBranches ? (
+                          <p className="text-slate-400">Up to {plan.maxBranches} branches (if enabled)</p>
+                        ) : null}
+                        {plan.restrictions && plan.restrictions.length > 0 && (
+                          <p className="text-[9px] text-rose-300/90 leading-snug pt-0.5">
+                            Limit: {plan.restrictions[0]}
+                            {plan.restrictions.length > 1 ? ` (+${plan.restrictions.length - 1})` : ''}
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
               );

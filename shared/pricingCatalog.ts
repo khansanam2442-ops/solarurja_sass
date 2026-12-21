@@ -19,30 +19,65 @@ export interface OfficialPlanDefinition {
   durationDays: number;
   maxUsers: number;
   maxStorageMb: number;
+  maxActiveProjects: number;
+  maxLeads: number;
+  maxBranches: number | null;
   gracePeriodDays: number;
   sortOrder: number;
   isCustom: boolean;
   requiresQuote: boolean;
   enabledModules: string[];
   features: string[];
+  restrictions: string[];
 }
 
-const CORE_SOLAR_MODULES = [
+export const BRANCH_MANAGEMENT_SUPPORTED = false;
+
+export const OFFICIAL_MODULE_LABELS: Record<string, string> = {
+  dashboard: 'Dashboard',
+  crm: 'CRM & Lead Management',
+  projects: 'Project Management',
+  survey: 'Site Survey',
+  live_tracking: 'Live GPS Tracking',
+  inventory: 'Inventory & Purchase',
+  finance: 'Finance & Payment Management',
+  hrms: 'HRMS, Attendance & Payroll',
+  service: 'Service Management',
+  amc: 'AMC Management',
+  reports: 'Standard Reports',
+  advanced_reports: 'Advanced Reports & Analytics',
+  users: 'User Management',
+  settings: 'Settings & Role Permissions',
+  customer_portal: 'Customer Portal',
+  data_export: 'Data Export'
+};
+
+const STARTER_MODULES = [
+  'dashboard',
+  'crm',
+  'projects',
+  'survey',
+  'service',
+  'reports',
+  'users',
+  'settings'
+];
+
+const GROWTH_MODULES = [
   'dashboard',
   'crm',
   'projects',
   'survey',
   'inventory',
   'finance',
-  'hrms',
   'service',
+  'customer_portal',
   'reports',
   'users',
-  'settings',
-  'customer_portal'
+  'settings'
 ];
 
-const ALL_SOLAR_MODULES = [
+const PROFESSIONAL_MODULES = [
   'dashboard',
   'crm',
   'projects',
@@ -52,24 +87,46 @@ const ALL_SOLAR_MODULES = [
   'finance',
   'hrms',
   'service',
+  'amc',
+  'customer_portal',
   'reports',
+  'advanced_reports',
+  'users',
+  'settings'
+];
+
+const ENTERPRISE_MODULES = [
+  'dashboard',
+  'crm',
+  'projects',
+  'survey',
+  'live_tracking',
+  'inventory',
+  'finance',
+  'hrms',
+  'service',
+  'amc',
+  'customer_portal',
+  'reports',
+  'advanced_reports',
   'users',
   'settings',
-  'customer_portal'
+  'data_export'
 ];
 
 /**
  * Authoritative official SaaS pricing catalog for Solar Urja ERP.
- * All checkout totals and Razorpay order amounts are computed strictly on the
- * Node.js backend from MySQL plan records seeded from this catalog.
+ * All checkout totals, Razorpay order amounts, module permissions, and usage
+ * quotas are enforced strictly on the Node.js backend from MySQL plan records
+ * seeded from this catalog.
  */
 export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
   {
     id: 'plan-starter',
     code: 'STARTER',
     name: 'Starter',
-    description: 'Essential Solar EPC CRM, quotations, project tracking, and GST billing for small installer teams.',
-    targetCustomer: 'Small installers; 1–3 employees',
+    description: 'Small solar installers starting digital operations.',
+    targetCustomer: 'Small solar installers starting digital operations',
     monthlyPrice: 999,
     yearlyPrice: 9999,
     annualSaving: 1989,
@@ -77,26 +134,40 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     defaultBillingCycle: 'MONTHLY',
     durationDays: 30,
     maxUsers: 3,
-    maxStorageMb: 1024,
+    maxStorageMb: 2048,
+    maxActiveProjects: 25,
+    maxLeads: 500,
+    maxBranches: null,
     gracePeriodDays: 7,
     sortOrder: 1,
     isCustom: false,
     requiresQuote: false,
-    enabledModules: [...CORE_SOLAR_MODULES],
+    enabledModules: [...STARTER_MODULES],
     features: [
-      'Up to 3 team users',
-      '1 GB document storage',
-      'CRM, Leads, Quotations & Projects',
-      'Site Survey, Inventory & GST Billing',
-      '7-day renewal grace window'
+      'Dashboard',
+      'CRM and lead management',
+      'Customer management',
+      'Basic project management',
+      'Site survey',
+      'Basic reports',
+      'Basic service features only',
+      'Users and settings'
+    ],
+    restrictions: [
+      'No live tracking',
+      'No inventory or purchase management',
+      'No finance or payment management',
+      'No HRMS or payroll',
+      'No customer portal',
+      'Basic service features only (no AMC)'
     ]
   },
   {
     id: 'plan-growth',
     code: 'GROWTH',
     name: 'Growth',
-    description: 'Full operational ERP with live field tracking, BOM, HRMS, and service desk for growing EPCs.',
-    targetCustomer: 'Growing EPC; 5–10 employees',
+    description: 'Growing EPC companies managing multiple installations.',
+    targetCustomer: 'Growing EPC companies managing multiple installations',
     monthlyPrice: 1999,
     yearlyPrice: 19999,
     annualSaving: 3989,
@@ -105,25 +176,37 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     durationDays: 30,
     maxUsers: 10,
     maxStorageMb: 5120,
+    maxActiveProjects: 100,
+    maxLeads: 2500,
+    maxBranches: null,
     gracePeriodDays: 7,
     sortOrder: 2,
     isCustom: false,
     requiresQuote: false,
-    enabledModules: [...ALL_SOLAR_MODULES],
+    enabledModules: [...GROWTH_MODULES],
     features: [
-      'Up to 10 team users',
-      '5 GB document storage',
-      'Live GPS field workforce tracking',
-      'Full Accounting, GST, HRMS & AMC Desk',
-      '7-day renewal grace window'
+      'Everything in Starter',
+      'Full CRM and project management',
+      'Site survey',
+      'Inventory and purchase management',
+      'Finance and payment management',
+      'Service management',
+      'Customer portal',
+      'Standard reports'
+    ],
+    restrictions: [
+      'No live tracking',
+      'No advanced HRMS or payroll',
+      'No multi-branch administration',
+      'No advanced analytics or AMC'
     ]
   },
   {
     id: 'plan-professional',
     code: 'PROFESSIONAL',
     name: 'Professional',
-    description: 'High-capacity Solar EPC platform with multi-warehouse control, analytics, and priority support.',
-    targetCustomer: 'Established EPC; 10–25 employees',
+    description: 'Established EPC companies with multiple installation teams.',
+    targetCustomer: 'Established EPC companies with multiple installation teams',
     monthlyPrice: 3999,
     yearlyPrice: 39999,
     annualSaving: 7989,
@@ -132,25 +215,38 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     durationDays: 30,
     maxUsers: 25,
     maxStorageMb: 15360,
+    maxActiveProjects: 500,
+    maxLeads: 10000,
+    maxBranches: 2,
     gracePeriodDays: 10,
     sortOrder: 3,
     isCustom: false,
     requiresQuote: false,
-    enabledModules: [...ALL_SOLAR_MODULES],
+    enabledModules: [...PROFESSIONAL_MODULES],
     features: [
-      'Up to 25 team users',
-      '15 GB document storage',
-      'Multi-warehouse BOM & procurement',
-      'Advanced MIS reports & customer portal',
-      '10-day renewal grace window'
+      'Everything in Growth',
+      'Live tracking',
+      'Advanced project management',
+      'Advanced inventory',
+      'Complete finance',
+      'HRMS and attendance',
+      'Service and AMC management',
+      'Advanced reports and analytics',
+      'Role-based permissions',
+      'Priority support'
+    ],
+    restrictions: [
+      'No custom integrations',
+      'No white-label branding',
+      'Up to 2 branches only if multi-branch functionality exists'
     ]
   },
   {
     id: 'plan-enterprise',
     code: 'ENTERPRISE',
     name: 'Enterprise',
-    description: 'Maximum standard capacity for large multi-branch EPC organizations running end-to-end solar ops.',
-    targetCustomer: 'Large EPC; 25–100 employees',
+    description: 'Large EPC businesses, distributors and multi-location companies.',
+    targetCustomer: 'Large EPC businesses, distributors and multi-location companies',
     monthlyPrice: 7999,
     yearlyPrice: 79999,
     annualSaving: 15989,
@@ -159,17 +255,28 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     durationDays: 30,
     maxUsers: 100,
     maxStorageMb: 51200,
+    maxActiveProjects: 2000,
+    maxLeads: 50000,
+    maxBranches: 10,
     gracePeriodDays: 14,
     sortOrder: 4,
     isCustom: false,
     requiresQuote: false,
-    enabledModules: [...ALL_SOLAR_MODULES],
+    enabledModules: [...ENTERPRISE_MODULES],
     features: [
-      'Up to 100 team users',
-      '50 GB document storage',
-      'All 13 Solar EPC & Accounting modules',
-      'Priority onboarding & support SLA',
-      '14-day renewal grace window'
+      'All Professional features',
+      'All available modules',
+      'Advanced finance and reporting',
+      'Advanced HRMS',
+      'Multi-branch management (where implemented)',
+      'Custom roles and permissions',
+      'Data export',
+      'Assisted onboarding',
+      'Priority support'
+    ],
+    restrictions: [
+      'Custom API and external integrations quoted separately',
+      'Up to 10 branches only if multi-branch functionality exists'
     ]
   },
   {
@@ -186,17 +293,24 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     durationDays: 365,
     maxUsers: 250,
     maxStorageMb: 102400,
+    maxActiveProjects: 5000,
+    maxLeads: 100000,
+    maxBranches: 25,
     gracePeriodDays: 15,
     sortOrder: 5,
     isCustom: true,
     requiresQuote: true,
-    enabledModules: [...ALL_SOLAR_MODULES],
+    enabledModules: [...ENTERPRISE_MODULES],
     features: [
-      'Custom user & storage quotas',
+      'Custom user, project, lead & storage quotas',
       'Custom contract duration & SLA',
       'Agreed pricing via approved quotation',
       'Custom enabled module bundle',
       'Dedicated onboarding specialist'
+    ],
+    restrictions: [
+      'Pricing and terms finalized via Super Admin quotation',
+      'Custom API & external integrations scoped per agreement'
     ]
   }
 ] as const;

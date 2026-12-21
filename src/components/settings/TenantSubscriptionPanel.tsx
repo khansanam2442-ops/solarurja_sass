@@ -19,6 +19,7 @@ import {
   MODULE_LABELS,
   SaasInvoice,
   SaasSupportTicket,
+  SubscriptionPlan,
   TenantRecord,
   TenantUsageStats
 } from '../saas/SaasTypes';
@@ -42,8 +43,11 @@ export const TenantSubscriptionPanel: React.FC = () => {
     storageUsedMb: 0,
     customersCount: 0,
     projectsCount: 0,
+    activeProjectsCount: 0,
+    leadsCount: 0,
     invoicesCount: 0
   });
+  const [availablePlans, setAvailablePlans] = useState<SubscriptionPlan[]>([]);
   const [invoices, setInvoices] = useState<SaasInvoice[]>([]);
   const [tickets, setTickets] = useState<SaasSupportTicket[]>([]);
   const [viewingInvoice, setViewingInvoice] = useState<SaasInvoice | null>(null);
@@ -64,8 +68,9 @@ export const TenantSubscriptionPanel: React.FC = () => {
       ]);
       setTenant(subData.tenant);
       setSubscription(subData.subscription);
-      setUsage(subData.usage || { usersCount: 0, storageUsedMb: 0, customersCount: 0, projectsCount: 0, invoicesCount: 0 });
+      setUsage(subData.usage || { usersCount: 0, storageUsedMb: 0, customersCount: 0, projectsCount: 0, activeProjectsCount: 0, leadsCount: 0, invoicesCount: 0 });
       setInvoices(subData.invoices || []);
+      setAvailablePlans(subData.availablePlans || []);
       setTickets(ticketList || []);
     } catch (err: any) {
       setMessage(err.message || 'Unable to load subscription telemetry.');
@@ -77,6 +82,18 @@ export const TenantSubscriptionPanel: React.FC = () => {
   useEffect(() => {
     void loadData();
   }, []);
+
+  const handleRequestUpgrade = (plan: SubscriptionPlan) => {
+    setCategory('BILLING');
+    setPriority('HIGH');
+    setSubject(`Upgrade request: ${subscription?.planName || 'Current Plan'} → ${plan.name}`);
+    setDescription(
+      plan.isCustom
+        ? `Please send us a Custom Enterprise quotation for workspace /${tenant?.subdomain || 'default'}.`
+        : `Please upgrade workspace /${tenant?.subdomain || 'default'} from ${subscription?.planName || 'current plan'} to ${plan.name} (₹${plan.monthlyPrice ?? plan.price}/month or ₹${plan.yearlyPrice ?? '—'}/year).`
+    );
+    setMessage(`Upgrade request for ${plan.name} pre-filled below. Submit the ticket to notify our SaaS Desk.`);
+  };
 
   const handleSubmitTicket = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -111,8 +128,15 @@ export const TenantSubscriptionPanel: React.FC = () => {
 
   const maxUsers = subscription?.limits?.maxUsers || 1;
   const maxStorageMb = subscription?.limits?.maxStorageMb || 1;
+  const maxActiveProjects = subscription?.limits?.maxActiveProjects || 25;
+  const maxLeads = subscription?.limits?.maxLeads || 500;
+  const activeProjectsCount = usage.activeProjectsCount ?? usage.projectsCount ?? 0;
+  const leadsCount = usage.leadsCount ?? 0;
   const userPct = Math.min(100, Math.round((usage.usersCount / Math.max(1, maxUsers)) * 100));
   const storagePct = Math.min(100, Math.round((usage.storageUsedMb / Math.max(1, maxStorageMb)) * 100));
+  const projectPct = Math.min(100, Math.round((activeProjectsCount / Math.max(1, maxActiveProjects)) * 100));
+  const leadPct = Math.min(100, Math.round((leadsCount / Math.max(1, maxLeads)) * 100));
+  const upgradeOptions = availablePlans.filter((p) => p.isActive && p.id !== subscription?.planId);
 
   return (
     <div className="space-y-6">
@@ -164,11 +188,11 @@ export const TenantSubscriptionPanel: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
             <div className="flex items-center justify-between font-bold text-slate-700">
               <span className="flex items-center gap-1.5">
-                <Users className="w-4 h-4 text-indigo-600" /> Team Users Quota
+                <Users className="w-4 h-4 text-indigo-600" /> Team Users
               </span>
               <span>
                 {usage.usersCount} / {maxUsers}
@@ -177,13 +201,13 @@ export const TenantSubscriptionPanel: React.FC = () => {
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
               <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${userPct}%` }} />
             </div>
-            <p className="text-[11px] text-slate-500 mt-1.5">{userPct}% of licensed user seats utilized</p>
+            <p className="text-[11px] text-slate-500 mt-1.5">{userPct}% of licensed seats used</p>
           </div>
 
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
             <div className="flex items-center justify-between font-bold text-slate-700">
               <span className="flex items-center gap-1.5">
-                <HardDrive className="w-4 h-4 text-amber-600" /> Document Storage
+                <HardDrive className="w-4 h-4 text-amber-600" /> Storage
               </span>
               <span>
                 {usage.storageUsedMb.toFixed(1)} / {maxStorageMb} MB
@@ -192,36 +216,137 @@ export const TenantSubscriptionPanel: React.FC = () => {
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
               <div className="h-full bg-amber-500 rounded-full" style={{ width: `${storagePct}%` }} />
             </div>
-            <p className="text-[11px] text-slate-500 mt-1.5">{storagePct}% of cloud storage quota used</p>
+            <p className="text-[11px] text-slate-500 mt-1.5">{storagePct}% of {(maxStorageMb / 1024).toFixed(0)} GB quota used</p>
           </div>
 
-          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70 flex flex-col justify-between">
-            <p className="font-bold text-slate-700 flex items-center gap-1.5">
-              <ShieldCheck className="w-4 h-4 text-emerald-600" /> Active Workspace Records
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            <div className="flex items-center justify-between font-bold text-slate-700">
+              <span className="flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600" /> Active Projects
+              </span>
+              <span>
+                {activeProjectsCount} / {maxActiveProjects.toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${projectPct}%` }} />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {usage.projectsCount} total • {usage.customersCount} customers
             </p>
-            <div className="flex items-center justify-between pt-2 text-slate-600">
-              <span>Customers: <strong className="text-slate-900">{usage.customersCount}</strong></span>
-              <span>Projects: <strong className="text-slate-900">{usage.projectsCount}</strong></span>
-              <span>Invoices: <strong className="text-slate-900">{usage.invoicesCount}</strong></span>
+          </div>
+
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            <div className="flex items-center justify-between font-bold text-slate-700">
+              <span className="flex items-center gap-1.5">
+                <FileText className="w-4 h-4 text-sky-600" /> CRM Leads
+              </span>
+              <span>
+                {leadsCount.toLocaleString('en-IN')} / {maxLeads.toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div className="h-full bg-sky-500 rounded-full" style={{ width: `${leadPct}%` }} />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">{leadPct}% of lead quota used</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
+              Modules Unlocked on Your Plan
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {(subscription?.limits?.enabledModules || []).map((mod) => (
+                <span
+                  key={mod}
+                  className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
+                >
+                  {MODULE_LABELS[mod] || mod}
+                </span>
+              ))}
             </div>
           </div>
+
+          {Array.isArray(subscription?.restrictions) && subscription.restrictions.length > 0 && (
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-wider text-rose-500 mb-2">
+                Plan Restrictions
+              </p>
+              <ul className="space-y-1 text-xs text-slate-600 bg-rose-50/50 border border-rose-100 rounded-xl p-3">
+                {subscription.restrictions.map((r, i) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <span className="text-rose-500 font-bold">•</span>
+                    <span>{r}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2">
-            Modules Unlocked on Your Plan
-          </p>
-          <div className="flex flex-wrap gap-1.5">
-            {(subscription?.limits?.enabledModules || []).map((mod) => (
-              <span
-                key={mod}
-                className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-bold"
-              >
-                {MODULE_LABELS[mod] || mod}
-              </span>
-            ))}
+        {upgradeOptions.length > 0 && (
+          <div className="pt-4 border-t border-slate-100 space-y-3">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Upgrade & Plan Options
+            </p>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {upgradeOptions.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 flex flex-col justify-between gap-3 text-xs"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <h4 className="font-black text-slate-900">{plan.name}</h4>
+                      {plan.isCustom ? (
+                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-100 px-2 py-0.5 rounded-full">
+                          Quote
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="text-[11px] text-slate-500">{plan.description}</p>
+                    {plan.isCustom ? (
+                      <p className="text-sm font-black text-indigo-900">Contact Sales</p>
+                    ) : (
+                      <p className="text-sm font-black text-slate-900">
+                        {formatInr(plan.monthlyPrice ?? plan.price, plan.currency)}/mo
+                        {plan.yearlyPrice ? (
+                          <span className="block text-[10px] font-semibold text-emerald-700">
+                            or {formatInr(plan.yearlyPrice, plan.currency)}/yr
+                          </span>
+                        ) : null}
+                      </p>
+                    )}
+                    <p className="text-[10px] font-semibold text-slate-600 pt-1">
+                      {plan.maxUsers} users • {(plan.maxStorageMb / 1024).toFixed(0)} GB •{' '}
+                      {(plan.maxActiveProjects ?? 25).toLocaleString('en-IN')} active projects •{' '}
+                      {(plan.maxLeads ?? 500).toLocaleString('en-IN')} leads
+                    </p>
+                    {!plan.isCustom && plan.maxBranches ? (
+                      <p className="text-[10px] text-indigo-700">
+                        Up to {plan.maxBranches} branches (if enabled)
+                      </p>
+                    ) : null}
+                    {Array.isArray(plan.restrictions) && plan.restrictions.length > 0 && (
+                      <p className="text-[10px] text-slate-500">
+                        Restrictions: {plan.restrictions.join(', ')}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRequestUpgrade(plan)}
+                    className="w-full py-2 px-3 rounded-xl bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    {plan.isCustom ? 'Request Custom Quote' : `Request ${plan.name}`}
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Invoices */}

@@ -135,7 +135,8 @@ function mapFrontendModuleToPlanModule(moduleName: string): string | null {
   if (moduleName === 'site_survey') return 'survey';
   if (moduleName === 'users') return 'users';
   if (moduleName === 'settings' || moduleName === 'roles') return 'settings';
-  if (moduleName === 'service' || moduleName === 'amc' || moduleName === 'service_request') return 'service';
+  if (moduleName === 'amc') return 'amc';
+  if (moduleName === 'service' || moduleName === 'service_request') return 'service';
   if (moduleName === 'reports' || moduleName.startsWith('reports_')) return 'reports';
   if (moduleName === 'customer_portal' || moduleName === 'my_project' || moduleName === 'my_documents' || moduleName === 'my_payments') {
     return 'customer_portal';

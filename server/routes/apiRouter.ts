@@ -40,6 +40,8 @@ import {
   assertActiveTenantSubscription,
   assertTenantStorageLimit,
   assertValidTenantPortal,
+  enforceTenantLeadLimit,
+  enforceTenantProjectLimit,
   enforceTenantUserLimit,
   extractTenantToken,
   extractTenantTokens,
@@ -310,9 +312,11 @@ function resolveModuleForApiPath(reqPath: string, method: string): string | null
   ) {
     return 'finance';
   }
-  if (clean.startsWith('/service-tickets') || clean.startsWith('/service') || clean.startsWith('/amc-contracts')) {
+  if (clean.startsWith('/amc-contracts')) return 'amc';
+  if (clean.startsWith('/service-tickets') || clean.startsWith('/service')) {
     return 'service';
   }
+  if (clean.startsWith('/db/dump') || clean.startsWith('/db/export-sql')) return 'data_export';
   if (clean.startsWith('/users')) return 'users';
   if (clean.startsWith('/acl') || (clean.startsWith('/settings') && upperMethod !== 'GET')) return 'settings';
   return null;
@@ -339,7 +343,8 @@ function resolveModuleForCollection(collection: string): string | null {
     'payments', 'solar_payments', 'expenses', 'solar_expenses',
     'sales_invoices', 'solar_sales_invoices', 'vendor_sales_invoices', 'solar_vendor_sales_invoices'
   ].includes(c)) return 'finance';
-  if (['service_tickets', 'solar_service_tickets', 'amc_contracts', 'solar_amc_contracts'].includes(c)) return 'service';
+  if (['amc_contracts', 'solar_amc_contracts'].includes(c)) return 'amc';
+  if (['service_tickets', 'solar_service_tickets'].includes(c)) return 'service';
   if (['users', 'solar_users'].includes(c)) return 'users';
   if (['settings', 'solar_system_settings', 'acl_config', 'solar_acl_config', 'acl_audit_logs', 'solar_acl_audit_logs'].includes(c)) return 'settings';
   return null;
@@ -568,10 +573,21 @@ apiRouter.use((req: RequestWithTenant, res: Response, next: () => void) => {
     return;
   }
 
+  const sub = req.portalContext?.subscription;
+  const enabled = sub?.limits?.enabledModules || [];
+  const actorUser = (req as any).user;
+  if (actorUser && isCustomerUser(actorUser) && !String(req.path || '').startsWith('/auth/logout') && !enabled.includes('customer_portal')) {
+    res.status(403).json({
+      success: false,
+      code: 'MODULE_NOT_IN_PLAN',
+      module: 'customer_portal',
+      message: `The Customer Portal is not enabled on your active "${sub?.planName || 'Subscription'}" plan. Upgrade to Growth or higher to enable customer logins.`
+    });
+    return;
+  }
+
   const requiredModule = resolveModuleForApiPath(req.path, req.method);
   if (requiredModule) {
-    const sub = req.portalContext?.subscription;
-    const enabled = sub?.limits?.enabledModules || [];
     if (!enabled.includes(requiredModule)) {
       res.status(403).json({
         success: false,
@@ -814,6 +830,17 @@ apiRouter.post('/db/wipe', checkAdminAuth, async (req: Request, res: Response) =
 // Download standalone SQL database dump (Primary Tenant Admin Only)
 apiRouter.get(['/db/dump.sql', '/db/export-sql'], checkAdminAuth, (req: Request, res: Response) => {
   const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+  const sub = (req as RequestWithTenant).portalContext?.subscription;
+  const enabledMods = sub?.limits?.enabledModules || [];
+  if (!enabledMods.includes('data_export')) {
+    res.status(403).json({
+      success: false,
+      code: 'MODULE_NOT_IN_PLAN',
+      module: 'data_export',
+      message: `Data export is not enabled on your active "${sub?.planName || 'Subscription'}" plan.`
+    });
+    return;
+  }
   if (tenantId !== DEFAULT_TENANT_ID) {
     res.status(403).json({
       success: false,
@@ -942,6 +969,59 @@ apiRouter.post('/sync/push', async (req: Request, res: Response) => {
               currentUsers: stats.usersCount,
               maxUsers,
               error: `User limit reached (${stats.usersCount}/${maxUsers}) on your "${sub.planName}" plan. Upgrade your subscription to add more users.`
+            });
+          }
+        }
+      }
+    }
+
+    if ((normalizedCollection === 'leads' || normalizedCollection === 'solar_leads') && action !== 'delete' && !req.body?.isDelete) {
+      const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId;
+      const sub = (req as RequestWithTenant).portalContext?.subscription;
+      if (portalTenantId && sub) {
+        const existingLeads = await dbManager.getLeads().catch(() => []);
+        const existingIds = new Set(existingLeads.map((l: any) => String(l.id || '').trim()).filter(Boolean));
+        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
+        const newCreates = candidates.filter((c: any) => !c?.id || !existingIds.has(String(c.id).trim())).length;
+        if (newCreates > 0) {
+          const maxLeads = Math.max(1, Number(sub.limits.maxLeads || 500));
+          const stats = await saasService.getTenantUsageStats(portalTenantId);
+          if (stats.leadsCount + newCreates > maxLeads) {
+            return res.status(403).json({
+              success: false,
+              code: 'PLAN_LEAD_LIMIT_REACHED',
+              currentLeads: stats.leadsCount,
+              maxLeads,
+              error: `Lead limit reached (${stats.leadsCount}/${maxLeads}) on your "${sub.planName}" plan. Upgrade your subscription to add more leads.`
+            });
+          }
+        }
+      }
+    }
+
+    if ((normalizedCollection === 'projects' || normalizedCollection === 'solar_projects') && action !== 'delete' && !req.body?.isDelete) {
+      const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId;
+      const sub = (req as RequestWithTenant).portalContext?.subscription;
+      if (portalTenantId && sub) {
+        const existingProjects = await dbManager.getProjects().catch(() => []);
+        const existingIds = new Set(existingProjects.map((p: any) => String(p.id || '').trim()).filter(Boolean));
+        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
+        const newActiveCreates = candidates.filter((c: any) => {
+          if (c?.id && existingIds.has(String(c.id).trim())) return false;
+          const st = String(c?.status || '').trim().toUpperCase();
+          return !['COMPLETED', 'CANCELLED', 'CLOSED'].includes(st);
+        }).length;
+        if (newActiveCreates > 0) {
+          const maxActiveProjects = Math.max(1, Number(sub.limits.maxActiveProjects || 25));
+          const stats = await saasService.getTenantUsageStats(portalTenantId);
+          const currentActive = Number(stats.activeProjectsCount ?? stats.projectsCount ?? 0);
+          if (currentActive + newActiveCreates > maxActiveProjects) {
+            return res.status(403).json({
+              success: false,
+              code: 'PLAN_PROJECT_LIMIT_REACHED',
+              currentActiveProjects: currentActive,
+              maxActiveProjects,
+              error: `Active project limit reached (${currentActive}/${maxActiveProjects}) on your "${sub.planName}" plan. Upgrade your subscription to add more active projects.`
             });
           }
         }
@@ -1631,6 +1711,22 @@ apiRouter.post(['/auth/login', '/auth/login/'], authRateLimiter, async (req: Req
     }
 
     if (authResult) {
+      const loginSub = (req as RequestWithTenant).portalContext?.subscription;
+      const loginEnabledMods = loginSub?.limits?.enabledModules || [];
+      if (isCustomerUser(authResult.user) && !loginEnabledMods.includes('customer_portal')) {
+        if (authResult.sessionToken) {
+          revokeToken(authResult.sessionToken);
+        }
+        res.status(403).json({
+          success: false,
+          code: 'MODULE_NOT_IN_PLAN',
+          module: 'customer_portal',
+          requestId,
+          message: `The Customer Portal is not included in your organization's active "${loginSub?.planName || 'Subscription'}" plan. Please contact your administrator to upgrade.`
+        });
+        return;
+      }
+
       // Set secure HttpOnly cookie on client response
       authService.setSessionCookie(res, req, authResult.sessionToken);
 
@@ -1966,7 +2062,8 @@ apiRouter.get('/tenant/subscription', async (req: RequestWithTenant, res: Respon
         } : null,
         subscription: tenant ? saasService.evaluateSubscription(tenant, plan) : req.portalContext?.subscription,
         usage,
-        invoices
+        invoices,
+        availablePlans: plans.filter((p) => p.isActive)
       }
     });
   } catch (err: any) {
@@ -2308,7 +2405,7 @@ apiRouter.get('/leads', async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/leads', async (req: Request, res: Response) => {
+apiRouter.post('/leads', enforceTenantLeadLimit, async (req: Request, res: Response) => {
   try {
     const actor = (req as any).user;
     if (!actor) {
@@ -2354,7 +2451,7 @@ apiRouter.post('/leads', async (req: Request, res: Response) => {
 });
 
 // Batch Lead Import (Excel / CSV Hub)
-apiRouter.post(['/leads/import', '/leads/import/'], async (req: Request, res: Response) => {
+apiRouter.post(['/leads/import', '/leads/import/'], enforceTenantLeadLimit, async (req: Request, res: Response) => {
   try {
     const actor = (req as any).user;
     if (!actor) {
@@ -2554,7 +2651,7 @@ apiRouter.get(['/projects/:id', '/projects/:id/'], async (req: Request, res: Res
   }
 });
 
-apiRouter.post(['/projects', '/projects/'], async (req: Request, res: Response) => {
+apiRouter.post(['/projects', '/projects/'], enforceTenantProjectLimit, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!user) {
@@ -2593,7 +2690,7 @@ apiRouter.post(['/projects', '/projects/'], async (req: Request, res: Response) 
 });
 
 // Batch Project Import (Excel / CSV Hub)
-apiRouter.post(['/projects/import', '/projects/import/'], async (req: Request, res: Response) => {
+apiRouter.post(['/projects/import', '/projects/import/'], enforceTenantProjectLimit, async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!user) {

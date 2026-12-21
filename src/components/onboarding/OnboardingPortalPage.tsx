@@ -769,28 +769,64 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                       </div>
                       <div className="grid grid-cols-2 gap-2 text-[11px] font-semibold text-slate-700">
                         <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
-                          <Users className="w-3.5 h-3.5 text-amber-600" />
-                          <span>{isCustomPlan ? (approvedQuote ? `${approvedQuote.maxUsers} Users` : 'Custom Users') : `${plan.maxUsers || 15} Users`}</span>
+                          <Users className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                          <span>{isCustomPlan ? (approvedQuote ? `${approvedQuote.maxUsers} Users` : 'Custom Users') : `${plan.maxUsers || 3} Users`}</span>
                         </div>
                         <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
-                          <HardDrive className="w-3.5 h-3.5 text-amber-600" />
+                          <HardDrive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                           <span>{isCustomPlan ? (approvedQuote ? `${(approvedQuote.maxStorageMb / 1024).toFixed(0)} GB` : 'Custom Storage') : `${((plan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}</span>
                         </div>
+                        <div className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-center">
+                          <span className="text-slate-900 font-bold">
+                            {isCustomPlan
+                              ? (approvedQuote?.maxActiveProjects ? approvedQuote.maxActiveProjects.toLocaleString('en-IN') : 'Custom')
+                              : (plan.maxActiveProjects ?? 25).toLocaleString('en-IN')}
+                          </span>{' '}
+                          <span className="text-slate-500">Active Projects</span>
+                        </div>
+                        <div className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-center">
+                          <span className="text-slate-900 font-bold">
+                            {isCustomPlan
+                              ? (approvedQuote?.maxLeads ? approvedQuote.maxLeads.toLocaleString('en-IN') : 'Custom')
+                              : (plan.maxLeads ?? 500).toLocaleString('en-IN')}
+                          </span>{' '}
+                          <span className="text-slate-500">Leads</span>
+                        </div>
                       </div>
-                      <ul className="space-y-1.5 text-[11px] text-slate-700">
-                        {(plan.features || []).map((f, i) => (
-                          <li key={i} className="flex items-start gap-1.5">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
-                            <span>{f}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      {!isCustomPlan && plan.maxBranches ? (
+                        <p className="text-[10px] font-semibold text-indigo-700 bg-indigo-50/70 border border-indigo-100 rounded-lg px-2.5 py-1">
+                          Up to {plan.maxBranches} branches (applicable only where multi-branch functionality exists)
+                        </p>
+                      ) : null}
+                      <div>
+                        <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Included</p>
+                        <ul className="space-y-1 text-[11px] text-slate-700">
+                          {(plan.features || []).map((f, i) => (
+                            <li key={i} className="flex items-start gap-1.5">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                              <span>{f}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                      {Array.isArray(plan.restrictions) && plan.restrictions.length > 0 && (
+                        <div className="pt-1 border-t border-slate-200/70">
+                          <p className="text-[10px] font-bold uppercase text-rose-500 mb-1">Restrictions</p>
+                          <ul className="space-y-0.5 text-[10px] text-slate-600">
+                            {plan.restrictions.map((r, idx) => (
+                              <li key={idx} className="flex items-start gap-1">
+                                <span className="text-rose-500 font-bold">•</span>
+                                <span>{r}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
                       {Array.isArray(plan.enabledModules) && plan.enabledModules.length > 0 && (
                         <div className="pt-1">
-                          <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Included Modules ({plan.enabledModules.length})</p>
+                          <p className="text-[10px] font-bold uppercase text-slate-400 mb-1">Enabled Modules ({plan.enabledModules.length})</p>
                           <p className="text-[10px] text-slate-500 leading-relaxed">
-                            {plan.enabledModules.slice(0, 6).map((m) => MODULE_LABELS[m] || m).join(', ')}
-                            {plan.enabledModules.length > 6 ? ` +${plan.enabledModules.length - 6} more` : ''}
+                            {plan.enabledModules.map((m) => MODULE_LABELS[m] || m).join(', ')}
                           </p>
                         </div>
                       )}
@@ -897,12 +933,12 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                       )}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-500">Users / Storage</span>
-                  <span className="font-semibold text-slate-900">
+                <div className="flex justify-between gap-2">
+                  <span className="text-slate-500">Included Quotas</span>
+                  <span className="font-semibold text-slate-900 text-right">
                     {context.selectedPlan.isCustom && context.approvedCustomQuote
-                      ? `${context.approvedCustomQuote.maxUsers} users • ${(context.approvedCustomQuote.maxStorageMb / 1024).toFixed(0)} GB`
-                      : `${context.selectedPlan.maxUsers} users • ${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}
+                      ? `${context.approvedCustomQuote.maxUsers} users • ${(context.approvedCustomQuote.maxStorageMb / 1024).toFixed(0)} GB • ${(context.approvedCustomQuote.maxActiveProjects ?? 5000).toLocaleString('en-IN')} active projects • ${(context.approvedCustomQuote.maxLeads ?? 100000).toLocaleString('en-IN')} leads`
+                      : `${context.selectedPlan.maxUsers} users • ${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB • ${(context.selectedPlan.maxActiveProjects ?? 25).toLocaleString('en-IN')} active projects • ${(context.selectedPlan.maxLeads ?? 500).toLocaleString('en-IN')} leads`}
                   </span>
                 </div>
                 {!context.selectedPlan.isCustom && context.paymentSummary.unitPrice ? (

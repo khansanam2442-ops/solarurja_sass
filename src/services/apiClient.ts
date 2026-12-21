@@ -3668,6 +3668,7 @@ class ApiClient {
     subscription: EffectiveSubscriptionInfo | null;
     usage: TenantUsageStats;
     invoices: SaasInvoice[];
+    availablePlans?: SubscriptionPlan[];
   }> {
     const res = await this.request(`${this.baseUrl}/tenant/subscription`);
     return await this.handleResponse(res);
@@ -3836,6 +3837,9 @@ class ApiClient {
     durationDays?: number;
     maxUsers?: number;
     maxStorageMb?: number;
+    maxActiveProjects?: number;
+    maxLeads?: number;
+    maxBranches?: number | null;
     gracePeriodDays?: number;
     enabledModules?: string[];
     validUntil?: string | null;

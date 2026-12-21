@@ -1015,7 +1015,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 max-w-2xl">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 max-w-4xl">
                             <div className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
                               <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
                                 <span className="flex items-center gap-1">
@@ -1042,11 +1042,37 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                                 <div className="h-full bg-amber-500 rounded-full" style={{ width: `${storagePct}%` }} />
                               </div>
                             </div>
-                            <div className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100 flex items-center justify-between text-[11px] font-semibold text-slate-600">
-                              <span>Customers / Projects</span>
-                              <span className="font-bold text-slate-900">
-                                {tenant.usage.customersCount} / {tenant.usage.projectsCount}
-                              </span>
+                            <div className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                                <span>Active Projects</span>
+                                <span className="font-bold text-slate-900">
+                                  {tenant.usage.activeProjectsCount ?? tenant.usage.projectsCount} / {sub.limits.maxActiveProjects ?? '—'}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-emerald-500 rounded-full"
+                                  style={{
+                                    width: `${Math.min(100, Math.round(((tenant.usage.activeProjectsCount ?? tenant.usage.projectsCount) / Math.max(1, sub.limits.maxActiveProjects || 25)) * 100))}%`
+                                  }}
+                                />
+                              </div>
+                            </div>
+                            <div className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                                <span>Leads</span>
+                                <span className="font-bold text-slate-900">
+                                  {tenant.usage.leadsCount ?? 0} / {sub.limits.maxLeads ?? '—'}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-sky-500 rounded-full"
+                                  style={{
+                                    width: `${Math.min(100, Math.round(((tenant.usage.leadsCount ?? 0) / Math.max(1, sub.limits.maxLeads || 500)) * 100))}%`
+                                  }}
+                                />
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -1192,9 +1218,13 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                           annualSaving: null,
                           currency: 'INR',
                           maxUsers: 25,
-                          maxStorageMb: 10240,
+                          maxStorageMb: 15360,
+                          maxActiveProjects: 500,
+                          maxLeads: 10000,
+                          maxBranches: 2,
                           gracePeriodDays: 10,
                           enabledModules: [...ALL_MODULES],
+                          restrictions: [],
                           isActive: true,
                           isCustom: true
                         })
@@ -1281,18 +1311,30 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
 
                           <p className="text-xs text-slate-600">{plan.description}</p>
 
-                          <div className="grid grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-[11px]">
+                          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center bg-slate-50 rounded-xl p-2.5 border border-slate-100 text-[11px]">
                             <div>
                               <p className="text-slate-400 font-semibold">Users</p>
                               <p className="font-black text-slate-900">{plan.maxUsers}</p>
                             </div>
                             <div>
                               <p className="text-slate-400 font-semibold">Storage</p>
-                              <p className="font-black text-slate-900">{plan.maxStorageMb} MB</p>
+                              <p className="font-black text-slate-900">{(plan.maxStorageMb / 1024).toFixed(0)} GB</p>
                             </div>
                             <div>
                               <p className="text-slate-400 font-semibold">Grace</p>
                               <p className="font-black text-slate-900">{plan.gracePeriodDays}d</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Active Projects</p>
+                              <p className="font-black text-slate-900">{(plan.maxActiveProjects ?? 25).toLocaleString('en-IN')}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Leads</p>
+                              <p className="font-black text-slate-900">{(plan.maxLeads ?? 500).toLocaleString('en-IN')}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Branches*</p>
+                              <p className="font-black text-slate-900">{plan.maxBranches ? `≤ ${plan.maxBranches}` : '—'}</p>
                             </div>
                           </div>
 
@@ -1311,6 +1353,19 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               ))}
                             </div>
                           </div>
+
+                          {Array.isArray(plan.restrictions) && plan.restrictions.length > 0 && (
+                            <div>
+                              <p className="text-[10px] font-bold uppercase tracking-wider text-rose-500 mb-1">
+                                Restrictions
+                              </p>
+                              <ul className="space-y-0.5 text-[10px] text-slate-600">
+                                {plan.restrictions.map((r, i) => (
+                                  <li key={i}>• {r}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
                         </div>
 
                         <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
@@ -1396,7 +1451,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               <td className="py-3 px-4 text-slate-600">
                                 {q.billingCycle} • {q.durationDays}d
                                 <p className="text-[10px] text-slate-400">
-                                  {q.maxUsers} users • {q.maxStorageMb} MB
+                                  {q.maxUsers} users • {(q.maxStorageMb / 1024).toFixed(0)} GB • {(q.maxActiveProjects ?? 5000).toLocaleString('en-IN')} proj • {(q.maxLeads ?? 100000).toLocaleString('en-IN')} leads
                                 </p>
                               </td>
                               <td className="py-3 px-4 text-right font-semibold text-slate-800">
@@ -2660,6 +2715,21 @@ const EditTenantModal: React.FC<{
       ? String(tenant.storageLimitMbOverride)
       : ''
   );
+  const [activeProjectLimitOverride, setActiveProjectLimitOverride] = useState(
+    tenant.activeProjectLimitOverride !== null && tenant.activeProjectLimitOverride !== undefined
+      ? String(tenant.activeProjectLimitOverride)
+      : ''
+  );
+  const [leadLimitOverride, setLeadLimitOverride] = useState(
+    tenant.leadLimitOverride !== null && tenant.leadLimitOverride !== undefined
+      ? String(tenant.leadLimitOverride)
+      : ''
+  );
+  const [branchLimitOverride, setBranchLimitOverride] = useState(
+    tenant.branchLimitOverride !== null && tenant.branchLimitOverride !== undefined
+      ? String(tenant.branchLimitOverride)
+      : ''
+  );
   const [unlockSlugEdit, setUnlockSlugEdit] = useState(false);
   const [nextSlug, setNextSlug] = useState(tenant.subdomain);
   const [confirmSlugChange, setConfirmSlugChange] = useState(false);
@@ -2723,6 +2793,9 @@ const EditTenantModal: React.FC<{
         address,
         userLimitOverride: userLimitOverride ? Number(userLimitOverride) : null,
         storageLimitMbOverride: storageLimitMbOverride ? Number(storageLimitMbOverride) : null,
+        activeProjectLimitOverride: activeProjectLimitOverride ? Number(activeProjectLimitOverride) : null,
+        leadLimitOverride: leadLimitOverride ? Number(leadLimitOverride) : null,
+        branchLimitOverride: branchLimitOverride ? Number(branchLimitOverride) : null,
         ...(slugChanged ? { subdomain: normalizedNextSlug, confirmSlugChange: true } : {})
       });
       onSaved();
@@ -2853,6 +2926,39 @@ const EditTenantModal: React.FC<{
               min={50}
               value={storageLimitMbOverride}
               onChange={(e) => setStorageLimitMbOverride(e.target.value)}
+              placeholder="Inherit from plan"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Active Project Limit Override</label>
+            <input
+              type="number"
+              min={1}
+              value={activeProjectLimitOverride}
+              onChange={(e) => setActiveProjectLimitOverride(e.target.value)}
+              placeholder="Inherit from plan"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Lead Limit Override</label>
+            <input
+              type="number"
+              min={1}
+              value={leadLimitOverride}
+              onChange={(e) => setLeadLimitOverride(e.target.value)}
+              placeholder="Inherit from plan"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Branch Limit Override (if supported)</label>
+            <input
+              type="number"
+              min={1}
+              value={branchLimitOverride}
+              onChange={(e) => setBranchLimitOverride(e.target.value)}
               placeholder="Inherit from plan"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
@@ -3152,8 +3258,16 @@ const PlanEditorModal: React.FC<{
   const [yearlyPrice, setYearlyPrice] = useState(
     initialPlan.yearlyPrice !== null && initialPlan.yearlyPrice !== undefined ? String(initialPlan.yearlyPrice) : ''
   );
-  const [maxUsers, setMaxUsers] = useState(String(initialPlan.maxUsers || 15));
+  const [maxUsers, setMaxUsers] = useState(String(initialPlan.maxUsers || 3));
   const [maxStorageMb, setMaxStorageMb] = useState(String(initialPlan.maxStorageMb || 2048));
+  const [maxActiveProjects, setMaxActiveProjects] = useState(String(initialPlan.maxActiveProjects ?? 25));
+  const [maxLeads, setMaxLeads] = useState(String(initialPlan.maxLeads ?? 500));
+  const [maxBranches, setMaxBranches] = useState(
+    initialPlan.maxBranches !== null && initialPlan.maxBranches !== undefined ? String(initialPlan.maxBranches) : ''
+  );
+  const [restrictionsText, setRestrictionsText] = useState(
+    Array.isArray(initialPlan.restrictions) ? initialPlan.restrictions.join('\n') : ''
+  );
   const [gracePeriodDays, setGracePeriodDays] = useState(String(initialPlan.gracePeriodDays ?? 7));
   const [enabledModules, setEnabledModules] = useState<string[]>(initialPlan.enabledModules || [...ALL_MODULES]);
   const [saving, setSaving] = useState(false);
@@ -3183,10 +3297,14 @@ const PlanEditorModal: React.FC<{
         monthlyPrice: mVal,
         yearlyPrice: yVal,
         annualSaving: isCustomPlan ? null : computeAnnualSaving(mVal, yVal),
-        maxUsers: Number(maxUsers || 10),
-        maxStorageMb: Number(maxStorageMb || 1024),
+        maxUsers: Number(maxUsers || 3),
+        maxStorageMb: Number(maxStorageMb || 2048),
+        maxActiveProjects: Number(maxActiveProjects || 25),
+        maxLeads: Number(maxLeads || 500),
+        maxBranches: maxBranches ? Number(maxBranches) : null,
         gracePeriodDays: Number(gracePeriodDays ?? 7),
         enabledModules,
+        restrictions: restrictionsText.split('\n').map((s) => s.trim()).filter(Boolean),
         isCustom: isCustomPlan,
         requiresQuote: isCustomPlan
       });
@@ -3320,12 +3438,43 @@ const PlanEditorModal: React.FC<{
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Active Projects</label>
+            <input
+              type="number"
+              min={1}
+              value={maxActiveProjects}
+              onChange={(e) => setMaxActiveProjects(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Leads</label>
+            <input
+              type="number"
+              min={1}
+              value={maxLeads}
+              onChange={(e) => setMaxLeads(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Branches (if enabled)</label>
+            <input
+              type="number"
+              min={1}
+              value={maxBranches}
+              onChange={(e) => setMaxBranches(e.target.value)}
+              placeholder="N/A"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
           <div className="sm:col-span-2">
             <label className="block font-bold text-slate-700 mb-1">Target Customer</label>
             <input
               value={targetCustomer}
               onChange={(e) => setTargetCustomer(e.target.value)}
-              placeholder="e.g. Growing EPC; 5–10 employees"
+              placeholder="e.g. Growing EPC companies managing multiple installations"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -3336,6 +3485,17 @@ const PlanEditorModal: React.FC<{
           <input
             value={description}
             onChange={(e) => setDescription(e.target.value)}
+            className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+          />
+        </div>
+
+        <div>
+          <label className="block font-bold text-slate-700 mb-1">Restrictions (one per line)</label>
+          <textarea
+            rows={3}
+            value={restrictionsText}
+            onChange={(e) => setRestrictionsText(e.target.value)}
+            placeholder="e.g. No live tracking"
             className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
           />
         </div>
@@ -3588,6 +3748,9 @@ const CreateCustomQuoteModal: React.FC<{
   const [durationDays, setDurationDays] = useState('365');
   const [maxUsers, setMaxUsers] = useState('150');
   const [maxStorageMb, setMaxStorageMb] = useState('102400');
+  const [maxActiveProjects, setMaxActiveProjects] = useState('5000');
+  const [maxLeads, setMaxLeads] = useState('100000');
+  const [maxBranches, setMaxBranches] = useState('25');
   const [gracePeriodDays, setGracePeriodDays] = useState('15');
   const [validUntil, setValidUntil] = useState(() => {
     const d = new Date(Date.now() + 30 * 86400_000);
@@ -3619,6 +3782,9 @@ const CreateCustomQuoteModal: React.FC<{
         durationDays: Number(durationDays || 365),
         maxUsers: Number(maxUsers || 150),
         maxStorageMb: Number(maxStorageMb || 102400),
+        maxActiveProjects: Number(maxActiveProjects || 5000),
+        maxLeads: Number(maxLeads || 100000),
+        maxBranches: maxBranches ? Number(maxBranches) : null,
         gracePeriodDays: Number(gracePeriodDays || 15),
         validUntil: validUntil || null,
         notes,
@@ -3730,6 +3896,40 @@ const CreateCustomQuoteModal: React.FC<{
               min={50}
               value={maxStorageMb}
               onChange={(e) => setMaxStorageMb(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Active Projects</label>
+            <input
+              type="number"
+              min={1}
+              value={maxActiveProjects}
+              onChange={(e) => setMaxActiveProjects(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Leads</label>
+            <input
+              type="number"
+              min={1}
+              value={maxLeads}
+              onChange={(e) => setMaxLeads(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Branches (if enabled)</label>
+            <input
+              type="number"
+              min={1}
+              value={maxBranches}
+              onChange={(e) => setMaxBranches(e.target.value)}
+              placeholder="N/A"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>

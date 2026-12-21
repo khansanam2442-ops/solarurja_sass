@@ -323,3 +323,88 @@ export async function assertTenantStorageLimit(tenantId: string, additionalBytes
     );
   }
 }
+
+export async function enforceTenantProjectLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const ctx = req.portalContext;
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId || !ctx.subscription) {
+      next();
+      return;
+    }
+    const maxActiveProjects = Math.max(1, Number(ctx.subscription.limits.maxActiveProjects || 25));
+    const isBatchImport = req.path.toLowerCase().includes('/import');
+    let additionalCount = 1;
+    if (isBatchImport) {
+      const body = req.body || {};
+      const list = Array.isArray(body.projects) ? body.projects : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
+      additionalCount = list.filter((p: any) => {
+        const st = String(p?.status || '').trim().toUpperCase();
+        return !['COMPLETED', 'CANCELLED', 'CLOSED'].includes(st);
+      }).length;
+      if (additionalCount <= 0) {
+        next();
+        return;
+      }
+    } else {
+      const reqStatus = String(req.body?.status || '').trim().toUpperCase();
+      if (['COMPLETED', 'CANCELLED', 'CLOSED'].includes(reqStatus)) {
+        next();
+        return;
+      }
+    }
+    const stats = await saasService.getTenantUsageStats(ctx.tenantId);
+    const currentActive = Number(stats.activeProjectsCount ?? stats.projectsCount ?? 0);
+    if (currentActive + additionalCount > maxActiveProjects) {
+      res.status(403).json({
+        success: false,
+        code: 'PLAN_PROJECT_LIMIT_REACHED',
+        currentActiveProjects: currentActive,
+        requestedCount: additionalCount,
+        maxActiveProjects,
+        message: `Active project limit reached (${currentActive}/${maxActiveProjects}) on your "${ctx.subscription.planName}" plan. Upgrade your subscription to add more active projects.`
+      });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function enforceTenantLeadLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const ctx = req.portalContext;
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId || !ctx.subscription) {
+      next();
+      return;
+    }
+    const maxLeads = Math.max(1, Number(ctx.subscription.limits.maxLeads || 500));
+    const isBatchImport = req.path.toLowerCase().includes('/import');
+    let additionalCount = 1;
+    if (isBatchImport) {
+      const body = req.body || {};
+      const list = Array.isArray(body.leads) ? body.leads : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
+      additionalCount = list.length;
+      if (additionalCount <= 0) {
+        next();
+        return;
+      }
+    }
+    const stats = await saasService.getTenantUsageStats(ctx.tenantId);
+    if (stats.leadsCount + additionalCount > maxLeads) {
+      res.status(403).json({
+        success: false,
+        code: 'PLAN_LEAD_LIMIT_REACHED',
+        currentLeads: stats.leadsCount,
+        requestedCount: additionalCount,
+        maxLeads,
+        message: `Lead limit reached (${stats.leadsCount}/${maxLeads}) on your "${ctx.subscription.planName}" plan. Upgrade your subscription to add more leads.`
+      });
+      return;
+    }
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+

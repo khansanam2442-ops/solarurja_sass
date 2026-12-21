@@ -101,7 +101,10 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'rejected_by', definition: 'VARCHAR(191) DEFAULT NULL' },
   { name: 'rejected_at', definition: 'DATETIME DEFAULT NULL' },
   { name: 'rejection_reason', definition: 'TEXT DEFAULT NULL' },
-  { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' }
+  { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' },
+  { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
+  { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
+  { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' }
 ];
 
 export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> = [
@@ -110,7 +113,11 @@ export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> =
   { name: 'annual_saving', definition: 'DECIMAL(12,2) DEFAULT NULL' },
   { name: 'target_customer', definition: 'VARCHAR(191) DEFAULT NULL' },
   { name: 'sort_order', definition: 'INT NOT NULL DEFAULT 100' },
-  { name: 'pricing_version', definition: "VARCHAR(32) NOT NULL DEFAULT 'legacy'" }
+  { name: 'pricing_version', definition: "VARCHAR(32) NOT NULL DEFAULT 'legacy'" },
+  { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 25' },
+  { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 500' },
+  { name: 'max_branches', definition: 'INT DEFAULT NULL' },
+  { name: 'restrictions_json', definition: 'JSON DEFAULT NULL' }
 ];
 
 export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
@@ -120,10 +127,16 @@ export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: stri
   { name: 'duration_unit', definition: "VARCHAR(16) NOT NULL DEFAULT 'MONTH'" }
 ];
 
+export const CUSTOM_QUOTE_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
+  { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 5000' },
+  { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 100000' },
+  { name: 'max_branches', definition: 'INT DEFAULT NULL' }
+];
+
 /**
- * Idempotently upgrades saas_subscription_plans & saas_payment_orders for the
- * official v2_2026 catalog and seeds the 5 official plans while marking legacy
- * plans inactive (never deleting them or altering existing subscriptions).
+ * Idempotently upgrades saas_subscription_plans, saas_tenants, saas_custom_quotes,
+ * and saas_payment_orders for the official v2_2026 catalog and seeds the 5 official
+ * plans while marking legacy plans inactive (never deleting them or altering existing subscriptions).
  */
 export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<void> {
   if (!rawPool) return;
@@ -148,6 +161,12 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
 
   await ensureCols('saas_subscription_plans', PRICING_PLAN_COLUMNS);
   await ensureCols('saas_payment_orders', PAYMENT_ORDER_EXTRA_COLUMNS);
+  await ensureCols('saas_tenants', [
+    { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
+    { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
+    { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' }
+  ]);
+  await ensureCols('saas_custom_quotes', CUSTOM_QUOTE_EXTRA_COLUMNS);
 
   // Upsert the 5 official v2_2026 plans only if the plans table exists
   try {
@@ -156,9 +175,10 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
         `INSERT INTO \`saas_subscription_plans\`
          (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`,
           \`monthly_price\`, \`yearly_price\`, \`annual_saving\`, \`target_customer\`, \`sort_order\`,
-          \`pricing_version\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`grace_period_days\`,
-          \`enabled_modules_json\`, \`features_json\`, \`is_active\`, \`is_custom\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+          \`pricing_version\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`,
+          \`max_leads\`, \`max_branches\`, \`grace_period_days\`,
+          \`enabled_modules_json\`, \`features_json\`, \`restrictions_json\`, \`is_active\`, \`is_custom\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
          ON DUPLICATE KEY UPDATE
            \`code\` = VALUES(\`code\`),
            \`name\` = VALUES(\`name\`),
@@ -174,9 +194,13 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
            \`pricing_version\` = VALUES(\`pricing_version\`),
            \`max_users\` = VALUES(\`max_users\`),
            \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
+           \`max_active_projects\` = VALUES(\`max_active_projects\`),
+           \`max_leads\` = VALUES(\`max_leads\`),
+           \`max_branches\` = VALUES(\`max_branches\`),
            \`grace_period_days\` = VALUES(\`grace_period_days\`),
            \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
            \`features_json\` = VALUES(\`features_json\`),
+           \`restrictions_json\` = VALUES(\`restrictions_json\`),
            \`is_active\` = 1,
            \`is_custom\` = VALUES(\`is_custom\`)`,
         [
@@ -196,9 +220,13 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
           plan.currency,
           plan.maxUsers,
           plan.maxStorageMb,
+          plan.maxActiveProjects,
+          plan.maxLeads,
+          plan.maxBranches,
           plan.gracePeriodDays,
           JSON.stringify(plan.enabledModules),
           JSON.stringify(plan.features),
+          JSON.stringify(plan.restrictions),
           plan.isCustom ? 1 : 0
         ]
       );

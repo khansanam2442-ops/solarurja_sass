@@ -31,9 +31,13 @@ export interface SubscriptionPlan {
   currency: string;
   maxUsers: number;
   maxStorageMb: number;
+  maxActiveProjects?: number;
+  maxLeads?: number;
+  maxBranches?: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
   features: string[];
+  restrictions?: string[];
   isActive: boolean;
   isCustom: boolean;
   createdAt: string;
@@ -57,6 +61,9 @@ export interface CustomQuoteRecord {
   currency: string;
   maxUsers: number;
   maxStorageMb: number;
+  maxActiveProjects?: number;
+  maxLeads?: number;
+  maxBranches?: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
   notes: string;
@@ -121,9 +128,14 @@ export interface EffectiveSubscriptionInfo {
   pricingVersion?: string | null;
   blockCode?: string;
   blockMessage?: string;
+  restrictions?: string[];
   limits: {
     maxUsers: number;
     maxStorageMb: number;
+    maxActiveProjects?: number;
+    maxLeads?: number;
+    maxBranches?: number | null;
+    branchesSupported?: boolean;
     enabledModules: string[];
   };
 }
@@ -163,6 +175,10 @@ export interface PublicSubscriptionPlan {
   currency: string;
   maxUsers?: number;
   maxStorageMb?: number;
+  maxActiveProjects?: number;
+  maxLeads?: number;
+  maxBranches?: number | null;
+  branchesSupported?: boolean;
   gracePeriodDays?: number;
   sortOrder?: number;
   isCustom?: boolean;
@@ -170,6 +186,7 @@ export interface PublicSubscriptionPlan {
   pricingVersion?: string;
   enabledModules?: string[];
   features: string[];
+  restrictions?: string[];
 }
 
 export interface PaymentOrderRecord {
@@ -324,6 +341,8 @@ export interface TenantUsageStats {
   storageUsedBytes?: number;
   customersCount: number;
   projectsCount: number;
+  activeProjectsCount?: number;
+  leadsCount?: number;
   invoicesCount: number;
 }
 
@@ -370,6 +389,9 @@ export interface TenantRecord {
   gracePeriodDays: number;
   userLimitOverride?: number | null;
   storageLimitMbOverride?: number | null;
+  activeProjectLimitOverride?: number | null;
+  leadLimitOverride?: number | null;
+  branchLimitOverride?: number | null;
   enabledModulesOverride?: string[] | null;
   storageUsedBytes: number;
   lastActivityAt?: string | null;
@@ -494,9 +516,12 @@ export const MODULE_LABELS: Record<string, string> = {
   inventory: 'Sales, Purchase, BOM & Warehouse',
   finance: 'Accounting, GST & Banking',
   hrms: 'HRMS, Attendance & Payroll',
-  service: 'Service & AMC Tickets',
-  reports: 'Analytics & MIS Reports',
+  service: 'Service Management',
+  amc: 'AMC Contracts Management',
+  reports: 'Standard Reports',
+  advanced_reports: 'Advanced Reports & Analytics',
   users: 'User & Team Management',
-  settings: 'System Settings & Integrations',
-  customer_portal: 'Customer Self-Service Portal'
+  settings: 'Settings & Role Permissions',
+  customer_portal: 'Customer Self-Service Portal',
+  data_export: 'Data Export'
 };
