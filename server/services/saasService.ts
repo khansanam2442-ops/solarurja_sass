@@ -39,10 +39,12 @@ import {
   sendOrganizationRejectedEmail
 } from './platformEmailService';
 import {
+  addBillingPeriod,
   computeAnnualSaving,
   computeMrrContribution,
   deriveRenewalStatus,
   getBillingCycleDurationDays,
+  getBillingPeriodDurationDays,
   normalizeSelectableBillingCycle,
   OFFICIAL_PRICING_VERSION,
   RenewalStatus,
@@ -1524,11 +1526,13 @@ class SaasService {
     const tenantId = `ten-${crypto.randomBytes(6).toString('hex')}`;
     const tenantCode = `TEN-${Math.floor(1000 + Math.random() * 9000)}`;
     const startDate = new Date();
-    const durationDays = Math.max(
-      1,
-      Number(input.customDurationDays || getBillingCycleDurationDays(effectiveBillingCycle, plan.durationDays))
-    );
-    const endDate = new Date(startDate.getTime() + durationDays * 86400 * 1000);
+    const hasCustomDuration = Boolean(input.customDurationDays && Number(input.customDurationDays) > 0);
+    const endDate = hasCustomDuration
+      ? new Date(startDate.getTime() + Math.max(1, Number(input.customDurationDays)) * 86400 * 1000)
+      : addBillingPeriod(startDate, effectiveBillingCycle, plan.durationDays);
+    const durationDays = hasCustomDuration
+      ? Math.max(1, Number(input.customDurationDays))
+      : Math.max(1, Math.round((endDate.getTime() - startDate.getTime()) / 86400000));
     const gracePeriodDays = Math.max(0, Number(input.gracePeriodDays ?? plan.gracePeriodDays ?? 7));
     const subStatus = plan.billingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
 
@@ -2098,11 +2102,13 @@ class SaasService {
     const now = new Date();
     const currentEnd = new Date(tenant.subscriptionEndDate);
     const startBase = actionType === 'RENEWAL' && currentEnd.getTime() > now.getTime() ? currentEnd : now;
-    const durationDays = Math.max(
-      1,
-      Number(params.customDurationDays || getBillingCycleDurationDays(effectiveBillingCycle, plan.durationDays))
-    );
-    const nextEnd = new Date(startBase.getTime() + durationDays * 86400 * 1000);
+    const hasCustomDuration = Boolean(params.customDurationDays && Number(params.customDurationDays) > 0);
+    const nextEnd = hasCustomDuration
+      ? new Date(startBase.getTime() + Math.max(1, Number(params.customDurationDays)) * 86400 * 1000)
+      : addBillingPeriod(startBase, effectiveBillingCycle, plan.durationDays);
+    const durationDays = hasCustomDuration
+      ? Math.max(1, Number(params.customDurationDays))
+      : Math.max(1, Math.round((nextEnd.getTime() - startBase.getTime()) / 86400000));
     const nextStart = actionType === 'RENEWAL' ? tenant.subscriptionStartDate : now.toISOString();
     const nextGrace = params.gracePeriodDays !== undefined ? Math.max(0, Number(params.gracePeriodDays)) : plan.gracePeriodDays;
 
@@ -4092,7 +4098,7 @@ class SaasService {
       } else {
         if (orderBillingCycle === 'CUSTOM') orderBillingCycle = 'MONTHLY';
         authoritativeBasePrice = resolvePlanBasePrice(plan, orderBillingCycle);
-        orderDurationDays = getBillingCycleDurationDays(orderBillingCycle, plan.durationDays);
+        orderDurationDays = getBillingPeriodDurationDays(new Date(), orderBillingCycle, plan.durationDays);
         orderAnnualSaving = orderBillingCycle === 'YEARLY'
           ? computeAnnualSaving(plan.monthlyPrice, plan.yearlyPrice)
           : 0;
@@ -4948,11 +4954,10 @@ class SaasService {
         verifiedOrder?.billing_cycle || tenant.selectedBillingCycle || plan.billingCycle || 'MONTHLY'
       ).toUpperCase() as BillingCycle;
       const now = new Date();
-      const durationDays = Math.max(
-        1,
-        Number(verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays))
-      );
-      const endDate = new Date(now.getTime() + durationDays * 86400 * 1000);
+      const isCustomQuoteOrder = Boolean(verifiedOrder?.quote_id || tenant.selectedQuoteId || paidBillingCycle === 'CUSTOM');
+      const endDate = isCustomQuoteOrder
+        ? new Date(now.getTime() + Math.max(1, Number(verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays))) * 86400 * 1000)
+        : addBillingPeriod(now, paidBillingCycle, plan.durationDays);
       startIso = now.toISOString();
       endIso = endDate.toISOString();
       const nextSubStatus = paidBillingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE';

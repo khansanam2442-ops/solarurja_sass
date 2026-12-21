@@ -23,6 +23,7 @@ import {
   TenantUsageStats
 } from '../saas/SaasTypes';
 import { SaasInvoiceModal } from '../saas/SaasInvoiceModal';
+import { formatBillingCycleLabel } from '../../../shared/pricingCatalog';
 
 const formatInr = (val: number, currency = 'INR') =>
   new Intl.NumberFormat('en-IN', {
@@ -128,7 +129,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
                   {subscription?.planName || 'Active SaaS Plan'}
                 </h3>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-900 text-amber-300">
-                  {subscription?.billingCycle || 'MONTHLY'}
+                  {formatBillingCycleLabel(subscription?.billingCycle || 'MONTHLY')}
                 </span>
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
                   {subscription?.effectiveStatus || 'ACTIVE'}

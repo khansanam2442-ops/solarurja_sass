@@ -4137,7 +4137,7 @@ class ApiClient {
 
   async selectOnboardingPackage(
     planId: string,
-    billingCycle?: 'MONTHLY' | 'YEARLY' | 'CUSTOM',
+    billingCycle?: 'monthly' | 'annual' | 'custom' | 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM',
     quoteId?: string
   ): Promise<{ data: any; message?: string }> {
     const res = await this.onboardingRequest('/select-package', {

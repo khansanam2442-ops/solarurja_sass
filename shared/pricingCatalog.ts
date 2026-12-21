@@ -243,6 +243,59 @@ export function getBillingCycleDurationDays(cycle: string | null | undefined, fa
   return Math.max(1, Number(fallbackDays || 30));
 }
 
+/**
+ * Adds a calendar billing period to startDate:
+ * - MONTHLY -> exactly 1 calendar month (clamped to end-of-month, e.g. Jan 31 -> Feb 28/29)
+ * - YEARLY / ANNUAL -> exactly 12 calendar months (clamped for leap days, e.g. Feb 29 -> Feb 28)
+ * - Other cycles (CUSTOM, TRIAL, etc.) -> fallbackDurationDays days
+ */
+export function addBillingPeriod(
+  startDate: Date,
+  billingCycle: string | null | undefined,
+  fallbackDurationDays = 30
+): Date {
+  const base = new Date(startDate.getTime());
+  const upper = String(billingCycle || '').trim().toUpperCase();
+  if (upper === 'MONTHLY' || upper === 'YEARLY' || upper === 'ANNUAL') {
+    const monthsToAdd = upper === 'MONTHLY' ? 1 : 12;
+    const targetDay = base.getUTCDate();
+    const targetYear = base.getUTCFullYear();
+    const targetMonth = base.getUTCMonth() + monthsToAdd;
+    const result = new Date(base.getTime());
+    result.setUTCDate(1);
+    result.setUTCFullYear(targetYear, targetMonth, 1);
+    const daysInTargetMonth = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
+    result.setUTCDate(Math.min(targetDay, daysInTargetMonth));
+    return result;
+  }
+  const days = Math.max(1, Number(fallbackDurationDays || getBillingCycleDurationDays(upper, 30)));
+  return new Date(base.getTime() + days * 86400 * 1000);
+}
+
+export function getBillingPeriodDurationDays(
+  startDate: Date,
+  billingCycle: string | null | undefined,
+  fallbackDurationDays = 30
+): number {
+  const end = addBillingPeriod(startDate, billingCycle, fallbackDurationDays);
+  return Math.max(1, Math.round((end.getTime() - startDate.getTime()) / 86400000));
+}
+
+export function computeEquivalentMonthlyCost(annualPrice?: number | null): number | null {
+  const y = Number(annualPrice ?? 0);
+  if (!Number.isFinite(y) || y <= 0) return null;
+  return Number((y / 12).toFixed(2));
+}
+
+export function formatBillingCycleLabel(cycle?: string | null): string {
+  const upper = String(cycle || '').trim().toUpperCase();
+  if (upper === 'YEARLY' || upper === 'ANNUAL') return 'Annual Billing';
+  if (upper === 'MONTHLY') return 'Monthly Billing';
+  if (upper === 'CUSTOM') return 'Custom Enterprise';
+  if (upper === 'TRIAL') return 'Trial';
+  return upper ? upper.replace(/_/g, ' ') : 'Monthly Billing';
+}
+
 export function resolvePlanBasePrice(
   plan: {
     price?: number | null;

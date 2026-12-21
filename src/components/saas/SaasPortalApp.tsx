@@ -57,6 +57,7 @@ import {
 import {
   computeAnnualSaving,
   computePricingBreakdown,
+  formatBillingCycleLabel,
   formatInrExact,
   resolvePlanBasePrice,
   SUBSCRIPTION_MIGRATION_POLICY
@@ -959,7 +960,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                             <span>
                               Cycle:{' '}
                               <span className="inline-flex px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-800 font-bold text-[10px]">
-                                {sub.billingCycle || tenant.selectedBillingCycle || 'MONTHLY'}
+                                {formatBillingCycleLabel(sub.billingCycle || tenant.selectedBillingCycle || 'MONTHLY')}
                               </span>
                             </span>
                             <span>
