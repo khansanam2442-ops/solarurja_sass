@@ -209,7 +209,7 @@ async function createServerApp(httpServer?: http.Server) {
 
     const allowedMethods = 'GET, POST, PUT, DELETE, PATCH, OPTIONS';
     const allowedHeaders =
-      'Content-Type, Accept, Authorization, X-Requested-With, X-Request-Id, Cache-Control, Pragma, x-auth-token, x-session-token, x-admin-token, x-admin-key, x-tenant-slug, x-saas-token';
+      'Content-Type, Accept, Authorization, X-Requested-With, X-Request-Id, X-Idempotency-Key, Cache-Control, Pragma, x-auth-token, x-session-token, x-admin-token, x-admin-key, x-tenant-slug, x-saas-token';
     const exposedHeaders = 'Set-Cookie, X-Request-Id, X-Response-Time, X-SolarUrja-Portal';
 
     if (origin && originAllowed) {

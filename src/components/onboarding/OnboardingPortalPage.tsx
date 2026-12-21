@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Sun,
   CheckCircle2,
@@ -63,10 +63,31 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const [context, setContext] = useState<OnboardingContextResponse | null>(null);
   const [unauth, setUnauth] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorRefId, setErrorRefId] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showPackagePicker, setShowPackagePicker] = useState(false);
   const [showReceiptModal, setShowReceiptModal] = useState(false);
+  const idempotencyKeyRef = useRef<{ scope: string; key: string } | null>(null);
+
+  const getOrCreateIdempotencyKey = useCallback((orgId: string, planId: string, forceNew = false) => {
+    const scope = `${orgId}:${planId}`;
+    if (!forceNew && idempotencyKeyRef.current && idempotencyKeyRef.current.scope === scope) {
+      return idempotencyKeyRef.current.key;
+    }
+    const rand =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '')
+        : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const key = `onb-${orgId}-${planId}-${rand}`.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 128);
+    idempotencyKeyRef.current = { scope, key };
+    return key;
+  }, []);
+
+  const setFormattedError = useCallback((err: any, fallback: string) => {
+    setErrorMsg(err?.message || fallback);
+    setErrorRefId(err?.requestId ? String(err.requestId) : null);
+  }, []);
 
   // Quick sign-in if session expired
   const [email, setEmail] = useState('');
@@ -124,31 +145,43 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
   const handleSelectPackage = async (plan: PublicSubscriptionPlan) => {
     const planId = plan.id || plan.code;
     setErrorMsg(null);
+    setErrorRefId(null);
     setInfoMsg(null);
     setBusy(true);
     try {
       const res = await apiClient.selectOnboardingPackage(planId);
+      idempotencyKeyRef.current = null;
       setContext(res.data);
       setShowPackagePicker(false);
       setInfoMsg(`Package "${plan.name}" selected. Review your payable summary below to proceed.`);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Could not select package.');
+      setFormattedError(err, 'Could not select package.');
     } finally {
       setBusy(false);
     }
   };
 
   const handleProceedToPayment = async () => {
-    if (!context?.selectedPlan) return;
+    if (!context?.selectedPlan || busy) return;
     setErrorMsg(null);
+    setErrorRefId(null);
     setInfoMsg(null);
     setBusy(true);
     try {
-      const idempotencyKey = `onb-${context.organization.id}-${context.selectedPlan.id || context.selectedPlan.code}-${Date.now()}`;
+      const planKey = context.selectedPlan.id || context.selectedPlan.code;
+      const forceNewAttempt = context.organization.onboardingStatus === 'PAYMENT_FAILED';
+      const idempotencyKey = getOrCreateIdempotencyKey(context.organization.id, planKey, forceNewAttempt);
       const orderRes = await apiClient.createOnboardingPaymentOrder(idempotencyKey);
       setContext(orderRes.data);
 
+      if (orderRes.alreadyVerified) {
+        idempotencyKeyRef.current = null;
+        setInfoMsg('Your payment has already been verified. Your organization is awaiting Super Admin approval.');
+        return;
+      }
+
       if (orderRes.freeTrialSubmitted) {
+        idempotencyKeyRef.current = null;
         setInfoMsg('Your free trial request has been submitted and is now awaiting Super Admin approval.');
         return;
       }
@@ -169,9 +202,14 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         return;
       }
 
+      const payableSubunits =
+        Number.isSafeInteger(order.amountSubunits) && order.amountSubunits > 0
+          ? order.amountSubunits
+          : Math.round(Number(order.totalAmount || 0) * 100);
+
       const rzp = new window.Razorpay({
         key: gateway.keyId,
-        amount: Math.round(Number(order.totalAmount || 0) * 100),
+        amount: payableSubunits,
         currency: order.currency || 'INR',
         name: 'Solar Urja ERP',
         description: `${order.planName} (${order.billingCycle})`,
@@ -193,6 +231,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         }) => {
           setBusy(true);
           setErrorMsg(null);
+          setErrorRefId(null);
           try {
             const verifyRes = await apiClient.verifyOnboardingPayment({
               orderRef: order.orderRef,
@@ -200,10 +239,12 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
               gatewayPaymentId: response.razorpay_payment_id,
               gatewaySignature: response.razorpay_signature
             });
+            idempotencyKeyRef.current = null;
             setContext(verifyRes.data);
             setInfoMsg('Payment verified successfully! Your organization is now awaiting Super Admin approval.');
           } catch (vErr: any) {
-            setErrorMsg(vErr?.message || 'Payment signature verification failed.');
+            idempotencyKeyRef.current = null;
+            setFormattedError(vErr, 'Payment signature verification failed.');
             await refreshContext();
           } finally {
             setBusy(false);
@@ -217,15 +258,20 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                 gatewayOrderId: order.gatewayOrderId,
                 reason: 'Checkout window closed before payment completion'
               });
+              idempotencyKeyRef.current = null;
               setContext(failRes.data);
-            } catch {}
+            } catch {
+              await refreshContext();
+            }
           }
         }
       });
 
       rzp.on('payment.failed', async (failEvent: any) => {
         const desc = failEvent?.error?.description || 'Payment failed at gateway';
+        idempotencyKeyRef.current = null;
         setErrorMsg(`Payment failed: ${desc}`);
+        setErrorRefId(null);
         try {
           const failRes = await apiClient.reportOnboardingPaymentFailed({
             orderRef: order.orderRef,
@@ -238,7 +284,10 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
 
       rzp.open();
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Unable to start payment checkout.');
+      if (err?.code === 'IDEMPOTENCY_ORDER_FAILED' || err?.code === 'IDEMPOTENCY_KEY_CONFLICT') {
+        idempotencyKeyRef.current = null;
+      }
+      setFormattedError(err, 'Unable to start payment checkout.');
     } finally {
       setBusy(false);
     }
@@ -386,7 +435,14 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         {errorMsg && (
           <div className="mb-4 p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-semibold flex items-start gap-2.5">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600" />
-            <span>{errorMsg}</span>
+            <div className="space-y-1">
+              <p>{errorMsg}</p>
+              {errorRefId && (
+                <p className="text-[11px] font-mono font-normal text-rose-600">
+                  Reference ID: {errorRefId}
+                </p>
+              )}
+            </div>
           </div>
         )}
         {infoMsg && (

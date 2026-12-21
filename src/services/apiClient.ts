@@ -4088,15 +4088,26 @@ class ApiClient {
   async createOnboardingPaymentOrder(idempotencyKey?: string): Promise<{
     order: any;
     gateway: any;
+    reused?: boolean;
+    alreadyVerified?: boolean;
     freeTrialSubmitted?: boolean;
     data: any;
     message?: string;
   }> {
-    const res = await this.onboardingRequest('/create-payment-order', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ idempotencyKey })
-    });
+    const cleanKey = String(idempotencyKey || '').trim();
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cleanKey) {
+      headers['X-Idempotency-Key'] = cleanKey;
+    }
+    const res = await this.onboardingRequest(
+      '/create-payment-order',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ idempotencyKey: cleanKey || undefined })
+      },
+      25000
+    );
     return await this.parseJsonStrict(res, 'Failed to initialize payment order');
   }
 

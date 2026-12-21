@@ -47,24 +47,33 @@ function clearOnboardingCookie(res: Response, req: Request): void {
 function sendOnboardingError(res: Response, err: any, fallback: string, routeLabel = 'onboarding'): void {
   const requestId = String(res.getHeader('X-Request-Id') || crypto.randomBytes(6).toString('hex'));
   const errCode = String(err?.code || '').toUpperCase();
+  const isGatewayError = Boolean(err?.isGatewayError || err?.name === 'PaymentGatewayError');
   const isDbUnavailable =
-    errCode === 'DB_UNAVAILABLE' ||
-    err?.name === 'DbConnectionError' ||
-    ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(errCode);
+    !isGatewayError &&
+    (errCode === 'DB_UNAVAILABLE' ||
+      err?.name === 'DbConnectionError' ||
+      ['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'PROTOCOL_CONNECTION_LOST'].includes(errCode));
   const isSchemaError =
-    errCode === 'ONBOARDING_SCHEMA_INCOMPLETE' ||
-    errCode === 'ER_BAD_FIELD_ERROR' ||
-    errCode === 'ER_NO_SUCH_TABLE' ||
-    errCode === 'ER_DBACCESS_DENIED_ERROR' ||
-    errCode === 'ER_TABLEACCESS_DENIED_ERROR';
-  const isDuplicateError = errCode === 'ER_DUP_ENTRY';
-  const isDbBusy = errCode === 'ER_LOCK_WAIT_TIMEOUT' || errCode === 'ER_LOCK_DEADLOCK';
+    !isGatewayError &&
+    (errCode === 'ONBOARDING_SCHEMA_INCOMPLETE' ||
+      errCode === 'ER_BAD_FIELD_ERROR' ||
+      errCode === 'ER_NO_SUCH_TABLE' ||
+      errCode === 'ER_DBACCESS_DENIED_ERROR' ||
+      errCode === 'ER_TABLEACCESS_DENIED_ERROR');
+  const isDuplicateError = !isGatewayError && errCode === 'ER_DUP_ENTRY';
+  const isDbBusy = !isGatewayError && (errCode === 'ER_LOCK_WAIT_TIMEOUT' || errCode === 'ER_LOCK_DEADLOCK');
 
   let status: number;
   let code: string;
   let safeMsg: string;
 
-  if (isDbUnavailable) {
+  if (isGatewayError) {
+    status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 502;
+    code = errCode || 'PAYMENT_GATEWAY_ERROR';
+    safeMsg = String(err?.safeMessage || fallback);
+  } else if (isDbUnavailable) {
     status = 503;
     code = 'DB_UNAVAILABLE';
     safeMsg = 'Database service is temporarily unavailable. Please retry shortly.';
@@ -88,11 +97,14 @@ function sendOnboardingError(res: Response, err: any, fallback: string, routeLab
     safeMsg = scrubClientErrorMessage(err, fallback, status);
   }
 
-  // Log server-side error details securely (never log request bodies, passwords, cookies, or tokens)
+  // Log server-side error details securely (never log request bodies, passwords, cookies, secrets, or tokens)
   const logPayload = {
     status,
     code: errCode || code,
     message: err?.sqlMessage || err?.message || fallback,
+    ...(isGatewayError && err?.gatewayStatus ? { gatewayStatus: err.gatewayStatus } : {}),
+    ...(isGatewayError && err?.gatewayErrorCode ? { gatewayErrorCode: err.gatewayErrorCode } : {}),
+    ...(isGatewayError && err?.gatewayErrorReason ? { gatewayErrorReason: err.gatewayErrorReason } : {}),
     ...(Array.isArray(err?.failures) ? { failures: err.failures } : {})
   };
   if (status >= 500) {
@@ -284,17 +296,25 @@ onboardingRouter.post('/create-payment-order', requireOnboardingSession, async (
   try {
     const tenant = (req as any).onboardingTenant;
     const actorEmail = (req as any).onboardingEmail;
-    const idempotencyKey = String(req.body?.idempotencyKey || req.headers['x-idempotency-key'] || '').trim();
+    const rawKey = String(req.headers['x-idempotency-key'] || req.body?.idempotencyKey || '').trim();
+    const idempotencyKey = rawKey.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 128);
     const result = await saasService.createOnboardingPaymentOrder(tenant.id, idempotencyKey, actorEmail);
-    res.status(201).json({
+    const statusCode = result.reused || result.alreadyVerified ? 200 : 201;
+    res.status(statusCode).json({
       success: true,
       order: result.order,
       gateway: result.gateway,
+      reused: Boolean(result.reused),
+      alreadyVerified: Boolean(result.alreadyVerified),
       freeTrialSubmitted: Boolean(result.freeTrialSubmitted),
       data: result.context,
-      message: result.freeTrialSubmitted
-        ? 'Free trial application submitted for Super Admin approval.'
-        : 'Payment order initialized securely.'
+      message: result.alreadyVerified
+        ? 'Payment for this organization has already been verified.'
+        : result.freeTrialSubmitted
+          ? 'Free trial application submitted for Super Admin approval.'
+          : result.reused
+            ? 'Resuming existing pending payment order.'
+            : 'Payment order initialized securely.'
     });
   } catch (err: any) {
     sendOnboardingError(res, err, 'Failed to initialize payment order.', 'POST /create-payment-order');
@@ -355,7 +375,16 @@ export async function handlePaymentWebhook(req: Request, res: Response): Promise
     const provider = String(req.params.provider || 'razorpay').trim().toUpperCase();
     const signatureHeader = String(req.headers['x-razorpay-signature'] || '').trim();
     const eventIdHeader = String(req.headers['x-razorpay-event-id'] || '').trim();
-    const rawBody: Buffer | string = (req as any).rawBody || JSON.stringify(req.body || {});
+    const rawBody: Buffer | undefined = (req as any).rawBody;
+    if (!rawBody || rawBody.length === 0) {
+      res.status(400).json({
+        success: false,
+        code: 'MISSING_RAW_WEBHOOK_BODY',
+        message: 'Raw webhook request body is required for signature verification.',
+        error: 'Raw webhook request body is required for signature verification.'
+      });
+      return;
+    }
     const result = await saasService.processPaymentWebhookEvent({
       provider,
       rawBody,

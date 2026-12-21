@@ -181,7 +181,9 @@ export interface OnboardingContextResponse {
   gateway: {
     configured: boolean;
     provider: string;
+    mode?: 'LIVE' | 'TEST' | 'UNKNOWN';
     keyId: string | null;
+    webhookConfigured?: boolean;
     gstRatePercent: number;
     message?: string;
   };

@@ -2780,6 +2780,7 @@ class SaasService {
       gstRate: Number(r.gst_rate || 0),
       gstAmount: Number(r.gst_amount || 0),
       totalAmount: Number(r.total_amount || 0),
+      amountSubunits: Math.round(Number(r.total_amount || 0) * 100),
       currency: String(r.currency || 'INR'),
       provider: String(r.provider || 'RAZORPAY'),
       gatewayOrderId: r.gateway_order_id ? String(r.gateway_order_id) : null,
@@ -3281,7 +3282,18 @@ class SaasService {
     }
   ): Promise<{ alreadySettled: boolean; order: any; invoice: any }> {
     const order = params.orderRow;
-    if (String(order.status).toUpperCase() === 'VERIFIED' || String(order.status).toUpperCase() === 'TRIAL_NO_PAYMENT') {
+    const orderStatusUpper = String(order.status || '').toUpperCase();
+    if (orderStatusUpper === 'VERIFIED' || orderStatusUpper === 'TRIAL_NO_PAYMENT') {
+      if (
+        params.gatewayPaymentId &&
+        order.gateway_payment_id &&
+        String(order.gateway_payment_id) !== String(params.gatewayPaymentId)
+      ) {
+        throw Object.assign(new Error('Payment order is already linked to a different transaction reference.'), {
+          statusCode: 409,
+          code: 'PAYMENT_CONFLICT'
+        });
+      }
       const [invRows]: any = await conn.query(
         'SELECT * FROM `saas_subscription_invoices` WHERE `id` = ? LIMIT 1',
         [order.invoice_id]
@@ -3293,8 +3305,19 @@ class SaasService {
       };
     }
 
-    const invId = `sinv-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const receiptNumber = `RCPT-${new Date().getFullYear()}-${String(Math.floor(100000 + Math.random() * 900000))}`;
+    if (
+      params.gatewayPaymentId &&
+      order.gateway_payment_id &&
+      String(order.gateway_payment_id) !== String(params.gatewayPaymentId)
+    ) {
+      throw Object.assign(new Error('Payment order is already linked to a different transaction reference.'), {
+        statusCode: 409,
+        code: 'PAYMENT_CONFLICT'
+      });
+    }
+
+    const invId = `sinv-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+    const receiptNumber = `RCPT-${new Date().getFullYear()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
     const totalAmount = Number(order.total_amount || 0);
     const subtotal = Number(order.subtotal || 0);
     const gstRate = Number(order.gst_rate || 0);
@@ -3386,160 +3409,349 @@ class SaasService {
     tenantId: string,
     idempotencyKey: string,
     actorEmail: string
-  ): Promise<{ order: any; gateway: any; context: any; freeTrialSubmitted?: boolean }> {
+  ): Promise<{
+    order: any;
+    gateway: any;
+    context: any;
+    freeTrialSubmitted?: boolean;
+    reused?: boolean;
+    alreadyVerified?: boolean;
+  }> {
     const pool = await this.tryGetRawPool();
     await this.ensureOnboardingSchemaReady(pool);
-    const tenant = await this.getTenantBySubdomainOrId(tenantId);
-    if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
 
-    if (!tenant.selectedPlanId) {
-      throw Object.assign(new Error('Please select a subscription package before proceeding to payment.'), {
-        statusCode: 400,
-        code: 'PACKAGE_SELECTION_REQUIRED'
-      });
-    }
+    // Serialize order creation per tenant to eliminate duplicate Razorpay orders from concurrent clicks
+    const lockConn = await pool.getConnection();
+    const lockName = `onb_po_${crypto.createHash('sha256').update(String(tenantId)).digest('hex').slice(0, 32)}`;
+    let lockAcquired = false;
 
-    const allowedStates: OnboardingStatus[] = ['PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'];
-    if (!allowedStates.includes(tenant.onboardingStatus)) {
-      throw Object.assign(
-        new Error(`Payment order cannot be created in current status "${tenant.onboardingStatus}".`),
-        { statusCode: 409, code: 'INVALID_ONBOARDING_STATE' }
+    try {
+      const [lockRows]: any = await lockConn.query('SELECT GET_LOCK(?, 10) AS acquired', [lockName]);
+      lockAcquired = Number(lockRows?.[0]?.acquired || 0) === 1;
+      if (!lockAcquired) {
+        throw Object.assign(
+          new Error('A payment order request is already being processed for your organization. Please wait a moment.'),
+          { statusCode: 409, code: 'PAYMENT_ORDER_IN_PROGRESS' }
+        );
+      }
+
+      const tenant = await this.getTenantBySubdomainOrId(tenantId);
+      if (!tenant) throw Object.assign(new Error('Organization not found.'), { statusCode: 404 });
+
+      if (['PENDING_ADMIN_APPROVAL', 'PAYMENT_VERIFIED'].includes(tenant.onboardingStatus) && tenant.paymentVerified) {
+        const orders = await this.listPaymentOrders(tenant.id);
+        const verifiedOrder = orders.find((o) => o.status === 'VERIFIED' || o.status === 'TRIAL_NO_PAYMENT') || orders[0] || null;
+        return {
+          order: verifiedOrder,
+          gateway: paymentGatewayService.getPublicGatewayConfig(),
+          context: await this.getOnboardingContext(tenant.id),
+          reused: true,
+          alreadyVerified: true
+        };
+      }
+
+      if (!tenant.selectedPlanId) {
+        throw Object.assign(new Error('Please select a subscription package before proceeding to payment.'), {
+          statusCode: 400,
+          code: 'PACKAGE_SELECTION_REQUIRED'
+        });
+      }
+
+      const allowedStates: OnboardingStatus[] = ['PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING'];
+      if (!allowedStates.includes(tenant.onboardingStatus)) {
+        throw Object.assign(
+          new Error(`Payment order cannot be created in current status "${tenant.onboardingStatus}".`),
+          { statusCode: 409, code: 'INVALID_ONBOARDING_STATE' }
+        );
+      }
+
+      const plans = await this.listPlans();
+      const plan = plans.find((p) => p.id === tenant.selectedPlanId && p.isActive && !p.isCustom);
+      if (!plan) {
+        throw Object.assign(new Error('Selected subscription package is no longer active.'), {
+          statusCode: 400,
+          code: 'INVALID_PLAN'
+        });
+      }
+
+      const planCurrency = String(plan.currency || 'INR').trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(planCurrency)) {
+        throw Object.assign(new Error('Selected subscription package has an invalid currency configuration.'), {
+          statusCode: 400,
+          code: 'INVALID_PAYMENT_CURRENCY'
+        });
+      }
+
+      const pricing = computeSubscriptionPricing(plan.price);
+      const cleanIdemp = String(idempotencyKey || `idemp-${tenant.id}-${plan.id}-${crypto.randomBytes(8).toString('hex')}`)
+        .trim()
+        .replace(/[^a-zA-Z0-9._:-]/g, '')
+        .slice(0, 128);
+
+      // 1. Check caller-supplied idempotency key (global uniqueness guard)
+      const [existingByKey]: any = await lockConn.query(
+        'SELECT * FROM `saas_payment_orders` WHERE `idempotency_key` = ? LIMIT 1',
+        [cleanIdemp]
       );
-    }
+      if (Array.isArray(existingByKey) && existingByKey.length > 0) {
+        const existingRow = existingByKey[0];
+        if (String(existingRow.tenant_id) !== tenant.id) {
+          throw Object.assign(new Error('Idempotency key conflicts with another payment order.'), {
+            statusCode: 409,
+            code: 'IDEMPOTENCY_KEY_CONFLICT'
+          });
+        }
+        const existingStatus = String(existingRow.status || '').toUpperCase();
+        const existingSubunits = Math.round(Number(existingRow.total_amount || 0) * 100);
+        const existingCurrency = String(existingRow.currency || 'INR').trim().toUpperCase();
+        const matchesSelection =
+          String(existingRow.plan_id) === plan.id &&
+          existingSubunits === pricing.totalAmountSubunits &&
+          existingCurrency === planCurrency;
 
-    const plans = await this.listPlans();
-    const plan = plans.find((p) => p.id === tenant.selectedPlanId && p.isActive && !p.isCustom);
-    if (!plan) {
-      throw Object.assign(new Error('Selected subscription package is no longer active.'), { statusCode: 400, code: 'INVALID_PLAN' });
-    }
+        if (!matchesSelection) {
+          throw Object.assign(
+            new Error('Payment request key does not match the currently selected package or amount. Please retry.'),
+            { statusCode: 409, code: 'IDEMPOTENCY_KEY_CONFLICT' }
+          );
+        }
 
-    const cleanIdemp = String(idempotencyKey || `idemp-${tenant.id}-${plan.id}-${Date.now()}`).trim().slice(0, 128);
-    const pricing = computeSubscriptionPricing(plan.price);
+        if (existingStatus === 'VERIFIED' || existingStatus === 'TRIAL_NO_PAYMENT') {
+          return {
+            order: this.mapPaymentOrderRow(existingRow),
+            gateway: paymentGatewayService.getPublicGatewayConfig(),
+            context: await this.getOnboardingContext(tenant.id),
+            reused: true,
+            alreadyVerified: true
+          };
+        }
 
-    // Return existing order if caller retried with same idempotency key
-    const [existingByKey]: any = await pool.query(
-      'SELECT * FROM `saas_payment_orders` WHERE `idempotency_key` = ? AND `tenant_id` = ? LIMIT 1',
-      [cleanIdemp, tenant.id]
-    );
-    if (Array.isArray(existingByKey) && existingByKey.length > 0) {
-      const existingOrder = this.mapPaymentOrderRow(existingByKey[0]);
-      return {
-        order: existingOrder,
-        gateway: paymentGatewayService.getPublicGatewayConfig(),
-        context: await this.getOnboardingContext(tenant.id)
-      };
-    }
+        if (existingStatus === 'PAYMENT_PENDING' && existingRow.gateway_order_id) {
+          return {
+            order: this.mapPaymentOrderRow(existingRow),
+            gateway: paymentGatewayService.getPublicGatewayConfig(),
+            context: await this.getOnboardingContext(tenant.id),
+            reused: true
+          };
+        }
 
-    const orderId = `po-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
-    const orderRef = `SU-ORD-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+        if (existingStatus === 'FAILED') {
+          throw Object.assign(
+            new Error('The previous payment attempt failed. Please click Retry Payment to start a new order.'),
+            { statusCode: 409, code: 'IDEMPOTENCY_ORDER_FAILED' }
+          );
+        }
+      }
 
-    // Free Trial (server-confirmed price === 0): still goes through PENDING_ADMIN_APPROVAL
-    if (pricing.totalAmount === 0) {
-      const conn = await pool.getConnection();
+      // 2. Reuse active PAYMENT_PENDING order for identical tenant + plan + amount + currency
+      //    so refreshes, double-clicks, or network drops never create duplicate gateway orders.
+      if (pricing.totalAmount > 0 && tenant.onboardingStatus !== 'PAYMENT_FAILED') {
+        const [activePendingRows]: any = await lockConn.query(
+          `SELECT * FROM \`saas_payment_orders\`
+           WHERE \`tenant_id\` = ? AND \`plan_id\` = ? AND \`provider\` = 'RAZORPAY'
+             AND \`status\` = 'PAYMENT_PENDING' AND \`gateway_order_id\` IS NOT NULL
+             AND \`created_at\` >= DATE_SUB(NOW(), INTERVAL 6 HOUR)
+           ORDER BY \`created_at\` DESC LIMIT 1`,
+          [tenant.id, plan.id]
+        );
+        if (Array.isArray(activePendingRows) && activePendingRows.length > 0) {
+          const pendingRow = activePendingRows[0];
+          const pendingSubunits = Math.round(Number(pendingRow.total_amount || 0) * 100);
+          const pendingCurrency = String(pendingRow.currency || 'INR').trim().toUpperCase();
+          if (pendingSubunits === pricing.totalAmountSubunits && pendingCurrency === planCurrency) {
+            return {
+              order: this.mapPaymentOrderRow(pendingRow),
+              gateway: paymentGatewayService.getPublicGatewayConfig(),
+              context: await this.getOnboardingContext(tenant.id),
+              reused: true
+            };
+          }
+        }
+      }
+
+      const orderId = `po-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
+      const orderRef = `SU-ORD-${new Date().getFullYear()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+
+      // Free Trial (server-confirmed price === 0): still goes through PENDING_ADMIN_APPROVAL
+      if (pricing.totalAmount === 0) {
+        let txStarted = false;
+        try {
+          await lockConn.beginTransaction();
+          txStarted = true;
+          await lockConn.query(
+            `INSERT INTO \`saas_payment_orders\`
+             (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
+              \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+              \`currency\`, \`provider\`, \`status\`, \`metadata_json\`)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'FREE_TRIAL', 'CREATED', ?)`,
+            [
+              orderId,
+              orderRef,
+              cleanIdemp,
+              tenant.id,
+              plan.id,
+              plan.name,
+              plan.billingCycle,
+              plan.durationDays,
+              planCurrency,
+              JSON.stringify({ source: 'FREE_TRIAL' })
+            ]
+          );
+          const [orderRows]: any = await lockConn.query(
+            'SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1 FOR UPDATE',
+            [orderId]
+          );
+          const settled = await this.settlePaymentOrderInTransaction(lockConn, {
+            orderRow: orderRows[0],
+            gatewayPaymentId: `TRIAL-${orderRef}`,
+            gatewaySignature: '',
+            source: 'FREE_TRIAL',
+            actorEmail
+          });
+          await lockConn.commit();
+          txStarted = false;
+
+          await this.appendAuditLog({
+            actorScope: 'TENANT_USER',
+            actorId: tenant.id,
+            actorEmail: actorEmail || tenant.ownerEmail,
+            tenantId: tenant.id,
+            action: 'ORG_FREE_TRIAL_SUBMITTED_FOR_APPROVAL',
+            resource: 'saas_payment_orders',
+            details: { orderRef, planName: plan.name }
+          }).catch(() => {});
+
+          await this.createSaasNotification({
+            tenantId: tenant.id,
+            type: 'ORG_APPROVAL_PENDING',
+            severity: 'INFO',
+            title: `Approval Needed: ${tenant.companyName}`,
+            message: `Free trial registration (${plan.name}) submitted and awaiting Super Admin approval.`
+          }).catch(() => {});
+
+          return {
+            order: settled.order,
+            gateway: paymentGatewayService.getPublicGatewayConfig(),
+            context: await this.getOnboardingContext(tenant.id),
+            freeTrialSubmitted: true
+          };
+        } catch (err) {
+          if (txStarted) await lockConn.rollback().catch(() => {});
+          throw err;
+        }
+      }
+
+      // Paid package: create order exclusively server-side with trusted package pricing
+      const gatewayOrder = await paymentGatewayService.createGatewayOrder({
+        amountInr: pricing.totalAmount,
+        currency: planCurrency,
+        receipt: orderRef,
+        notes: {
+          tenantId: tenant.id,
+          companyName: tenant.companyName.slice(0, 80),
+          planId: plan.id,
+          planCode: plan.code,
+          billingCycle: plan.billingCycle,
+          orderRef
+        }
+      });
+
+      const orderMetadata = JSON.stringify({
+        gatewayMode: gatewayOrder.mode,
+        gatewayStatus: gatewayOrder.status,
+        amountSubunits: gatewayOrder.amountSubunits
+      });
+
       let txStarted = false;
       try {
-        await conn.beginTransaction();
+        await lockConn.beginTransaction();
         txStarted = true;
-        await conn.query(
+        await lockConn.query(
           `INSERT INTO \`saas_payment_orders\`
            (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
             \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
-            \`currency\`, \`provider\`, \`status\`)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'FREE_TRIAL', 'CREATED')`,
-          [orderId, orderRef, cleanIdemp, tenant.id, plan.id, plan.name, plan.billingCycle, plan.durationDays, plan.currency]
+            \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`, \`metadata_json\`)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAYMENT_PENDING', ?)`,
+          [
+            orderId,
+            orderRef,
+            cleanIdemp,
+            tenant.id,
+            plan.id,
+            plan.name,
+            plan.billingCycle,
+            plan.durationDays,
+            pricing.subtotal,
+            pricing.gstRate,
+            pricing.gstAmount,
+            pricing.totalAmount,
+            gatewayOrder.currency,
+            gatewayOrder.provider,
+            gatewayOrder.gatewayOrderId,
+            orderMetadata
+          ]
         );
-        const [orderRows]: any = await conn.query('SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1 FOR UPDATE', [orderId]);
-        const settled = await this.settlePaymentOrderInTransaction(conn, {
-          orderRow: orderRows[0],
-          gatewayPaymentId: `TRIAL-${orderRef}`,
-          gatewaySignature: '',
-          source: 'FREE_TRIAL',
-          actorEmail
-        });
-        await conn.commit();
+
+        await lockConn.query(
+          `UPDATE \`saas_tenants\`
+           SET \`onboarding_status\` = 'PAYMENT_PENDING', \`last_payment_order_id\` = ?
+           WHERE \`id\` = ? AND \`onboarding_status\` IN ('PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING')`,
+          [orderId, tenant.id]
+        );
+
+        await lockConn.commit();
         txStarted = false;
-
-        await this.appendAuditLog({
-          actorScope: 'TENANT_USER',
-          actorId: tenant.id,
-          actorEmail: actorEmail || tenant.ownerEmail,
-          tenantId: tenant.id,
-          action: 'ORG_FREE_TRIAL_SUBMITTED_FOR_APPROVAL',
-          resource: 'saas_payment_orders',
-          details: { orderRef, planName: plan.name }
-        }).catch(() => {});
-
-        await this.createSaasNotification({
-          tenantId: tenant.id,
-          type: 'ORG_APPROVAL_PENDING',
-          severity: 'INFO',
-          title: `Approval Needed: ${tenant.companyName}`,
-          message: `Free trial registration (${plan.name}) submitted and awaiting Super Admin approval.`
-        }).catch(() => {});
-
-        return {
-          order: settled.order,
-          gateway: paymentGatewayService.getPublicGatewayConfig(),
-          context: await this.getOnboardingContext(tenant.id),
-          freeTrialSubmitted: true
-        };
-      } catch (err) {
-        if (txStarted) await conn.rollback().catch(() => {});
-        throw err;
-      } finally {
-        conn.release();
+      } catch (dbErr: any) {
+        if (txStarted) await lockConn.rollback().catch(() => {});
+        if (String(dbErr?.code || '').toUpperCase() === 'ER_DUP_ENTRY') {
+          const [winnerRows]: any = await lockConn.query(
+            'SELECT * FROM `saas_payment_orders` WHERE `idempotency_key` = ? AND `tenant_id` = ? LIMIT 1',
+            [cleanIdemp, tenant.id]
+          );
+          if (Array.isArray(winnerRows) && winnerRows[0]) {
+            return {
+              order: this.mapPaymentOrderRow(winnerRows[0]),
+              gateway: paymentGatewayService.getPublicGatewayConfig(),
+              context: await this.getOnboardingContext(tenant.id),
+              reused: true
+            };
+          }
+        }
+        throw dbErr;
       }
-    }
 
-    // Paid package: require live server-configured gateway — NEVER fake or bypass payment
-    const gatewayOrder = await paymentGatewayService.createGatewayOrder({
-      amountInr: pricing.totalAmount,
-      currency: plan.currency || 'INR',
-      receipt: orderRef,
-      notes: {
+      await this.appendAuditLog({
+        actorScope: 'TENANT_USER',
+        actorId: tenant.id,
+        actorEmail: actorEmail || tenant.ownerEmail,
         tenantId: tenant.id,
-        companyName: tenant.companyName.slice(0, 80),
-        planCode: plan.code,
-        orderRef
+        action: 'ORG_PAYMENT_ORDER_CREATED',
+        resource: 'saas_payment_orders',
+        details: {
+          orderRef,
+          gatewayOrderId: gatewayOrder.gatewayOrderId,
+          gatewayMode: gatewayOrder.mode,
+          totalAmount: pricing.totalAmount,
+          currency: gatewayOrder.currency
+        }
+      }).catch(() => {});
+
+      const [createdRows]: any = await lockConn.query(
+        'SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1',
+        [orderId]
+      );
+      return {
+        order: createdRows?.[0] ? this.mapPaymentOrderRow(createdRows[0]) : null,
+        gateway: paymentGatewayService.getPublicGatewayConfig(),
+        context: await this.getOnboardingContext(tenant.id),
+        reused: false
+      };
+    } finally {
+      if (lockAcquired) {
+        await lockConn.query('SELECT RELEASE_LOCK(?)', [lockName]).catch(() => {});
       }
-    });
-
-    await pool.query(
-      `INSERT INTO \`saas_payment_orders\`
-       (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
-        \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
-        \`currency\`, \`provider\`, \`gateway_order_id\`, \`status\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PAYMENT_PENDING')`,
-      [
-        orderId, orderRef, cleanIdemp, tenant.id, plan.id, plan.name,
-        plan.billingCycle, plan.durationDays, pricing.subtotal, pricing.gstRate, pricing.gstAmount, pricing.totalAmount,
-        gatewayOrder.currency, gatewayOrder.provider, gatewayOrder.gatewayOrderId
-      ]
-    );
-
-    await pool.query(
-      `UPDATE \`saas_tenants\`
-       SET \`onboarding_status\` = 'PAYMENT_PENDING', \`last_payment_order_id\` = ?
-       WHERE \`id\` = ? AND \`onboarding_status\` IN ('PACKAGE_SELECTED', 'PAYMENT_FAILED', 'PAYMENT_PENDING')`,
-      [orderId, tenant.id]
-    );
-
-    await this.appendAuditLog({
-      actorScope: 'TENANT_USER',
-      actorId: tenant.id,
-      actorEmail: actorEmail || tenant.ownerEmail,
-      tenantId: tenant.id,
-      action: 'ORG_PAYMENT_ORDER_CREATED',
-      resource: 'saas_payment_orders',
-      details: { orderRef, gatewayOrderId: gatewayOrder.gatewayOrderId, totalAmount: pricing.totalAmount }
-    }).catch(() => {});
-
-    const [createdRows]: any = await pool.query('SELECT * FROM `saas_payment_orders` WHERE `id` = ? LIMIT 1', [orderId]);
-    return {
-      order: createdRows?.[0] ? this.mapPaymentOrderRow(createdRows[0]) : null,
-      gateway: paymentGatewayService.getPublicGatewayConfig(),
-      context: await this.getOnboardingContext(tenant.id)
-    };
+      lockConn.release();
+    }
   }
 
   public async verifyOnboardingPaymentCallback(
@@ -3565,6 +3777,87 @@ class SaasService {
 
     const pool = await this.tryGetRawPool();
     await this.ensureOnboardingSchemaReady(pool);
+
+    // Pre-verify order & signature before opening a write lock, and optionally cross-check Razorpay payment details
+    const [preOrderRows]: any = await pool.query(
+      'SELECT * FROM `saas_payment_orders` WHERE `tenant_id` = ? AND `gateway_order_id` = ? LIMIT 1',
+      [tenantId, gatewayOrderId]
+    );
+    if (!Array.isArray(preOrderRows) || preOrderRows.length === 0) {
+      throw Object.assign(new Error('Payment order not found for this organization.'), {
+        statusCode: 404,
+        code: 'PAYMENT_ORDER_NOT_FOUND'
+      });
+    }
+    const preOrderRow = preOrderRows[0];
+
+    if (payload.orderRef && String(payload.orderRef).trim() && String(payload.orderRef).trim() !== String(preOrderRow.order_ref)) {
+      throw Object.assign(new Error('Payment order reference does not match the gateway order.'), {
+        statusCode: 400,
+        code: 'PAYMENT_ORDER_MISMATCH'
+      });
+    }
+
+    if (String(preOrderRow.status).toUpperCase() === 'TRIAL_NO_PAYMENT') {
+      throw Object.assign(new Error('Free trial order does not accept gateway payment callbacks.'), {
+        statusCode: 409,
+        code: 'INVALID_PAYMENT_ORDER_STATE'
+      });
+    }
+
+    const sigValidPre = paymentGatewayService.verifyPaymentSignature({
+      gatewayOrderId,
+      gatewayPaymentId,
+      gatewaySignature
+    });
+
+    // Defense-in-depth: confirm amount, currency, order ID, and status with Razorpay API outside DB row lock
+    if (sigValidPre && String(preOrderRow.status).toUpperCase() !== 'VERIFIED' && paymentGatewayService.isConfigured()) {
+      const expectedSubunits = Math.round(Number(preOrderRow.total_amount || 0) * 100);
+      const expectedCurrency = String(preOrderRow.currency || 'INR').trim().toUpperCase();
+      try {
+        const fetchedPayment = await paymentGatewayService.fetchGatewayPayment(gatewayPaymentId);
+        if (fetchedPayment.orderId && fetchedPayment.orderId !== gatewayOrderId) {
+          throw Object.assign(new Error('Payment transaction does not belong to this order.'), {
+            statusCode: 400,
+            code: 'PAYMENT_ORDER_MISMATCH'
+          });
+        }
+        if (fetchedPayment.currency && fetchedPayment.currency !== expectedCurrency) {
+          throw Object.assign(new Error('Payment currency does not match the order currency.'), {
+            statusCode: 400,
+            code: 'PAYMENT_CURRENCY_MISMATCH'
+          });
+        }
+        if (Number.isFinite(fetchedPayment.amountSubunits) && fetchedPayment.amountSubunits !== expectedSubunits) {
+          throw Object.assign(new Error('Payment amount does not match the calculated order total.'), {
+            statusCode: 400,
+            code: 'PAYMENT_AMOUNT_MISMATCH'
+          });
+        }
+        if (!['captured', 'authorized'].includes(fetchedPayment.status)) {
+          throw Object.assign(
+            new Error(`Payment was not completed at the gateway (status: ${fetchedPayment.status || 'unknown'}).`),
+            { statusCode: 400, code: 'PAYMENT_NOT_CAPTURED' }
+          );
+        }
+      } catch (lookupErr: any) {
+        if (lookupErr?.isGatewayError) {
+          // If gateway lookup is temporarily unreachable or timed out after valid HMAC-SHA256 proof,
+          // log and proceed using cryptographic proof; reject explicit 400/404 mismatches.
+          if (lookupErr.statusCode === 400 || lookupErr.statusCode === 404) {
+            throw lookupErr;
+          }
+          console.warn(
+            `[Payment Verification] Razorpay payment lookup skipped due to transient gateway error (${lookupErr.code}):`,
+            lookupErr.message
+          );
+        } else {
+          throw lookupErr;
+        }
+      }
+    }
+
     const conn = await pool.getConnection();
     let txStarted = false;
     let settledResult: { alreadySettled: boolean; order: any; invoice: any } | null = null;
@@ -3593,13 +3886,9 @@ class SaasService {
         });
       }
 
-      const sigValid = paymentGatewayService.verifyPaymentSignature({
-        gatewayOrderId,
-        gatewayPaymentId,
-        gatewaySignature
-      });
-      if (!sigValid) {
-        if (String(orderRow.status).toUpperCase() !== 'VERIFIED') {
+      if (!sigValidPre) {
+        const currentStatus = String(orderRow.status).toUpperCase();
+        if (currentStatus !== 'VERIFIED' && currentStatus !== 'TRIAL_NO_PAYMENT') {
           await conn.query(
             `UPDATE \`saas_payment_orders\` SET \`status\` = 'FAILED', \`failure_reason\` = 'Invalid payment signature' WHERE \`id\` = ?`,
             [orderRow.id]
@@ -3724,6 +4013,13 @@ class SaasService {
       throw Object.assign(new Error('Unsupported payment webhook provider.'), { statusCode: 400, code: 'UNSUPPORTED_PROVIDER' });
     }
 
+    if (!paymentGatewayService.isWebhookConfigured()) {
+      throw Object.assign(
+        new Error('Payment webhook secret is not configured on this server. Set RAZORPAY_WEBHOOK_SECRET in server environment variables.'),
+        { statusCode: 503, code: 'WEBHOOK_SECRET_NOT_CONFIGURED' }
+      );
+    }
+
     const valid = paymentGatewayService.verifyWebhookSignature({
       rawBody: params.rawBody,
       signatureHeader: params.signatureHeader
@@ -3738,8 +4034,8 @@ class SaasService {
     const gatewayOrderId = String(paymentEntity?.order_id || orderEntity?.id || '').trim();
     const gatewayPaymentId = String(paymentEntity?.id || '').trim();
     const rawEventId =
-      String(params.eventIdHeader || '').trim() ||
-      `${provider}:${eventType}:${gatewayOrderId || 'no-ord'}:${gatewayPaymentId || 'no-pmt'}`;
+      String(params.eventIdHeader || '').trim().slice(0, 191) ||
+      `${provider}:${eventType}:${gatewayOrderId || 'no-ord'}:${gatewayPaymentId || 'no-pmt'}`.slice(0, 191);
 
     const pool = await this.tryGetRawPool();
     await this.ensureOnboardingSchemaReady(pool);
@@ -3772,18 +4068,56 @@ class SaasService {
         const orderRow = Array.isArray(orderRows) && orderRows[0] ? orderRows[0] : null;
 
         if (orderRow) {
+          const expectedSubunits = Math.round(Number(orderRow.total_amount || 0) * 100);
+          const expectedCurrency = String(orderRow.currency || 'INR').trim().toUpperCase();
+
           if (eventType === 'payment.captured' || eventType === 'order.paid') {
-            const settled = await this.settlePaymentOrderInTransaction(conn, {
-              orderRow,
-              gatewayPaymentId: gatewayPaymentId || `wh-${gatewayOrderId}`,
-              gatewaySignature: String(params.signatureHeader || '').slice(0, 250),
-              source: 'WEBHOOK',
-              actorEmail: 'razorpay-webhook'
-            });
-            action = settled.alreadySettled ? 'ALREADY_VERIFIED' : 'PAYMENT_VERIFIED_VIA_WEBHOOK';
-            if (!settled.alreadySettled) {
-              newlySettledTenantId = String(orderRow.tenant_id);
-              settledOrderSummary = settled.order;
+            const reportedAmountRaw =
+              paymentEntity?.amount !== undefined
+                ? paymentEntity.amount
+                : orderEntity?.amount_paid !== undefined
+                  ? orderEntity.amount_paid
+                  : orderEntity?.amount;
+            const reportedCurrency = String(paymentEntity?.currency || orderEntity?.currency || expectedCurrency)
+              .trim()
+              .toUpperCase();
+
+            if (paymentEntity?.status && String(paymentEntity.status).toLowerCase() === 'failed') {
+              action = 'IGNORED_FAILED_ENTITY';
+            } else if (reportedAmountRaw !== undefined && Number(reportedAmountRaw) !== expectedSubunits) {
+              action = 'AMOUNT_MISMATCH_REJECTED';
+              console.error('[Payment Webhook] Amount mismatch rejected', {
+                eventId: rawEventId,
+                gatewayOrderId,
+                expectedSubunits,
+                reportedAmount: Number(reportedAmountRaw)
+              });
+            } else if (reportedCurrency !== expectedCurrency) {
+              action = 'CURRENCY_MISMATCH_REJECTED';
+              console.error('[Payment Webhook] Currency mismatch rejected', {
+                eventId: rawEventId,
+                gatewayOrderId,
+                expectedCurrency,
+                reportedCurrency
+              });
+            } else {
+              const effectivePaymentId = gatewayPaymentId || `wh-${gatewayOrderId}`;
+              if (orderRow.gateway_payment_id && String(orderRow.gateway_payment_id) !== effectivePaymentId) {
+                action = 'PAYMENT_CONFLICT_REJECTED';
+              } else {
+                const settled = await this.settlePaymentOrderInTransaction(conn, {
+                  orderRow,
+                  gatewayPaymentId: effectivePaymentId,
+                  gatewaySignature: String(params.signatureHeader || '').slice(0, 250),
+                  source: 'WEBHOOK',
+                  actorEmail: 'razorpay-webhook'
+                });
+                action = settled.alreadySettled ? 'ALREADY_VERIFIED' : 'PAYMENT_VERIFIED_VIA_WEBHOOK';
+                if (!settled.alreadySettled) {
+                  newlySettledTenantId = String(orderRow.tenant_id);
+                  settledOrderSummary = settled.order;
+                }
+              }
             }
           } else if (eventType === 'payment.failed') {
             if (!['VERIFIED', 'TRIAL_NO_PAYMENT'].includes(String(orderRow.status).toUpperCase())) {
@@ -3820,8 +4154,11 @@ class SaasService {
 
       await conn.commit();
       txStarted = false;
-    } catch (err) {
+    } catch (err: any) {
       if (txStarted) await conn.rollback().catch(() => {});
+      if (String(err?.code || '').toUpperCase() === 'ER_DUP_ENTRY') {
+        return { accepted: true, duplicate: true, action: 'DUPLICATE_SKIPPED' };
+      }
       throw err;
     } finally {
       conn.release();
