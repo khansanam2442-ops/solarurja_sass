@@ -387,9 +387,17 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
           </div>
         </div>
 
-        <div className="text-center mt-5 text-[11px] text-slate-400 flex items-center justify-center gap-1.5">
-          <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
-          <span>Isolated SaaS Control Plane • Strict Cross-Tenant Enforcement</span>
+        <div className="text-center mt-5 text-[11px] text-slate-400 flex flex-col items-center gap-2">
+          <div className="flex items-center justify-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-amber-500" />
+            <span>Isolated SaaS Control Plane • Strict Cross-Tenant Enforcement</span>
+          </div>
+          <a
+            href="/"
+            className="text-slate-300 hover:text-white underline underline-offset-2 transition-colors"
+          >
+            ← Back to Solar Urja ERP Website
+          </a>
         </div>
       </div>
     </div>

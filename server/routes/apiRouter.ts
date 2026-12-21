@@ -9,6 +9,7 @@ import { isOpaqueSessionToken, isTokenRevoked, revokeToken, verifyToken } from '
 import {
   apiRateLimiter,
   authRateLimiter,
+  enquiryRateLimiter,
   filterExpensesForActor,
   filterNotificationsForActor,
   filterServiceTicketsForActor,
@@ -32,6 +33,7 @@ import {
   validateEmailConfigInput,
   verifyAndSendTestEmail
 } from '../services/emailService';
+import { sendPlatformNotificationEmail } from '../services/platformEmailService';
 import { saasService } from '../services/saasService';
 import { saasRouter } from './saasRouter';
 import { defaultDashboardReportsRouter } from './dashboardReportsRouter';
@@ -543,6 +545,168 @@ apiRouter.get('/public/branding/logo/:slug/:filename', async (req: Request, res:
     res.sendFile(fullPath);
   } catch (err: any) {
     sendApiError(res, err, 'Failed to load company logo');
+  }
+});
+
+// Public marketing website Contact / Enquiry endpoint (strictly validated, rate-limited, parameterized MySQL persistence)
+const ALLOWED_ENQUIRY_TYPES = new Set(['GENERAL', 'DEMO', 'CUSTOM_ENTERPRISE', 'SUPPORT', 'PARTNERSHIP']);
+const ALLOWED_PLAN_SLUGS = new Set(['plan-starter', 'plan-growth', 'plan-professional', 'plan-enterprise', 'custom-enterprise']);
+
+function escapeEnquiryHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+apiRouter.post('/public/enquiries', enquiryRateLimiter, async (req: Request, res: Response) => {
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const name = String(body.name || '').trim().replace(/\s+/g, ' ');
+    const organization = String(body.organization || '').trim().replace(/\s+/g, ' ');
+    const email = String(body.email || '').trim().toLowerCase();
+    const phone = String(body.phone || '').trim().replace(/\s+/g, ' ');
+    const message = String(body.message || '').trim();
+    const rawType = String(body.enquiryType || 'GENERAL').trim().toUpperCase();
+    const enquiryType = ALLOWED_ENQUIRY_TYPES.has(rawType) ? rawType : 'GENERAL';
+    const rawPlan = String(body.interestedPlan || '').trim().toLowerCase();
+    const interestedPlan = ALLOWED_PLAN_SLUGS.has(rawPlan) ? rawPlan : null;
+    const rawSourcePath = String(body.sourcePath || '/').trim().slice(0, 190);
+    const sourcePath = rawSourcePath.startsWith('/') ? rawSourcePath : '/';
+    // Simple honeypot field — silently accept spam bots without writing to DB
+    const websiteTrap = String(body.website || '').trim();
+    if (websiteTrap.length > 0) {
+      return res.status(200).json({
+        success: true,
+        message: 'Thank you. Your enquiry has been received.'
+      });
+    }
+
+    const fieldErrors: Record<string, string> = {};
+    if (name.length < 2 || name.length > 120) {
+      fieldErrors.name = 'Please enter your full name (2–120 characters).';
+    }
+    if (organization.length < 2 || organization.length > 160) {
+      fieldErrors.organization = 'Please enter your organization or company name (2–160 characters).';
+    }
+    if (!email || email.length > 190 || !isValidEmailAddress(email)) {
+      fieldErrors.email = 'Please enter a valid email address.';
+    }
+    const phoneDigits = phone.replace(/[^\d]/g, '');
+    if (phone.length < 7 || phone.length > 32 || phoneDigits.length < 7 || phoneDigits.length > 15) {
+      fieldErrors.phone = 'Please enter a valid phone number.';
+    }
+    if (message.length < 10 || message.length > 3000) {
+      fieldErrors.message = 'Please enter a message between 10 and 3,000 characters.';
+    }
+
+    if (Object.keys(fieldErrors).length > 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'VALIDATION_ERROR',
+        error: Object.values(fieldErrors)[0],
+        message: Object.values(fieldErrors)[0],
+        fieldErrors
+      });
+    }
+
+    const pool = dbManager.getRawPool();
+    if (!pool) {
+      return res.status(503).json({
+        success: false,
+        code: 'DB_UNAVAILABLE',
+        error: 'Enquiry service is temporarily unavailable because the database connection is offline. Please try again later.',
+        message: 'Enquiry service is temporarily unavailable because the database connection is offline. Please try again later.'
+      });
+    }
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS \`solar_contact_enquiries\` (
+        \`id\` VARCHAR(64) PRIMARY KEY,
+        \`reference_code\` VARCHAR(32) NOT NULL UNIQUE,
+        \`name\` VARCHAR(120) NOT NULL,
+        \`organization\` VARCHAR(160) NOT NULL,
+        \`email\` VARCHAR(191) NOT NULL,
+        \`phone\` VARCHAR(32) NOT NULL,
+        \`enquiry_type\` VARCHAR(48) NOT NULL DEFAULT 'GENERAL',
+        \`interested_plan\` VARCHAR(64) DEFAULT NULL,
+        \`message\` TEXT NOT NULL,
+        \`source_path\` VARCHAR(191) DEFAULT '/',
+        \`ip_address\` VARCHAR(64) DEFAULT NULL,
+        \`user_agent\` VARCHAR(512) DEFAULT NULL,
+        \`status\` VARCHAR(32) NOT NULL DEFAULT 'NEW',
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        INDEX \`idx_contact_enquiries_status\` (\`status\`),
+        INDEX \`idx_contact_enquiries_created\` (\`created_at\`),
+        INDEX \`idx_contact_enquiries_email\` (\`email\`)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    `);
+
+    const id = `enq_${crypto.randomBytes(12).toString('hex')}`;
+    const referenceCode = `SU-ENQ-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    const ipAddress = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim().slice(0, 64) || null;
+    const userAgent = String(req.headers['user-agent'] || '').trim().slice(0, 512) || null;
+
+    await pool.query(
+      `INSERT INTO solar_contact_enquiries
+        (id, reference_code, name, organization, email, phone, enquiry_type, interested_plan, message, source_path, ip_address, user_agent, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'NEW')`,
+      [id, referenceCode, name, organization, email, phone, enquiryType, interestedPlan, message, sourcePath, ipAddress, userAgent]
+    );
+
+    const notifyTo = String(process.env.CONTACT_NOTIFICATION_EMAIL || process.env.SMTP_FROM || '').trim();
+    if (notifyTo && isValidEmailAddress(notifyTo)) {
+      const subject = `[Solar Urja ERP] New ${enquiryType.replace(/_/g, ' ')} Enquiry — ${organization} (${referenceCode})`;
+      const text = [
+        `Reference: ${referenceCode}`,
+        `Name: ${name}`,
+        `Organization: ${organization}`,
+        `Email: ${email}`,
+        `Phone: ${phone}`,
+        `Type: ${enquiryType}`,
+        interestedPlan ? `Interested Plan: ${interestedPlan}` : null,
+        '',
+        'Message:',
+        message
+      ].filter(Boolean).join('\n');
+      const html = `
+        <div style="font-family:Arial,sans-serif;max-width:600px;color:#0f172a">
+          <h2 style="margin:0 0 12px;color:#c2410c">New Solar Urja ERP Enquiry</h2>
+          <p style="margin:0 0 12px;color:#475569">Reference: <strong>${escapeEnquiryHtml(referenceCode)}</strong></p>
+          <table style="width:100%;border-collapse:collapse;font-size:14px">
+            <tr><td style="padding:6px 0;color:#64748b;width:140px">Name</td><td style="padding:6px 0"><strong>${escapeEnquiryHtml(name)}</strong></td></tr>
+            <tr><td style="padding:6px 0;color:#64748b">Organization</td><td style="padding:6px 0">${escapeEnquiryHtml(organization)}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b">Email</td><td style="padding:6px 0">${escapeEnquiryHtml(email)}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b">Phone</td><td style="padding:6px 0">${escapeEnquiryHtml(phone)}</td></tr>
+            <tr><td style="padding:6px 0;color:#64748b">Enquiry Type</td><td style="padding:6px 0">${escapeEnquiryHtml(enquiryType.replace(/_/g, ' '))}</td></tr>
+            ${interestedPlan ? `<tr><td style="padding:6px 0;color:#64748b">Interested Plan</td><td style="padding:6px 0">${escapeEnquiryHtml(interestedPlan)}</td></tr>` : ''}
+          </table>
+          <div style="margin-top:16px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;white-space:pre-wrap;font-size:14px">${escapeEnquiryHtml(message)}</div>
+        </div>
+      `;
+      sendPlatformNotificationEmail({ to: notifyTo, subject, text, html }).catch(() => {
+        // Non-blocking: enquiry is already persisted safely in MySQL.
+      });
+    }
+
+    return res.status(201).json({
+      success: true,
+      referenceCode,
+      message: `Thank you for reaching out. Your enquiry has been submitted with reference ${referenceCode}.`
+    });
+  } catch (err: any) {
+    if (err instanceof DbConnectionError || /ECONNREFUSED|PROTOCOL_CONNECTION_LOST|ETIMEDOUT|Connection lost/i.test(String(err?.message || err?.code || ''))) {
+      return res.status(503).json({
+        success: false,
+        code: 'DB_UNAVAILABLE',
+        error: 'Enquiry service is temporarily unavailable because the database connection is offline. Please try again later.',
+        message: 'Enquiry service is temporarily unavailable because the database connection is offline. Please try again later.'
+      });
+    }
+    sendApiError(res, err, 'Failed to submit enquiry');
   }
 });
 

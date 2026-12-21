@@ -4275,6 +4275,39 @@ class ApiClient {
       blob
     };
   }
+
+  async submitPublicEnquiry(payload: PublicEnquiryPayload): Promise<PublicEnquiryResult> {
+    const res = await this.fetchWithTimeout(
+      `${this.getBaseUrl()}/public/enquiries`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      },
+      {}
+    );
+    return (await this.parseJsonStrict(res, 'Unable to submit enquiry')) as PublicEnquiryResult;
+  }
+}
+
+export interface PublicEnquiryPayload {
+  name: string;
+  organization: string;
+  email: string;
+  phone: string;
+  message: string;
+  enquiryType?: 'GENERAL' | 'DEMO' | 'CUSTOM_ENTERPRISE' | 'SUPPORT' | 'PARTNERSHIP';
+  interestedPlan?: string;
+  sourcePath?: string;
+  website?: string;
+}
+
+export interface PublicEnquiryResult {
+  success: boolean;
+  referenceCode?: string;
+  message: string;
+  fieldErrors?: Record<string, string>;
 }
 
 export interface EmailSettingsInfo {

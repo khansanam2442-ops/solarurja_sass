@@ -129,15 +129,32 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         const st = res.data.organization?.onboardingStatus;
         const orgCycle = String(res.data.organization?.selectedBillingCycle || '').toUpperCase();
         const orgDur = Math.max(1, Math.floor(Number(res.data.organization?.selectedDurationCount || 1)));
+        const urlParams =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        const urlPlan = urlParams ? String(urlParams.get('plan') || '').trim().toLowerCase() : '';
+        const urlBilling = urlParams ? String(urlParams.get('billing') || '').trim().toLowerCase() : '';
+        const matchingUrlPlan = urlPlan
+          ? (res.data.plans || []).find(
+              (p: PublicSubscriptionPlan) =>
+                p.id.toLowerCase() === urlPlan || String(p.code || '').toLowerCase() === urlPlan
+            )
+          : undefined;
+
         if (orgCycle === 'YEARLY' || orgCycle === 'ANNUAL') {
           setBillingCycleChoice('annual');
           setDurationCount(Math.min(MAX_ANNUAL_DURATION, orgDur));
         } else if (orgCycle === 'MONTHLY') {
           setBillingCycleChoice('monthly');
           setDurationCount(Math.min(MAX_MONTHLY_DURATION, orgDur));
+        } else if (urlBilling === 'yearly' || urlBilling === 'annual') {
+          setBillingCycleChoice('annual');
+          setDurationCount(1);
         }
+
         if (res.data.organization?.selectedPlanId) {
           setSelectedPlanDraftId(res.data.organization.selectedPlanId);
+        } else if (matchingUrlPlan) {
+          setSelectedPlanDraftId(matchingUrlPlan.id);
         }
         if (st === 'REGISTERED') setShowPackagePicker(true);
       } else if (res.status === 401) {

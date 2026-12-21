@@ -6,6 +6,7 @@ const PUBLIC_API_ROUTES = new Set([
   'GET /status',
   'GET /status.php',
   'GET /public/portal-context',
+  'POST /public/enquiries',
   'GET /public/onboarding/plans',
   'GET /public/onboarding/check-slug',
   'POST /public/onboarding/register',
@@ -213,6 +214,14 @@ export const apiRateLimiter = createSlidingRateLimiter({
   keyPrefix: 'api',
   perPath: false,
   message: 'Too many API requests from this address. Please slow down and try again shortly.'
+});
+
+export const enquiryRateLimiter = createSlidingRateLimiter({
+  windowMs: 10 * 60 * 1000,
+  maxRequests: 6,
+  keyPrefix: 'enquiry',
+  perPath: true,
+  message: 'Too many enquiry submissions from this address. Please wait a few minutes and try again.'
 });
 
 function buildActorIdSet(actor: any): Set<string> {

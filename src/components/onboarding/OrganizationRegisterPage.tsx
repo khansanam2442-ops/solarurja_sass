@@ -43,8 +43,23 @@ const INDUSTRY_OPTIONS = [
 ];
 
 export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> = ({ mainDomain }) => {
+  const initialQuery = (() => {
+    if (typeof window === 'undefined') return { planId: null as string | null, cycle: 'MONTHLY' as 'MONTHLY' | 'YEARLY' };
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const rawPlan = String(sp.get('plan') || '').trim().toLowerCase();
+      const matched = OFFICIAL_PRICING_PLANS.find((p) => !p.isCustom && (p.id === rawPlan || p.code.toLowerCase() === rawPlan));
+      const rawBilling = String(sp.get('billing') || '').trim().toLowerCase();
+      const cycle: 'MONTHLY' | 'YEARLY' = rawBilling === 'yearly' || rawBilling === 'annual' ? 'YEARLY' : 'MONTHLY';
+      return { planId: matched ? matched.id : null, cycle };
+    } catch {
+      return { planId: null as string | null, cycle: 'MONTHLY' as 'MONTHLY' | 'YEARLY' };
+    }
+  })();
+
   const [mode, setMode] = useState<'register' | 'signin'>('register');
-  const [previewCycle, setPreviewCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [preselectedPlanId, setPreselectedPlanId] = useState<string | null>(initialQuery.planId);
+  const [previewCycle, setPreviewCycle] = useState<'MONTHLY' | 'YEARLY'>(initialQuery.cycle);
   const [previewDuration, setPreviewDuration] = useState<number>(1);
 
   // Registration form fields
@@ -157,7 +172,13 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
         confirmPassword,
         subdomain: subdomain.trim().toLowerCase()
       });
-      navigateTo('/onboarding');
+      const onboardingQuery = new URLSearchParams();
+      if (preselectedPlanId) {
+        onboardingQuery.set('plan', preselectedPlanId);
+        onboardingQuery.set('billing', previewCycle === 'YEARLY' ? 'yearly' : 'monthly');
+      }
+      const qs = onboardingQuery.toString();
+      navigateTo(qs ? `/onboarding?${qs}` : '/onboarding');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Unable to register organization. Please verify your details and try again.');
     } finally {
@@ -284,6 +305,25 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
             </div>
           </div>
 
+          {preselectedPlanId && (
+            <div className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100 flex items-center justify-between gap-2">
+              <span>
+                Selected package:{' '}
+                <strong className="text-white">
+                  {OFFICIAL_PRICING_PLANS.find((p) => p.id === preselectedPlanId)?.name || preselectedPlanId}
+                </strong>{' '}
+                ({previewCycle === 'YEARLY' ? 'Annual billing' : 'Monthly billing'}) — carried forward to checkout after registration.
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreselectedPlanId(null)}
+                className="text-[11px] font-semibold text-amber-300 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {OFFICIAL_PRICING_PLANS.map((plan) => {
               const unitPrice = previewCycle === 'YEARLY' ? plan.yearlyPrice : plan.monthlyPrice;
@@ -297,18 +337,31 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
                   })
                 : null;
               const eqMonthly = previewCycle === 'YEARLY' ? computeEquivalentMonthlyCost(plan.yearlyPrice) : null;
+              const isSelected = preselectedPlanId === plan.id;
               return (
                 <div
                   key={plan.id}
-                  className={`rounded-2xl p-3.5 border flex flex-col justify-between ${
-                    plan.id === 'plan-growth'
-                      ? 'bg-amber-500/10 border-amber-400/60'
-                      : 'bg-slate-950/60 border-slate-800'
+                  onClick={() => {
+                    if (!plan.isCustom) setPreselectedPlanId(plan.id);
+                  }}
+                  className={`rounded-2xl p-3.5 border flex flex-col justify-between transition-colors ${
+                    !plan.isCustom ? 'cursor-pointer' : ''
+                  } ${
+                    isSelected
+                      ? 'bg-amber-500/20 border-amber-400 ring-2 ring-amber-400/40'
+                      : plan.id === 'plan-professional'
+                        ? 'bg-amber-500/10 border-amber-400/60'
+                        : 'bg-slate-950/60 border-slate-800 hover:border-slate-600'
                   }`}
                 >
                   <div>
                     <div className="flex items-center justify-between gap-1 mb-1">
                       <h3 className="text-xs font-black text-white">{plan.name}</h3>
+                      {isSelected && (
+                        <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                          Selected
+                        </span>
+                      )}
                       {plan.id === 'plan-growth' && (
                         <span className="text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-amber-500 text-slate-950">Popular</span>
                       )}

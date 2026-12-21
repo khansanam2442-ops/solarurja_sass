@@ -15,6 +15,8 @@ import { SaasLoginView } from './components/saas/SaasLoginView';
 import { SaasPortalApp } from './components/saas/SaasPortalApp';
 import { OrganizationRegisterPage } from './components/onboarding/OrganizationRegisterPage';
 import { OnboardingPortalPage } from './components/onboarding/OnboardingPortalPage';
+import { LandingPage } from './components/marketing/LandingPage';
+import { PrivacyPolicyPage, TermsPage } from './components/marketing/LegalPages';
 import { useWorkforcePresence } from './hooks/useWorkforcePresence';
 import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
 import { normalizeDomainHost, parseTenantPathFromPathname } from '../shared/tenantSlugRules';
@@ -300,6 +302,44 @@ const ProtectedApp: React.FC = () => {
     );
   }
 
+  const rawPathname = typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/' : '/';
+  const rawSearch = typeof window !== 'undefined' ? window.location.search || '' : '';
+  const hasTenantQuery = /(?:^\?|&)tenant=/i.test(rawSearch);
+  const parsedForMarketing = typeof window !== 'undefined' ? parseTenantPathFromPathname(window.location.pathname, '/') : { slug: null, mode: 'none' };
+  const isMainPublicMarketingPath =
+    !hasTenantQuery &&
+    !parsedForMarketing.slug &&
+    ['/', '/home', '/terms', '/terms-and-conditions', '/privacy', '/privacy-policy'].includes(rawPathname);
+
+  const handlePublicNavigate = (targetPath: string) => {
+    if (typeof window === 'undefined') return;
+    if (targetPath.startsWith('/#')) {
+      const hash = targetPath.slice(2);
+      if (rawPathname === '/' || rawPathname === '/home') {
+        const el = document.getElementById(hash);
+        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        window.history.replaceState({}, '', `/#${hash}`);
+        return;
+      }
+      window.location.assign(targetPath);
+      return;
+    }
+    window.location.assign(targetPath);
+  };
+
+  // Allow public marketing & legal pages on the main domain to render even while DB is offline
+  // (Contact form, Login, Admin, Register, Onboarding, and Tenant ERPs remain strictly DB-gated.)
+  if (portalError && (portalMode === 'SAAS_MAIN' || !portalMode) && isMainPublicMarketingPath) {
+    const mainDomain = portalContext?.mainDomain || 'cloud.klyiatechnology.com';
+    if (rawPathname === '/terms' || rawPathname === '/terms-and-conditions') {
+      return <TermsPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
+    }
+    if (rawPathname === '/privacy' || rawPathname === '/privacy-policy') {
+      return <PrivacyPolicyPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
+    }
+    return <LandingPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
+  }
+
   // 0. Backend API or MySQL Initialization Failure (Never silently fall back to Login screen)
   if (portalError) {
     const diag = portalError.diagnostics;
@@ -388,10 +428,16 @@ const ProtectedApp: React.FC = () => {
     );
   }
 
-  // 1. Main Domain -> Public Onboarding/Registration routes OR Isolated SaaS Owner Super Administrator Portal
+  // 1. Main Domain -> Public Website, Legal Pages, Onboarding/Registration routes OR SaaS Owner Portal
   if (portalMode === 'SAAS_MAIN') {
     const mainDomain = portalContext?.mainDomain || 'cloud.klyiatechnology.com';
-    const currentPath = typeof window !== 'undefined' ? window.location.pathname.toLowerCase().replace(/\/+$/, '') || '/' : '/';
+    const currentPath = rawPathname;
+    if (currentPath === '/terms' || currentPath === '/terms-and-conditions') {
+      return <TermsPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
+    }
+    if (currentPath === '/privacy' || currentPath === '/privacy-policy') {
+      return <PrivacyPolicyPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
+    }
     if (['/register', '/register-organization', '/signup'].includes(currentPath)) {
       return <OrganizationRegisterPage mainDomain={mainDomain} />;
     }
@@ -401,6 +447,9 @@ const ProtectedApp: React.FC = () => {
       ['/packages', '/checkout', '/payment-status', '/application-status', '/subscription-status'].includes(currentPath)
     ) {
       return <OnboardingPortalPage mainDomain={mainDomain} />;
+    }
+    if (currentPath === '/' || currentPath === '/home') {
+      return <LandingPage mainDomain={mainDomain} isSaasAuthenticated={Boolean(saasOwner)} onNavigate={handlePublicNavigate} />;
     }
 
     if (!saasOwner) {
