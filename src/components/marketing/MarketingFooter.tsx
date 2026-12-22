@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { Globe, Mail, ShieldCheck } from 'lucide-react';
-import { PLATFORM_LOGO_URL } from '../../utils/platformBranding';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 
 interface MarketingFooterProps {
   mainDomain?: string;
@@ -13,7 +13,6 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
   activePath = '/',
   onNavigate
 }) => {
-  const [logoFailed, setLogoFailed] = useState(false);
   const year = new Date().getFullYear();
 
   const handleNav = (e: React.MouseEvent<HTMLAnchorElement>, href: string) => {
@@ -34,7 +33,7 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
   };
 
   return (
-    <footer className="bg-slate-950 text-slate-300 border-t border-slate-800/80">
+    <footer className="bg-[#0C1931] text-slate-300 border-t border-white/10">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14 lg:py-16">
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-12 gap-10 lg:gap-8">
           {/* Brand Column */}
@@ -42,37 +41,32 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
             <a
               href="/#home"
               onClick={(e) => handleNav(e, '/#home')}
-              className="inline-flex items-center bg-white rounded-md px-2.5 py-1.5"
-              aria-label="Solar Urja ERP Home"
+              className="inline-flex items-center bg-white rounded-xl px-3.5 py-2 shadow-sm"
+              aria-label={`${PLATFORM_BRAND_NAME} Home`}
             >
-              {!logoFailed ? (
-                <img
-                  src={PLATFORM_LOGO_URL}
-                  alt="Solar Urja ERP"
-                  referrerPolicy="no-referrer"
-                  onError={() => setLogoFailed(true)}
-                  className="h-8 w-auto object-contain"
-                />
-              ) : (
-                <span className="font-bold text-slate-900 text-base tracking-tight">
-                  Solar Urja ERP
-                </span>
-              )}
+              <img
+                src={PLATFORM_LOGO_URL}
+                alt={PLATFORM_BRAND_NAME}
+                width={PLATFORM_LOGO_WIDTH}
+                height={PLATFORM_LOGO_HEIGHT}
+                referrerPolicy="no-referrer"
+                className="h-9 w-auto object-contain"
+              />
             </a>
-            <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
+            <p className="text-sm text-slate-300/85 leading-relaxed max-w-sm">
               Cloud-based, multi-tenant ERP software built for solar EPC companies, installers,
               distributors, and renewable-energy businesses to manage sales, projects, inventory,
               finance, workforce, and service in one workspace.
             </p>
-            <div className="flex items-center gap-2 text-xs text-slate-400">
-              <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            <div className="flex items-center gap-2 text-xs text-slate-300">
+              <ShieldCheck className="w-4 h-4 text-[#18988E] shrink-0" />
               <span>Isolated tenant workspaces · Role-based access control</span>
             </div>
           </div>
 
           {/* Platform Links */}
           <div className="lg:col-span-2 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-100">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-white">
               Platform
             </h3>
             <ul className="space-y-2.5 text-sm">
@@ -106,7 +100,7 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
 
           {/* Access & Legal */}
           <div className="lg:col-span-3 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-100">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-white">
               Access &amp; Policies
             </h3>
             <ul className="space-y-2.5 text-sm">
@@ -140,16 +134,16 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
 
           {/* Contact Column */}
           <div className="lg:col-span-3 space-y-3">
-            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-slate-100">
+            <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-white">
               Contact &amp; Enquiries
             </h3>
-            <ul className="space-y-3 text-sm text-slate-400">
+            <ul className="space-y-3 text-sm text-slate-300/90">
               <li className="flex items-start gap-2.5">
-                <Globe className="w-4 h-4 text-orange-400 mt-0.5 shrink-0" />
+                <Globe className="w-4 h-4 text-[#F8A41F] mt-0.5 shrink-0" />
                 <span>{mainDomain}</span>
               </li>
               <li className="flex items-start gap-2.5">
-                <Mail className="w-4 h-4 text-orange-400 mt-0.5 shrink-0" />
+                <Mail className="w-4 h-4 text-[#F8A41F] mt-0.5 shrink-0" />
                 <a
                   href="/#contact"
                   onClick={(e) => handleNav(e, '/#contact')}
@@ -159,15 +153,15 @@ export const MarketingFooter: React.FC<MarketingFooterProps> = ({
                 </a>
               </li>
             </ul>
-            <p className="text-xs text-slate-500 leading-relaxed pt-1">
+            <p className="text-xs text-slate-400 leading-relaxed pt-1">
               Official support email, phone, and registered office address are provided on confirmed
               onboarding invoices and subscription correspondence.
             </p>
           </div>
         </div>
 
-        <div className="mt-12 pt-6 border-t border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-slate-500">
-          <p>© {year} Solar Urja ERP. All rights reserved.</p>
+        <div className="mt-12 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs text-slate-400">
+          <p>© {year} {PLATFORM_BRAND_NAME}. All rights reserved.</p>
           <p>
             Subscription prices exclude applicable GST (18%). Illustrative interface previews are
             for layout demonstration only.

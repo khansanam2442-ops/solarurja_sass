@@ -201,7 +201,7 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 py-8 px-4 sm:px-6 text-slate-900">
+    <div className="min-h-screen bg-gradient-to-br from-[#0C1931] via-[#152645] to-[#0C1931] py-8 px-4 sm:px-6 text-slate-900">
       <div className="max-w-4xl mx-auto">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div className="flex flex-col sm:flex-row sm:items-center gap-3">

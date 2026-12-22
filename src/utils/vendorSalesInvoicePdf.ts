@@ -2,7 +2,6 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { SystemSettings, VendorSalesInvoice } from '../types/solar';
 import { numberToIndianWords } from './indianNumberWords';
-import { REJOY_LOGO_BASE64 } from './logoData';
 import { resolveStateNameAndCode } from './gstTaxUtils';
 import { drawBrandLogoInPdf, loadLogoForPdf, LoadedPdfLogo } from './logoLoader';
 

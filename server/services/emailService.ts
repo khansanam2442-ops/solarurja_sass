@@ -321,9 +321,9 @@ export async function verifyAndSendTestEmail(params: {
       `Timestamp (UTC): ${sentAt}`
     ].join('\n'),
     html: `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-        <div style="background: #0f172a; color: #ffffff; padding: 20px 24px;">
-          <h2 style="margin: 0; font-size: 18px; color: #f59e0b;">Solar Urja ERP — Email Verified</h2>
+      <div style="font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 560px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #0C1931; color: #FFFFFF; padding: 20px 24px; border-bottom: 3px solid #EE6927;">
+          <h2 style="margin: 0; font-size: 18px; color: #F8A41F;">SOLAR URJA ERP — Email Verified</h2>
           <p style="margin: 4px 0 0; font-size: 12px; color: #cbd5e1;">Gmail SMTP Configuration Test Successful</p>
         </div>
         <div style="padding: 20px 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">

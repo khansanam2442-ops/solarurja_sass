@@ -392,7 +392,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
 
   if (unauth || !context) {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex items-center justify-center p-4">
+      <div className="min-h-screen bg-gradient-to-br from-[#0C1931] via-[#152645] to-[#0C1931] flex items-center justify-center p-4">
         <div className="max-w-md w-full bg-white rounded-3xl p-7 shadow-2xl space-y-5">
           <div className="text-center">
             <img

@@ -285,7 +285,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [submitSuccess, setSubmitSuccess] = useState<{ referenceCode?: string; message: string } | null>(null);
 
   useEffect(() => {
-    document.title = 'Solar Urja ERP — Manage Your Entire Solar EPC Business';
+    document.title = 'SOLAR URJA ERP — Manage Your Entire Solar EPC Business';
     const hash = window.location.hash.replace(/^#/, '');
     if (hash) {
       const target = document.getElementById(hash);
@@ -422,14 +422,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           <div className="relative max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12 pb-16 sm:pt-16 sm:pb-20 lg:pt-20 lg:pb-24">
             <div className="grid lg:grid-cols-12 gap-12 lg:gap-10 items-center">
               <div className="lg:col-span-6 space-y-6">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-orange-700">
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#12766F]">
                   Cloud Multi-Tenant ERP · Built for Solar EPC Teams
                 </p>
-                <h1 className="text-3xl sm:text-4xl lg:text-[48px] font-extrabold text-slate-950 leading-[1.12] tracking-[-0.025em]">
+                <h1 className="text-3xl sm:text-4xl lg:text-[48px] font-extrabold text-[#0C1931] leading-[1.12] tracking-[-0.025em]">
                   Manage Your Entire Solar EPC Business. One Powerful Platform.
                 </h1>
                 <p className="text-base sm:text-lg text-slate-600 leading-relaxed max-w-xl">
-                  Solar Urja ERP brings CRM, quotations, site surveys, EPC project execution,
+                  SOLAR URJA ERP brings CRM, quotations, site surveys, EPC project execution,
                   inventory, finance, HRMS, GPS attendance, and AMC service into one structured,
                   role-secured workspace for every solar company.
                 </p>
@@ -437,10 +437,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <button
                     type="button"
                     onClick={() => navigateTo('/register')}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[15px] font-semibold text-white bg-orange-700 hover:bg-orange-800 rounded-xl shadow-sm transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[15px] font-semibold text-white bg-[#0C1931] hover:bg-[#152645] rounded-xl shadow-sm transition-colors cursor-pointer"
                   >
                     <span>Register Now</span>
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 text-[#F8A41F]" />
                   </button>
                   <button
                     type="button"
@@ -448,7 +448,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       const el = document.getElementById('modules');
                       if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
                     }}
-                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[15px] font-semibold text-slate-800 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl transition-colors cursor-pointer"
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 text-[15px] font-semibold text-[#0C1931] bg-white hover:bg-slate-50 border border-slate-300 hover:border-[#18988E]/60 rounded-xl transition-colors cursor-pointer"
                   >
                     <span>Explore Features</span>
                   </button>
@@ -630,8 +630,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   onClick={() => setBillingCycle('yearly')}
                   className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     billingCycle === 'yearly'
-                      ? 'bg-orange-700 text-white'
-                      : 'text-slate-600 hover:text-slate-950'
+                      ? 'bg-[#12766F] text-white'
+                      : 'text-slate-600 hover:text-[#0C1931]'
                   }`}
                 >
                   Annual · Save 2 mo
@@ -650,8 +650,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     key={plan.id}
                     className={`rounded-2xl flex flex-col justify-between p-6 transition-all ${
                       isRecommended
-                        ? 'bg-slate-950 text-white border-2 border-orange-600 shadow-[0_20px_50px_rgba(15,23,42,0.18)]'
-                        : 'bg-white text-slate-900 border border-slate-200 hover:border-slate-300 shadow-sm'
+                        ? 'bg-[#0C1931] text-white border-2 border-[#EE6927] shadow-[0_20px_50px_rgba(12,25,49,0.22)]'
+                        : 'bg-white text-[#0C1931] border border-slate-200 hover:border-[#18988E]/50 shadow-sm'
                     }`}
                   >
                     <div className="space-y-5">

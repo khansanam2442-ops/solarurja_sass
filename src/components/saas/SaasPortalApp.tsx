@@ -489,7 +489,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
       {/* Top Header */}
-      <header className="sticky top-0 z-30 bg-slate-950 text-white border-b border-slate-800 px-3 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-4 print:hidden">
+      <header className="sticky top-0 z-30 bg-[#0C1931] text-white border-b border-white/10 px-3 sm:px-6 h-16 flex items-center justify-between gap-3 sm:gap-4 print:hidden">
         <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
           <div className="bg-white rounded-xl px-2.5 sm:px-3 py-1.5 shadow-sm shrink-0 flex items-center">
             <img
@@ -2443,7 +2443,7 @@ const CreateTenantModal: React.FC<{
               required
               value={companyName}
               onChange={(e) => handleCompanyChange(e.target.value)}
-              placeholder="e.g. Rejoy Solar Pvt. Ltd."
+              placeholder="e.g. SunPeak Solar Pvt. Ltd."
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -2470,7 +2470,7 @@ const CreateTenantModal: React.FC<{
                 setSlugManuallyEdited(true);
                 setSubdomain(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ''));
               }}
-              placeholder="rejoy-solar"
+              placeholder="sunpeak-solar"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono"
             />
             <p className="text-[10px] text-amber-700 mt-0.5 font-mono truncate">

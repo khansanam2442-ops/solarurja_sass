@@ -2,11 +2,10 @@ import { jsPDF, GState } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { Quotation } from '../types/solar';
 import { formatINR, numberToIndianWords } from './indianNumberWords';
-import { REJOY_LOGO_BASE64 } from './logoData';
 import { storageService } from '../services/storage';
 import { drawBrandLogoInPdf, loadLogoForPdf, LoadedPdfLogo } from './logoLoader';
 
-export const WATERMARK_TEXT = 'Solar Urja ERP';
+export const WATERMARK_TEXT = 'SOLAR URJA ERP';
 
 /**
  * Generates an off-screen HTML canvas data URL with a dynamic,

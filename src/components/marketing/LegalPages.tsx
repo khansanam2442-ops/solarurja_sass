@@ -155,7 +155,7 @@ export const TermsPage: React.FC<LegalPageProps> = ({
   onNavigate
 }) => {
   useEffect(() => {
-    document.title = 'Terms & Conditions — Solar Urja ERP';
+    document.title = 'Terms & Conditions — SOLAR URJA ERP';
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 
@@ -406,7 +406,7 @@ export const PrivacyPolicyPage: React.FC<LegalPageProps> = ({
   onNavigate
 }) => {
   useEffect(() => {
-    document.title = 'Privacy Policy — Solar Urja ERP';
+    document.title = 'Privacy Policy — SOLAR URJA ERP';
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, []);
 

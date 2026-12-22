@@ -1,6 +1,6 @@
-import { REJOY_LOGO_BASE64 } from './logoData';
+import { SOLAR_URJA_LOGO_ASPECT_RATIO, SOLAR_URJA_LOGO_BASE64 } from './logoData';
 
-export const DEFAULT_LOGO_URL = '/logo-dark.png';
+export const DEFAULT_LOGO_URL = '/assets/branding/solar-urja-erp-logo.png';
 
 export interface LoadedPdfLogo {
   dataUrl: string;
@@ -9,15 +9,15 @@ export interface LoadedPdfLogo {
 }
 
 const DEFAULT_PDF_LOGO: LoadedPdfLogo = {
-  dataUrl: REJOY_LOGO_BASE64,
+  dataUrl: SOLAR_URJA_LOGO_BASE64,
   format: 'PNG',
-  aspectRatio: 26 / 10.5
+  aspectRatio: SOLAR_URJA_LOGO_ASPECT_RATIO
 };
 
 const pdfLogoCache = new Map<string, LoadedPdfLogo>();
 
 /**
- * Returns a safe, renderable logo URL with fallback to default Solar Urja logo.
+ * Returns a safe, renderable logo URL with fallback to default SOLAR URJA ERP logo.
  * Blocks unsafe schemes such as javascript:, vbscript:, or arbitrary HTML data URLs.
  */
 export function resolveTenantLogoUrl(rawUrl?: string | null): string {

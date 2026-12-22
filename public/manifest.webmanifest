@@ -1,0 +1,23 @@
+{
+  "name": "SOLAR URJA ERP",
+  "short_name": "Solar Urja",
+  "description": "Cloud-based multi-tenant ERP platform for solar EPC businesses.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFFFFF",
+  "theme_color": "#0C1931",
+  "icons": [
+    {
+      "src": "/assets/branding/solar-urja-erp-icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/assets/branding/solar-urja-erp-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

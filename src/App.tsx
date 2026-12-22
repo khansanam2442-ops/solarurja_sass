@@ -18,7 +18,8 @@ import { OnboardingPortalPage } from './components/onboarding/OnboardingPortalPa
 import { LandingPage } from './components/marketing/LandingPage';
 import { PrivacyPolicyPage, TermsPage } from './components/marketing/LegalPages';
 import { useWorkforcePresence } from './hooks/useWorkforcePresence';
-import { Sun, AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_URL } from './utils/platformBranding';
+import { AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
 import { normalizeDomainHost, parseTenantPathFromPathname } from '../shared/tenantSlugRules';
 
 const DashboardView = React.lazy(() => import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })));
@@ -290,13 +291,15 @@ const ProtectedApp: React.FC = () => {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-slate-900 flex flex-col items-center justify-center text-white gap-4">
-        <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-white flex items-center justify-center shadow-lg shadow-amber-500/20 animate-pulse">
-          <Sun className="w-6 h-6" />
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-4 h-4 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-          <p className="text-xs text-slate-400 font-medium tracking-wide">Verifying Solar Urja ERP session...</p>
+      <div className="min-h-screen bg-white flex flex-col items-center justify-center text-[#0C1931] gap-5 px-6">
+        <img
+          src={PLATFORM_LOGO_URL}
+          alt={PLATFORM_BRAND_NAME}
+          className="h-14 sm:h-16 w-auto max-w-[82vw] object-contain"
+        />
+        <div className="flex items-center gap-2.5">
+          <div className="w-4 h-4 border-2 border-[#EE6927] border-t-[#18988E] rounded-full animate-spin" />
+          <p className="text-xs text-slate-600 font-medium tracking-wide">Verifying {PLATFORM_BRAND_NAME} session...</p>
         </div>
       </div>
     );

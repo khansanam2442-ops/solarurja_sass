@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { apiClient } from '../../services/apiClient';
 import {
-  Sun,
   Lock,
   Mail,
   Eye,
@@ -18,11 +17,13 @@ import {
   RefreshCw,
   Database
 } from 'lucide-react';
+import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_URL } from '../../utils/platformBranding';
 
 export const LoginView: React.FC = () => {
   const { login, register, resetPassword, loading, tenantBranding, portalContext } = useAuth();
-  const displayCompanyName = tenantBranding?.companyName || 'Solar Urja ERP';
-  const displayLogo = String(tenantBranding?.logoUrl || '').trim();
+  const displayCompanyName = tenantBranding?.companyName || PLATFORM_BRAND_NAME;
+  const rawDisplayLogo = String(tenantBranding?.logoUrl || '').trim();
+  const displayLogo = !rawDisplayLogo || rawDisplayLogo.endsWith('/logo-dark.png') ? PLATFORM_LOGO_URL : rawDisplayLogo;
   const cleanMainDomain = String(portalContext?.mainDomain || 'cloud.klyiatechnology.com')
     .trim()
     .toLowerCase()
@@ -154,40 +155,31 @@ export const LoginView: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-amber-950/40 flex flex-col justify-center items-center px-4 py-8 sm:px-6 lg:px-8 selection:bg-amber-500 selection:text-white relative overflow-hidden">
+    <div className="min-h-screen bg-gradient-to-br from-[#0C1931] via-[#152645] to-[#0C1931] flex flex-col justify-center items-center px-4 py-8 sm:px-6 lg:px-8 selection:bg-[#EE6927] selection:text-white relative overflow-hidden">
       {/* Background Decorative Ambient Lights */}
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-blue-500/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -top-40 -left-40 w-96 h-96 bg-[#F8A41F]/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-[#18988E]/15 rounded-full blur-3xl pointer-events-none" />
 
       <div className="w-full max-w-md relative z-10">
         {/* Brand Header */}
         <div className="text-center mb-6">
           <div className="flex justify-center mb-3.5">
-            {displayLogo ? (
+            <div className="inline-flex items-center justify-center bg-white rounded-2xl px-5 py-3 shadow-xl border border-white/80 max-w-full">
               <img
                 src={displayLogo}
                 alt={displayCompanyName}
-                className="h-16 w-auto object-contain drop-shadow-md"
+                className="h-12 sm:h-14 w-auto max-w-[260px] object-contain"
                 onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                  const fallback = document.getElementById('login-brand-fallback');
-                  if (fallback) fallback.style.display = 'inline-flex';
+                  (e.currentTarget as HTMLImageElement).src = PLATFORM_LOGO_URL;
                 }}
               />
-            ) : null}
-            <div
-              id="login-brand-fallback"
-              style={{ display: displayLogo ? 'none' : 'inline-flex' }}
-              className="items-center justify-center w-14 h-14 rounded-2xl bg-gradient-to-tr from-amber-500 to-amber-400 text-slate-950 shadow-xl shadow-amber-500/20"
-            >
-              <Sun className="w-8 h-8" />
             </div>
           </div>
           <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">
             {displayCompanyName}
           </h1>
-          <p className="text-xs sm:text-sm text-amber-400 font-semibold tracking-wide mt-0.5">
-            Powered by Solar Urja ERP
+          <p className="text-xs sm:text-sm text-[#F8A41F] font-semibold tracking-wide mt-0.5">
+            Powered by {PLATFORM_BRAND_NAME}
           </p>
           {workspaceHost && (
             <p className="text-[11px] font-mono text-slate-400 mt-1">{workspaceHost}</p>

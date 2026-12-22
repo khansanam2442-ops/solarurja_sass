@@ -132,21 +132,21 @@ export async function sendOrganizationApprovedEmail(params: {
       'You can now sign in with your registered business email and password.',
       '',
       'Regards,',
-      'Solar Urja ERP Team'
+      'SOLAR URJA ERP Team'
     ].join('\n'),
     html: `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-        <div style="background: #0f172a; color: #ffffff; padding: 24px;">
-          <h2 style="margin: 0; font-size: 20px; color: #10b981;">Organization Approved</h2>
-          <p style="margin: 6px 0 0; font-size: 13px; color: #cbd5e1;">Solar Urja ERP Workspace Activated</p>
+      <div style="font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #0C1931; color: #FFFFFF; padding: 24px; border-bottom: 3px solid #18988E;">
+          <h2 style="margin: 0; font-size: 20px; color: #F8A41F;">Organization Approved</h2>
+          <p style="margin: 6px 0 0; font-size: 13px; color: #cbd5e1;">SOLAR URJA ERP Workspace Activated</p>
         </div>
-        <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        <div style="padding: 24px; color: #0C1931; font-size: 14px; line-height: 1.6;">
           <p style="margin-top: 0;">Hello <strong>${safeOwner}</strong>,</p>
           <p>Your organization <strong>${safeCompany}</strong> has been reviewed and approved. Your dedicated ERP workspace is now active.</p>
           <table style="width: 100%; border-collapse: collapse; font-size: 13px; background: #f8fafc; border-radius: 8px; margin: 16px 0;">
             <tr><td style="padding: 10px 14px; color: #64748b;">Plan</td><td style="padding: 10px 14px; font-weight: 600;">${safePlan}</td></tr>
             <tr><td style="padding: 10px 14px; color: #64748b;">Valid Until</td><td style="padding: 10px 14px; font-weight: 600;">${safeEnd}</td></tr>
-            <tr><td style="padding: 10px 14px; color: #64748b;">Workspace URL</td><td style="padding: 10px 14px;"><a href="${safeUrl}" style="color: #0284c7; font-weight: 600;">${safeUrl}</a></td></tr>
+            <tr><td style="padding: 10px 14px; color: #64748b;">Workspace URL</td><td style="padding: 10px 14px;"><a href="${safeUrl}" style="color: #18988E; font-weight: 600;">${safeUrl}</a></td></tr>
           </table>
           <p style="margin-bottom: 0;">Sign in using your registered business email and password.</p>
         </div>
@@ -179,21 +179,21 @@ export async function sendOrganizationRejectedEmail(params: {
       `You may review your application status here: ${params.statusUrl}`,
       '',
       'Regards,',
-      'Solar Urja ERP Team'
+      'SOLAR URJA ERP Team'
     ].join('\n'),
     html: `
-      <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
-        <div style="background: #0f172a; color: #ffffff; padding: 24px;">
-          <h2 style="margin: 0; font-size: 20px; color: #f87171;">Registration Not Approved</h2>
-          <p style="margin: 6px 0 0; font-size: 13px; color: #cbd5e1;">Solar Urja ERP Application Update</p>
+      <div style="font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden;">
+        <div style="background: #0C1931; color: #FFFFFF; padding: 24px; border-bottom: 3px solid #EE6927;">
+          <h2 style="margin: 0; font-size: 20px; color: #F8A41F;">Registration Not Approved</h2>
+          <p style="margin: 6px 0 0; font-size: 13px; color: #cbd5e1;">SOLAR URJA ERP Application Update</p>
         </div>
-        <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        <div style="padding: 24px; color: #0C1931; font-size: 14px; line-height: 1.6;">
           <p style="margin-top: 0;">Hello <strong>${safeOwner}</strong>,</p>
           <p>Your registration application for <strong>${safeCompany}</strong> was not approved by the platform administrator.</p>
-          <div style="background: #fef2f2; border: 1px solid #fecaca; border-radius: 8px; padding: 14px; margin: 16px 0; color: #991b1b;">
+          <div style="background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 14px; margin: 16px 0; color: #9a3412;">
             <strong>Reason:</strong> ${safeReason}
           </div>
-          <p style="margin-bottom: 0;">View your application status at <a href="${safeStatusUrl}" style="color: #0284c7;">${safeStatusUrl}</a>.</p>
+          <p style="margin-bottom: 0;">View your application status at <a href="${safeStatusUrl}" style="color: #18988E; font-weight: 600;">${safeStatusUrl}</a>.</p>
         </div>
       </div>
     `

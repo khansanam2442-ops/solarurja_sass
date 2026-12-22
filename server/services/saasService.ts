@@ -686,8 +686,8 @@ class SaasService {
         tenant: null,
         subscription: null,
         branding: {
-          companyName: 'SolarUrjaCRM.com',
-          logoUrl: '/assets/aistudio/solar_urja_logo_07b84efe.jpeg'
+          companyName: 'SOLAR URJA ERP',
+          logoUrl: '/assets/branding/solar-urja-erp-logo.png'
         }
       };
     }

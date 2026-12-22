@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Menu, X } from 'lucide-react';
-import { PLATFORM_LOGO_URL } from '../../utils/platformBranding';
+import { PLATFORM_BRAND_NAME, PLATFORM_ICON_URL, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 
 interface MarketingHeaderProps {
   activePath?: string;
@@ -25,7 +25,6 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
 }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [scrolled, setScrolled] = useState(false);
-  const [logoFailed, setLogoFailed] = useState(false);
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 12);
@@ -62,35 +61,40 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
     <header
       className={`sticky top-0 z-50 transition-colors duration-200 ${
         scrolled
-          ? 'bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_12px_rgba(15,23,42,0.04)]'
-          : 'bg-[#FAF9F6]/90 backdrop-blur-sm border-b border-transparent'
+          ? 'bg-white/95 backdrop-blur-md border-b border-slate-200/80 shadow-[0_1px_12px_rgba(12,25,49,0.06)]'
+          : 'bg-white/90 backdrop-blur-sm border-b border-slate-100'
       }`}
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex items-center justify-between h-[72px] gap-4">
-          {/* Left: Brand */}
+          {/* Left: Official SOLAR URJA ERP Logo (Full on sm+, Icon-only + clean name on narrow mobile) */}
           <a
             href="/#home"
             onClick={(e) => handleLinkClick(e, '/#home')}
-            className="flex items-center gap-2.5 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-600 rounded-md"
-            aria-label="Solar Urja ERP Home"
+            className="flex items-center gap-2 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#18988E] rounded-md"
+            aria-label={`${PLATFORM_BRAND_NAME} Home`}
           >
-            {!logoFailed ? (
+            <img
+              src={PLATFORM_LOGO_URL}
+              alt={PLATFORM_BRAND_NAME}
+              width={PLATFORM_LOGO_WIDTH}
+              height={PLATFORM_LOGO_HEIGHT}
+              referrerPolicy="no-referrer"
+              className="hidden sm:block h-10 md:h-11 w-auto object-contain"
+            />
+            <span className="flex sm:hidden items-center gap-2">
               <img
-                src={PLATFORM_LOGO_URL}
-                alt="Solar Urja ERP"
+                src={PLATFORM_ICON_URL}
+                alt={PLATFORM_BRAND_NAME}
+                width={36}
+                height={36}
                 referrerPolicy="no-referrer"
-                onError={() => setLogoFailed(true)}
-                className="h-9 sm:h-10 w-auto object-contain rounded-sm"
+                className="h-9 w-9 object-contain"
               />
-            ) : (
-              <span className="flex items-center gap-2 font-bold text-slate-900 text-lg tracking-tight">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-orange-600 text-white text-sm font-extrabold">
-                  SU
-                </span>
-                Solar Urja ERP
+              <span className="font-extrabold text-[#0C1931] text-sm tracking-tight leading-none">
+                SOLAR URJA <span className="text-[#18988E] font-bold">ERP</span>
               </span>
-            )}
+            </span>
           </a>
 
           {/* Center: Single-line navigation */}
@@ -100,7 +104,7 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
                 key={link.href}
                 href={link.href}
                 onClick={(e) => handleLinkClick(e, link.href)}
-                className="px-3 py-2 text-[14px] font-medium text-slate-600 hover:text-slate-950 transition-colors whitespace-nowrap shrink-0 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+                className="px-3 py-2 text-[14px] font-medium text-[#152645]/80 hover:text-[#0C1931] transition-colors whitespace-nowrap shrink-0 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#18988E]"
               >
                 {link.label}
               </a>
@@ -112,14 +116,14 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
             <a
               href={isSaasAuthenticated ? '/admin' : '/login'}
               onClick={(e) => handleLinkClick(e, isSaasAuthenticated ? '/admin' : '/login')}
-              className="px-4 py-2 text-[14px] font-semibold text-slate-700 hover:text-slate-950 border border-slate-200 hover:border-slate-300 bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-[14px] font-semibold text-[#0C1931] hover:text-[#18988E] border border-slate-200 hover:border-[#18988E]/50 bg-white rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {isSaasAuthenticated ? 'Admin Portal' : 'Login'}
             </a>
             <a
               href="/register"
               onClick={(e) => handleLinkClick(e, '/register')}
-              className="px-4 py-2 text-[14px] font-semibold text-white bg-orange-700 hover:bg-orange-800 rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-[14px] font-semibold text-white bg-[#0C1931] hover:bg-[#152645] rounded-lg shadow-sm transition-colors whitespace-nowrap shrink-0"
             >
               Get Started
             </a>
@@ -129,7 +133,7 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
           <button
             type="button"
             onClick={() => setMenuOpen((prev) => !prev)}
-            className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg text-slate-700 hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-orange-600"
+            className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg text-[#0C1931] hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#18988E]"
             aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
             aria-expanded={menuOpen}
           >
@@ -147,7 +151,7 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
                 key={link.href}
                 href={link.href}
                 onClick={(e) => handleLinkClick(e, link.href)}
-                className="block px-3 py-2.5 text-[15px] font-medium text-slate-700 hover:text-slate-950 hover:bg-slate-50 rounded-lg"
+                className="block px-3 py-2.5 text-[15px] font-medium text-[#152645] hover:text-[#0C1931] hover:bg-slate-50 rounded-lg"
               >
                 {link.label}
               </a>
@@ -156,14 +160,14 @@ export const MarketingHeader: React.FC<MarketingHeaderProps> = ({
               <a
                 href={isSaasAuthenticated ? '/admin' : '/login'}
                 onClick={(e) => handleLinkClick(e, isSaasAuthenticated ? '/admin' : '/login')}
-                className="w-full text-center px-4 py-2.5 text-[14px] font-semibold text-slate-800 border border-slate-300 bg-white rounded-lg"
+                className="w-full text-center px-4 py-2.5 text-[14px] font-semibold text-[#0C1931] border border-slate-300 bg-white rounded-lg"
               >
                 {isSaasAuthenticated ? 'Admin Portal' : 'Login'}
               </a>
               <a
                 href="/register"
                 onClick={(e) => handleLinkClick(e, '/register')}
-                className="w-full text-center px-4 py-2.5 text-[14px] font-semibold text-white bg-orange-700 hover:bg-orange-800 rounded-lg"
+                className="w-full text-center px-4 py-2.5 text-[14px] font-semibold text-white bg-[#0C1931] hover:bg-[#152645] rounded-lg"
               >
                 Get Started
               </a>

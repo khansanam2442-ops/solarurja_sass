@@ -156,9 +156,9 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-indigo-950 flex flex-col justify-center items-center px-4 py-8 relative overflow-hidden">
-      <div className="absolute -top-40 -left-40 w-96 h-96 bg-amber-500/10 rounded-full blur-3xl pointer-events-none" />
-      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-indigo-500/15 rounded-full blur-3xl pointer-events-none" />
+    <div className="min-h-screen bg-gradient-to-br from-[#0C1931] via-[#152645] to-[#0C1931] flex flex-col justify-center items-center px-4 py-8 relative overflow-hidden">
+      <div className="absolute -top-40 -left-40 w-96 h-96 bg-[#F8A41F]/10 rounded-full blur-3xl pointer-events-none" />
+      <div className="absolute -bottom-40 -right-40 w-96 h-96 bg-[#18988E]/15 rounded-full blur-3xl pointer-events-none" />
 
       <div className="w-full max-w-md relative z-10">
         <div className="text-center mb-6">
@@ -170,12 +170,12 @@ export const SaasLoginView: React.FC<SaasLoginViewProps> = ({
               height={PLATFORM_LOGO_HEIGHT}
               loading="eager"
               decoding="async"
-              className="h-10 sm:h-12 w-auto max-w-[260px] sm:max-w-[320px] object-contain block"
+              className="h-11 sm:h-12 w-auto max-w-[260px] sm:max-w-[320px] object-contain block"
             />
           </div>
           <div className="flex justify-center mb-2">
-            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-500/15 border border-indigo-400/30 text-indigo-200 text-[11px] font-bold tracking-wide uppercase">
-              <Layers className="w-3.5 h-3.5" />
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#18988E]/20 border border-[#18988E]/40 text-teal-100 text-[11px] font-bold tracking-wide uppercase">
+              <Layers className="w-3.5 h-3.5 text-[#18988E]" />
               <span>Central Super Admin Portal</span>
             </div>
           </div>

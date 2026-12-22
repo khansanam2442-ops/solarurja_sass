@@ -12,6 +12,7 @@ import {
   Tablet,
   Users
 } from 'lucide-react';
+import { PLATFORM_BRAND_NAME, PLATFORM_ICON_URL } from '../../utils/platformBranding';
 
 /**
  * Shared chrome bar for crisp illustrative ERP desktop mockups.
@@ -52,11 +53,13 @@ const DesktopDashboardScreen: React.FC<{ compact?: boolean }> = ({ compact = fal
     {/* Mini Sidebar */}
     <div className={`${compact ? 'w-12' : 'w-32 sm:w-36'} bg-white border-r border-slate-200/80 p-2.5 shrink-0 flex flex-col gap-1.5`}>
       <div className="flex items-center gap-1.5 px-1.5 py-1 mb-1">
-        <span className="h-4 w-4 rounded bg-orange-600 text-white text-[8px] font-bold flex items-center justify-center shrink-0">
-          SU
-        </span>
+        <img
+          src={PLATFORM_ICON_URL}
+          alt={PLATFORM_BRAND_NAME}
+          className="h-5 w-5 object-contain shrink-0"
+        />
         {!compact && (
-          <span className="text-[10px] font-bold text-slate-800 truncate">Solar Urja</span>
+          <span className="text-[10px] font-extrabold text-[#0C1931] truncate">SOLAR URJA</span>
         )}
       </div>
       {[
@@ -81,14 +84,14 @@ const DesktopDashboardScreen: React.FC<{ compact?: boolean }> = ({ compact = fal
     {/* Main Panel */}
     <div className="flex-1 p-3 sm:p-4 flex flex-col gap-2.5 min-w-0">
       {/* Banner */}
-      <div className="rounded-lg bg-gradient-to-r from-[#EA580C] via-[#F59E0B] to-[#D97706] px-3 py-2 text-white flex items-center justify-between gap-2">
+      <div className="rounded-lg bg-gradient-to-r from-[#0C1931] via-[#152645] to-[#12766F] px-3 py-2 text-white flex items-center justify-between gap-2">
         <div className="min-w-0">
           <div className="text-[10px] sm:text-[11px] font-bold truncate">Operations Overview</div>
-          <div className="text-[8px] sm:text-[9px] text-orange-50/90 truncate">
+          <div className="text-[8px] sm:text-[9px] text-slate-200 truncate">
             CRM · EPC Projects · Inventory · Finance · Service
           </div>
         </div>
-        <span className="text-[8px] font-semibold bg-white/20 px-2 py-0.5 rounded whitespace-nowrap shrink-0">
+        <span className="text-[8px] font-semibold bg-[#F8A41F]/25 text-[#F8A41F] px-2 py-0.5 rounded whitespace-nowrap shrink-0">
           Sample Layout
         </span>
       </div>

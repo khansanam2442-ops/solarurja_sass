@@ -99,7 +99,7 @@ function unlinkTenantUploadFile(req: Request, relativeFilePath: string): void {
 
 const COMPANY_LOGO_MAX_BYTES = 2 * 1024 * 1024; // 2 MB
 const COMPANY_LOGO_FILENAME_REGEX = /^logo-[a-zA-Z0-9_-]+\.(png|jpg|jpeg|webp)$/i;
-const DEFAULT_COMPANY_LOGO_URL = '/logo-dark.png';
+const DEFAULT_COMPANY_LOGO_URL = '/assets/branding/solar-urja-erp-logo.png';
 
 function getTenantBrandingDirForId(rawTenantId: string): string {
   const safeTenantId = String(rawTenantId || DEFAULT_TENANT_ID).replace(/[^a-zA-Z0-9_-]/g, '_') || DEFAULT_TENANT_ID;
@@ -474,8 +474,8 @@ apiRouter.get('/public/portal-context', async (req: RequestWithTenant, res: Resp
         found: true,
         mainDomain: ctx.mainDomain,
         branding: {
-          companyName: ctx.branding?.companyName || 'SolarUrjaCRM.com',
-          logoUrl: ctx.branding?.logoUrl || '/assets/aistudio/solar_urja_logo_07b84efe.jpeg'
+          companyName: ctx.branding?.companyName || 'SOLAR URJA ERP',
+          logoUrl: ctx.branding?.logoUrl || '/assets/branding/solar-urja-erp-logo.png'
         },
         saasAuth,
         publicPlans
@@ -659,7 +659,7 @@ apiRouter.post('/public/enquiries', enquiryRateLimiter, async (req: Request, res
 
     const notifyTo = String(process.env.CONTACT_NOTIFICATION_EMAIL || process.env.SMTP_FROM || '').trim();
     if (notifyTo && isValidEmailAddress(notifyTo)) {
-      const subject = `[Solar Urja ERP] New ${enquiryType.replace(/_/g, ' ')} Enquiry — ${organization} (${referenceCode})`;
+      const subject = `[SOLAR URJA ERP] New ${enquiryType.replace(/_/g, ' ')} Enquiry — ${organization} (${referenceCode})`;
       const text = [
         `Reference: ${referenceCode}`,
         `Name: ${name}`,
@@ -673,18 +673,22 @@ apiRouter.post('/public/enquiries', enquiryRateLimiter, async (req: Request, res
         message
       ].filter(Boolean).join('\n');
       const html = `
-        <div style="font-family:Arial,sans-serif;max-width:600px;color:#0f172a">
-          <h2 style="margin:0 0 12px;color:#c2410c">New Solar Urja ERP Enquiry</h2>
-          <p style="margin:0 0 12px;color:#475569">Reference: <strong>${escapeEnquiryHtml(referenceCode)}</strong></p>
-          <table style="width:100%;border-collapse:collapse;font-size:14px">
-            <tr><td style="padding:6px 0;color:#64748b;width:140px">Name</td><td style="padding:6px 0"><strong>${escapeEnquiryHtml(name)}</strong></td></tr>
-            <tr><td style="padding:6px 0;color:#64748b">Organization</td><td style="padding:6px 0">${escapeEnquiryHtml(organization)}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b">Email</td><td style="padding:6px 0">${escapeEnquiryHtml(email)}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b">Phone</td><td style="padding:6px 0">${escapeEnquiryHtml(phone)}</td></tr>
-            <tr><td style="padding:6px 0;color:#64748b">Enquiry Type</td><td style="padding:6px 0">${escapeEnquiryHtml(enquiryType.replace(/_/g, ' '))}</td></tr>
-            ${interestedPlan ? `<tr><td style="padding:6px 0;color:#64748b">Interested Plan</td><td style="padding:6px 0">${escapeEnquiryHtml(interestedPlan)}</td></tr>` : ''}
-          </table>
-          <div style="margin-top:16px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;white-space:pre-wrap;font-size:14px">${escapeEnquiryHtml(message)}</div>
+        <div style="font-family:'Plus Jakarta Sans',Arial,sans-serif;max-width:600px;margin:0 auto;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;color:#0C1931">
+          <div style="background:#0C1931;color:#FFFFFF;padding:20px 24px;border-bottom:3px solid #EE6927">
+            <h2 style="margin:0;font-size:18px;color:#F8A41F">SOLAR URJA ERP — New Enquiry</h2>
+            <p style="margin:4px 0 0;font-size:12px;color:#cbd5e1">Reference: <strong style="color:#FFFFFF">${escapeEnquiryHtml(referenceCode)}</strong></p>
+          </div>
+          <div style="padding:20px 24px">
+            <table style="width:100%;border-collapse:collapse;font-size:14px">
+              <tr><td style="padding:6px 0;color:#64748b;width:140px">Name</td><td style="padding:6px 0"><strong>${escapeEnquiryHtml(name)}</strong></td></tr>
+              <tr><td style="padding:6px 0;color:#64748b">Organization</td><td style="padding:6px 0">${escapeEnquiryHtml(organization)}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b">Email</td><td style="padding:6px 0">${escapeEnquiryHtml(email)}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b">Phone</td><td style="padding:6px 0">${escapeEnquiryHtml(phone)}</td></tr>
+              <tr><td style="padding:6px 0;color:#64748b">Enquiry Type</td><td style="padding:6px 0"><span style="color:#12766F;font-weight:600">${escapeEnquiryHtml(enquiryType.replace(/_/g, ' '))}</span></td></tr>
+              ${interestedPlan ? `<tr><td style="padding:6px 0;color:#64748b">Interested Plan</td><td style="padding:6px 0">${escapeEnquiryHtml(interestedPlan)}</td></tr>` : ''}
+            </table>
+            <div style="margin-top:16px;padding:12px 14px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;white-space:pre-wrap;font-size:14px">${escapeEnquiryHtml(message)}</div>
+          </div>
         </div>
       `;
       sendPlatformNotificationEmail({ to: notifyTo, subject, text, html }).catch(() => {

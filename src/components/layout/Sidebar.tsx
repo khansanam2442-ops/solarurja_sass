@@ -97,22 +97,22 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
   const navItemClass = (isActive: boolean) =>
     `w-full min-h-[44px] lg:min-h-[36px] flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors select-none cursor-pointer ${
       isActive
-        ? 'bg-amber-500 text-white shadow-xs'
-        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+        ? 'bg-[#0C1931] text-white shadow-xs'
+        : 'text-slate-600 hover:text-[#0C1931] hover:bg-slate-100/80'
     }`;
 
   const subNavItemClass = (isActive: boolean) =>
     `w-full min-h-[44px] lg:min-h-[36px] flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition-colors select-none cursor-pointer ${
       isActive
-        ? 'bg-amber-500 text-white shadow-xs'
-        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+        ? 'bg-[#0C1931] text-white shadow-xs'
+        : 'text-slate-600 hover:text-[#0C1931] hover:bg-slate-100/80'
     }`;
 
   const parentNavItemClass = (isExactActive: boolean, _isChildActive: boolean) =>
     `w-full min-h-[44px] lg:min-h-[36px] flex items-center justify-between px-3 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer select-none ${
       isExactActive
-        ? 'bg-amber-500 text-white shadow-xs'
-        : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100/80'
+        ? 'bg-[#0C1931] text-white shadow-xs'
+        : 'text-slate-600 hover:text-[#0C1931] hover:bg-slate-100/80'
     }`;
 
   return (

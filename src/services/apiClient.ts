@@ -2623,7 +2623,7 @@ class ApiClient {
       throw new Error(json?.message || json?.error || `Failed to remove company logo (HTTP ${res.status}).`);
     }
     return {
-      logoUrl: json.logoUrl || '/logo-dark.png',
+      logoUrl: json.logoUrl || '/assets/branding/solar-urja-erp-logo.png',
       data: json.data,
       message: json.message
     };

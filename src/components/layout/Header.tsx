@@ -12,6 +12,13 @@ import {
   ArrowRight,
   LogOut
 } from 'lucide-react';
+import {
+  PLATFORM_BRAND_NAME,
+  PLATFORM_ICON_URL,
+  PLATFORM_LOGO_HEIGHT,
+  PLATFORM_LOGO_URL,
+  PLATFORM_LOGO_WIDTH
+} from '../../utils/platformBranding';
 
 interface HeaderProps {
   onToggleMobileMenu: () => void;
@@ -35,8 +42,10 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
 
   if (!currentUser) return null;
 
-  const brandName = settings?.companyName || tenantBranding.companyName || 'Solar Urja ERP';
-  const brandLogo = String(settings?.logoUrl || tenantBranding.logoUrl || '').trim();
+  const brandName = settings?.companyName || tenantBranding.companyName || PLATFORM_BRAND_NAME;
+  const rawBrandLogo = String(settings?.logoUrl || tenantBranding.logoUrl || '').trim();
+  const isDefaultLogo = !rawBrandLogo || rawBrandLogo.endsWith('/logo-dark.png') || rawBrandLogo.includes('solar-urja-erp-logo');
+  const brandLogo = isDefaultLogo ? PLATFORM_LOGO_URL : rawBrandLogo;
 
   return (
     <header className="fixed top-0 left-0 right-0 z-40 flex items-center justify-between h-16 px-3 sm:px-6 bg-white border-b border-slate-200/80 shadow-2xs">
@@ -45,7 +54,7 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          className="lg:hidden min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl text-[#0C1931] hover:bg-slate-100 transition-colors cursor-pointer"
           aria-label="Toggle Navigation"
         >
           <Menu className="w-5 h-5" />
@@ -56,30 +65,40 @@ export const Header: React.FC<HeaderProps> = ({ onToggleMobileMenu }) => {
           className="flex items-center gap-2.5 cursor-pointer select-none group min-w-0"
           title={brandName}
         >
-          {brandLogo ? (
+          {isDefaultLogo ? (
+            <>
+              <img
+                src={PLATFORM_LOGO_URL}
+                alt={brandName}
+                width={PLATFORM_LOGO_WIDTH}
+                height={PLATFORM_LOGO_HEIGHT}
+                className="hidden sm:block h-9 w-auto max-w-[155px] object-contain group-hover:opacity-90 transition-opacity"
+                referrerPolicy="no-referrer"
+              />
+              <img
+                src={PLATFORM_ICON_URL}
+                alt={brandName}
+                width={36}
+                height={36}
+                className="block sm:hidden h-9 w-9 object-contain"
+                referrerPolicy="no-referrer"
+              />
+            </>
+          ) : (
             <img
               src={brandLogo}
               alt={brandName}
               className="h-9 sm:h-10 w-auto max-h-11 max-w-[140px] object-contain group-hover:opacity-90 transition-opacity"
               referrerPolicy="no-referrer"
               onError={(e) => {
-                e.currentTarget.style.display = 'none';
-                const fallback = e.currentTarget.nextElementSibling as HTMLElement | null;
-                if (fallback) fallback.style.display = 'flex';
+                e.currentTarget.src = PLATFORM_LOGO_URL;
               }}
             />
-          ) : null}
-          <div
-            style={{ display: brandLogo ? 'none' : 'flex' }}
-            className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-slate-900 text-amber-400 items-center justify-center font-black text-sm shrink-0"
-            aria-hidden="true"
-          >
-            {brandName.charAt(0).toUpperCase()}
-          </div>
-          <div className="hidden sm:block min-w-0">
-            <p className="text-xs font-black text-slate-900 truncate max-w-[180px] leading-tight">{brandName}</p>
-            <p className="text-[10px] font-mono text-slate-500 truncate">
-              {portalContext?.subdomain ? `${portalContext.subdomain}.${portalContext.mainDomain}` : 'Solar Urja ERP'}
+          )}
+          <div className="hidden md:block min-w-0 border-l border-slate-200 pl-2.5">
+            <p className="text-xs font-black text-[#0C1931] truncate max-w-[180px] leading-tight">{brandName}</p>
+            <p className="text-[10px] font-mono text-[#12766F] truncate">
+              {portalContext?.subdomain ? `${portalContext.subdomain}.${portalContext.mainDomain}` : 'SOLAR URJA ERP'}
               {tenantSubscription?.planName ? ` • ${tenantSubscription.planName}` : ''}
             </p>
           </div>
