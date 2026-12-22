@@ -693,10 +693,10 @@ export const RoleBasedAccessControlPanel: React.FC = () => {
 
               <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5">
                 <span className="text-xs font-bold text-purple-900 flex items-center gap-1.5">
-                  <CheckCircle2 className="w-4 h-4 text-purple-600" /> Tally Prime Integrity
+                  <CheckCircle2 className="w-4 h-4 text-purple-600" /> Ledger Integrity
                 </span>
                 <p className="text-[11px] text-slate-600 leading-relaxed">
-                  Direct XML voucher push over ODBC requires Finance Accountant or Admin credentials to ensure ledger compliance.
+                  Posting and editing journal vouchers, receipts, and GST filings requires Finance Accountant or Admin credentials.
                 </p>
               </div>
 

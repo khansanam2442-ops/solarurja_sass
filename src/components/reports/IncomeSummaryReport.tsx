@@ -120,8 +120,7 @@ export const IncomeSummaryReport: React.FC<IncomeSummaryReportProps> = ({
       'Due Date',
       'Paid Date',
       'Payment Mode',
-      'Status',
-      'Tally Synced'
+      'Status'
     ];
     const rows = filteredPayments.map(p => [
       p.receiptNumber || 'N/A',
@@ -131,8 +130,7 @@ export const IncomeSummaryReport: React.FC<IncomeSummaryReportProps> = ({
       p.dueDate,
       p.paidDate || 'N/A',
       p.paymentMode || 'N/A',
-      p.status,
-      p.tallySyncStatus === 'SYNCED' ? 'Yes' : 'No'
+      p.status
     ]);
     exportToCSV(`SolarUrja_Income_Summary_${new Date().toISOString().slice(0, 10)}`, headers, rows);
     showToast('Income summary exported to CSV', 'success');
@@ -262,13 +260,12 @@ export const IncomeSummaryReport: React.FC<IncomeSummaryReportProps> = ({
                 <th className="py-3 px-4">Paid Date</th>
                 <th className="py-3 px-4">Payment Mode</th>
                 <th className="py-3 px-4 text-center">Status</th>
-                <th className="py-3 px-4 text-center">Tally Sync</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
               {filteredPayments.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-12 text-center text-slate-400">
+                  <td colSpan={8} className="py-12 text-center text-slate-400">
                     <IndianRupee className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                     <p className="font-semibold text-slate-600">No income receipts match the selected filters</p>
                   </td>
@@ -302,15 +299,6 @@ export const IncomeSummaryReport: React.FC<IncomeSummaryReportProps> = ({
                         }`}
                       >
                         {p.status}
-                      </span>
-                    </td>
-                    <td className="py-3.5 px-4 text-center">
-                      <span
-                        className={`inline-block px-2 py-0.5 rounded-sm text-[9px] font-bold ${
-                          p.tallySyncStatus === 'SYNCED' ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {p.tallySyncStatus}
                       </span>
                     </td>
                   </tr>

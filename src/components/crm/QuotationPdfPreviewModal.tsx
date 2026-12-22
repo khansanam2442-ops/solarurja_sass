@@ -37,14 +37,12 @@ interface QuotationPdfPreviewModalProps {
   quotation: Quotation;
   isOpen: boolean;
   onClose: () => void;
-  onShareWhatsApp?: (quote: Quotation) => void;
 }
 
 export const QuotationPdfPreviewModal: React.FC<QuotationPdfPreviewModalProps> = ({
   quotation,
   isOpen,
-  onClose,
-  onShareWhatsApp
+  onClose
 }) => {
   const { openEmailModal } = useApp();
   const [zoom, setZoom] = useState<number>(100);
@@ -1432,16 +1430,6 @@ export const QuotationPdfPreviewModal: React.FC<QuotationPdfPreviewModalProps> =
                 <Maximize2 className="w-3.5 h-3.5" />
               </button>
             </div>
-
-            {onShareWhatsApp && (
-              <button
-                onClick={() => onShareWhatsApp(quotation)}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl shadow-xs transition-colors cursor-pointer"
-              >
-                <Share2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">WhatsApp</span>
-              </button>
-            )}
 
             <button
               onClick={handleEmailQuote}

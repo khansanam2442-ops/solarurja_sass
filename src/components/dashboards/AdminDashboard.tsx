@@ -602,7 +602,7 @@ export const AdminDashboard: React.FC = () => {
             <div className="w-8 h-8 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center mb-2.5 group-hover:scale-110 transition-transform">
               <DollarSign className="w-4 h-4" />
             </div>
-            <div className="text-xs font-bold text-slate-900">Finance & Tally</div>
+            <div className="text-xs font-bold text-slate-900">Finance & Ledger</div>
             <div className="text-[10px] text-slate-400 mt-0.5">Invoices & Receipts</div>
           </button>
 

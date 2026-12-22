@@ -10,7 +10,6 @@ import {
   MapPin,
   Calendar,
   FileSpreadsheet,
-  MessageSquare,
   Pencil,
   Check,
   X,
@@ -34,7 +33,6 @@ const parseNumericInput = (raw: string): number | null => {
 export const ProjectsView: React.FC = () => {
   const {
     openCustomerControlCenter,
-    openWhatsAppModal,
     openImportExportModal,
     stageFilterKey,
     setStageFilterKey,
@@ -389,19 +387,7 @@ export const ProjectsView: React.FC = () => {
               </div>
 
               {/* Bottom Actions */}
-              <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-between">
-                <button
-                  onClick={() =>
-                    openWhatsAppModal('919879544321', p.customerName, 'INSTALLATION_UPDATE', {
-                      projectTitle: p.title,
-                      stageTitle: (p.currentStageKey || 'site_survey').replace(/_/g, ' ')
-                    })
-                  }
-                  className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                  title="WhatsApp Update"
-                >
-                  <MessageSquare className="w-4 h-4" />
-                </button>
+              <div className="pt-4 mt-4 border-t border-slate-100 flex items-center justify-end">
 
                 <button
                   onClick={() => openCustomerControlCenter(p.customerId, p.id)}

@@ -18,6 +18,10 @@ import {
   getReportDefinition,
   hasPlanEntitlementForReport
 } from '../../shared/reportCatalog';
+import {
+  hasPlanEntitlement,
+  resolvePlanModuleForFrontend
+} from '../../shared/moduleEntitlements';
 
 export interface RoleDefinition {
   role: UserRole;
@@ -101,7 +105,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
   {
     role: 'Accountant',
     department: 'Finance',
-    description: 'Milestone billing, GST sales invoices, expense vouchers & Tally Prime ODBC integration',
+    description: 'Milestone billing, GST sales invoices, expense vouchers & financial ledger management',
     badgeColor: 'bg-purple-100 text-purple-800 border-purple-300',
     isFieldWorkerDefault: false
   },
@@ -135,74 +139,7 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
   }
 ];
 
-function mapFrontendModuleToPlanModule(moduleName: string): string | null {
-  if (moduleName === 'dashboard') return 'dashboard';
-  if (moduleName === 'live_tracking' || moduleName === 'field_tracking') return 'live_tracking';
-  if (moduleName === 'site_survey') return 'survey';
-  if (moduleName === 'users') return 'users';
-  if (moduleName === 'settings' || moduleName === 'roles') return 'settings';
-  if (moduleName === 'amc') return 'amc';
-  if (moduleName === 'service' || moduleName === 'service_request') return 'service';
-  if (moduleName === 'data_export') return 'data_export';
-  if (moduleName === 'advanced_reports') return 'advanced_reports';
-  if (moduleName === 'reports' || moduleName.startsWith('reports_')) return 'reports';
-  if (moduleName === 'customer_portal' || moduleName === 'my_project' || moduleName === 'my_documents' || moduleName === 'my_payments') {
-    return 'customer_portal';
-  }
-  if (
-    moduleName === 'crm' ||
-    moduleName === 'crm_leads' ||
-    moduleName === 'leads' ||
-    moduleName === 'crm_customers' ||
-    moduleName === 'customers' ||
-    moduleName === 'crm_quotations' ||
-    moduleName === 'quotations'
-  ) {
-    return 'crm';
-  }
-  if (
-    moduleName === 'projects' ||
-    moduleName === 'projects_all' ||
-    moduleName === 'projects_stage_filtered' ||
-    moduleName === 'workflow' ||
-    moduleName === 'customer_control_center'
-  ) {
-    return 'projects';
-  }
-  if (
-    moduleName === 'finance' ||
-    moduleName === 'invoices' ||
-    moduleName === 'accounting' ||
-    moduleName === 'tally'
-  ) {
-    return 'finance';
-  }
-  if (moduleName === 'hrms' || moduleName === 'employees' || moduleName === 'attendance' || moduleName === 'payroll') {
-    return 'hrms';
-  }
-  if (
-    moduleName === 'sales_purchase' ||
-    moduleName === 'sales_purchase_hub' ||
-    moduleName === 'sales' ||
-    moduleName === 'sales_bom' ||
-    moduleName === 'bom' ||
-    moduleName === 'sales_invoices' ||
-    moduleName === 'vendor_sales_invoices' ||
-    moduleName === 'sales_returns' ||
-    moduleName === 'purchase_vendors' ||
-    moduleName === 'vendors' ||
-    moduleName === 'purchase_orders' ||
-    moduleName === 'purchase' ||
-    moduleName === 'purchase_returns' ||
-    moduleName === 'inventory_products' ||
-    moduleName === 'inventory_stock' ||
-    moduleName === 'inventory' ||
-    moduleName === 'warehouse_management'
-  ) {
-    return 'inventory';
-  }
-  return null;
-}
+const mapFrontendModuleToPlanModule = resolvePlanModuleForFrontend;
 
 export interface PortalErrorInfo {
   message: string;
@@ -284,10 +221,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const refreshPortalContext = async () => {
+    const prevTenantSlug = portalContext?.subdomain || null;
     const ctx = await apiClient.getPublicPortalContext();
+    const nextTenantSlug = ctx.portalMode === 'TENANT' && ctx.found ? ctx.subdomain || null : null;
+
+    // Clear stale tenant state immediately if workspace context switched
+    if (prevTenantSlug && nextTenantSlug !== prevTenantSlug) {
+      setAuthenticatedSubscription(null);
+      setCurrentUser(null);
+      if (typeof storageService.clearInMemoryData === 'function') {
+        storageService.clearInMemoryData();
+      }
+    }
+
     syncTenantSlugFromPortalContext(ctx);
     setPortalContext(ctx);
     setPortalError(null);
+
+    if (ctx.portalMode === 'TENANT' && ctx.found) {
+      if (ctx.subscription) {
+        setAuthenticatedSubscription(ctx.subscription);
+      }
+      // If a user session is active, refresh subscription + user role directly from backend verify endpoint
+      if (currentUser) {
+        try {
+          const verifyRes = await apiClient.verifySession();
+          if (verifyRes.success && verifyRes.user) {
+            if (verifyRes.subscription) {
+              setAuthenticatedSubscription(verifyRes.subscription);
+            }
+            const nextRole = verifyRes.user.role || currentUser.role;
+            if (
+              verifyRes.user.id !== currentUser.id ||
+              nextRole !== currentUser.role ||
+              verifyRes.user.email !== currentUser.email
+            ) {
+              setCurrentUser(verifyRes.user);
+            }
+          } else if (verifyRes.status === 401 || verifyRes.status === 403) {
+            setCurrentUser(null);
+            setAuthenticatedSubscription(null);
+          }
+        } catch {
+          // Keep freshly fetched portal context subscription if transient error occurs
+        }
+      }
+    } else {
+      setAuthenticatedSubscription(null);
+    }
   };
 
   const initializePortalAndSession = async (isCancelled?: () => boolean) => {
@@ -728,11 +709,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const tenantBranding = portalContext?.branding || DEFAULT_BRANDING;
   const portalMode: PortalMode = portalContext?.portalMode || 'SAAS_MAIN';
 
+  // Keep entitlements dynamically synchronized when returning to the browser tab
+  useEffect(() => {
+    if (portalMode !== 'TENANT' || !currentUser) return;
+    let lastCheck = Date.now();
+    const onFocus = () => {
+      const now = Date.now();
+      if (now - lastCheck < 30000) return;
+      lastCheck = now;
+      refreshPortalContext().catch(() => {});
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [portalMode, currentUser?.id, portalContext?.subdomain]);
+
   const hasPlanModuleAccess = (moduleName: string): boolean => {
-    if (!tenantSubscription) return true;
+    const norm = String(moduleName || '').trim().toLowerCase();
+    // Fail closed inside tenant workspaces until subscription entitlements are loaded
+    if (!tenantSubscription) {
+      return portalMode !== 'TENANT';
+    }
+    if (!tenantSubscription.accessAllowed) {
+      return false;
+    }
     const enabled = tenantSubscription.limits?.enabledModules || [];
-    if (moduleName.startsWith('reports_')) {
-      const reportDef = getReportDefinition(moduleName.slice('reports_'.length));
+    if (norm.startsWith('reports_')) {
+      const reportDef = getReportDefinition(norm.slice('reports_'.length));
       if (!reportDef) return false;
       return hasPlanEntitlementForReport({
         report: reportDef,
@@ -740,9 +742,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         planCode: tenantSubscription.planCode
       });
     }
-    const planKey = mapFrontendModuleToPlanModule(moduleName);
-    if (!planKey) return true;
-    return enabled.includes(planKey);
+    if (norm === 'my_project' || norm === 'my_documents' || norm === 'my_payments') {
+      return hasPlanEntitlement(enabled, 'customer_portal');
+    }
+    if (norm === 'field_tracking') {
+      return hasPlanEntitlement(enabled, 'live_tracking');
+    }
+    if (norm === 'site_survey') {
+      return hasPlanEntitlement(enabled, 'survey');
+    }
+    if (norm === 'service_request') {
+      return hasPlanEntitlement(enabled, 'service');
+    }
+    if (norm === 'roles') {
+      return hasPlanEntitlement(enabled, 'settings');
+    }
+    // Sales & Purchase hub is accessible if either inventory or finance (invoices) is enabled
+    if (norm === 'sales_purchase' || norm === 'sales_purchase_hub' || norm === 'sales') {
+      return hasPlanEntitlement(enabled, ['inventory', 'finance']);
+    }
+    const planKey = mapFrontendModuleToPlanModule(norm);
+    if (!planKey) return false;
+    return hasPlanEntitlement(enabled, planKey);
   };
 
   const hasPermission = (permissionId: string): boolean => {
@@ -891,12 +912,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       case 'finance':
       case 'invoices':
       case 'accounting':
-      case 'tally':
         return (
           hasPermission('finance.view') ||
           hasPermission('finance.invoices') ||
           hasPermission('finance.receipts') ||
-          hasPermission('finance.tally_sync') ||
           hasPermission('finance.audit') ||
           hasPermission('finance.expenses') ||
           hasPermission('finance.ledger') ||
@@ -914,7 +933,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       case 'attendance':
       case 'payroll':
         return (
-          Boolean(currentUser && !isCustomer) ||
           hasPermission('hrms.view') ||
           hasPermission('hrms.manage') ||
           hasPermission('hrms.payroll') ||
@@ -923,13 +941,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           hasPermission('hrms.leave_review')
         );
       case 'service':
-      case 'amc':
         return (
           hasPermission('service.tickets_view') ||
           hasPermission('service.tickets_create') ||
-          hasPermission('service.tickets_resolve') ||
-          hasPermission('service.amc_manage')
+          hasPermission('service.tickets_resolve')
         );
+      case 'amc':
+        return hasPermission('service.amc_manage');
       case 'reports': {
         const enabled = tenantSubscription?.limits?.enabledModules || [];
         return (
@@ -950,12 +968,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return (
           hasPermission('settings.manage') ||
           hasPermission('settings.acl_manage') ||
-          hasPermission('settings.tally') ||
-          hasPermission('settings.whatsapp') ||
-          hasPermission('settings.database')
+          hasPermission('settings.database') ||
+          isAdmin
         );
       default:
-        return true;
+        return false;
     }
   };
 

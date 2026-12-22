@@ -133,7 +133,19 @@ export const MobileBottomNav: React.FC = () => {
       });
     }
 
-    if (canAccessModule('sales_purchase')) {
+    if (
+      canAccessModule('sales_purchase_hub') ||
+      canAccessModule('sales_bom') ||
+      canAccessModule('sales_invoices') ||
+      canAccessModule('vendor_sales_invoices') ||
+      canAccessModule('sales_returns') ||
+      canAccessModule('purchase_vendors') ||
+      canAccessModule('purchase_orders') ||
+      canAccessModule('purchase_returns') ||
+      canAccessModule('inventory_products') ||
+      canAccessModule('inventory_stock') ||
+      canAccessModule('warehouse_management')
+    ) {
       candidates.push({
         key: 'sales_purchase',
         label: 'Sales/PO',
@@ -141,8 +153,24 @@ export const MobileBottomNav: React.FC = () => {
           activeView.startsWith('sales_') ||
           activeView.startsWith('purchase_') ||
           activeView.startsWith('inventory_') ||
+          activeView === 'warehouse_management' ||
+          activeView === 'vendor_sales_invoices' ||
           activeView === 'sales_purchase',
-        onClick: () => setActiveView('sales_purchase'),
+        onClick: () => {
+          const target: AppView =
+            (canAccessModule('sales_purchase_hub') && 'sales_purchase') ||
+            (canAccessModule('sales_bom') && 'sales_bom') ||
+            (canAccessModule('sales_invoices') && 'sales_invoices') ||
+            (canAccessModule('vendor_sales_invoices') && 'vendor_sales_invoices') ||
+            (canAccessModule('sales_returns') && 'sales_returns') ||
+            (canAccessModule('purchase_vendors') && 'purchase_vendors') ||
+            (canAccessModule('purchase_orders') && 'purchase_orders') ||
+            (canAccessModule('purchase_returns') && 'purchase_returns') ||
+            (canAccessModule('inventory_products') && 'inventory_products') ||
+            (canAccessModule('inventory_stock') && 'inventory_stock') ||
+            'warehouse_management';
+          setActiveView(target);
+        },
         icon: <ShoppingCart className="w-5 h-5 mb-0.5 shrink-0" />
       });
     }

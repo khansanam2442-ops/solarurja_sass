@@ -12,7 +12,6 @@ import {
   Wrench,
   Plus,
   Search,
-  MessageSquare,
   User,
   CheckCircle2,
   Calendar,
@@ -38,12 +37,16 @@ type TicketFilter =
   | 'CLOSED';
 
 export const ServiceView: React.FC = () => {
-  const { openWhatsAppModal, openEmailModal, openImportExportModal, showToast, refreshTrigger } = useApp();
-  const { currentUser, isCustomer, isAdmin } = useAuth();
+  const { openEmailModal, openImportExportModal, showToast, refreshTrigger } = useApp();
+  const { currentUser, isCustomer, isAdmin, canAccessModule } = useAuth();
 
   const isAdminUser =
     isAdmin || String(currentUser?.role || '').toUpperCase() === 'SUPER ADMIN';
-  const { revision } = useModuleData(['customers', 'projects', 'amc_contracts']);
+  const serviceCollections = useMemo(
+    () => (canAccessModule('amc') ? ['customers', 'projects', 'amc_contracts'] : ['customers', 'projects']),
+    [canAccessModule]
+  );
+  const { revision } = useModuleData(serviceCollections);
 
   const customers = useMemo(() => storageService.getCustomers(), [refreshTrigger, revision]);
   const projects = useMemo(() => storageService.getProjects(), [refreshTrigger, revision]);
@@ -524,22 +527,6 @@ export const ServiceView: React.FC = () => {
 
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!matchedCust?.phone) {
-                            showToast('Customer phone number not found in customer record.', 'warning');
-                            return;
-                          }
-                          openWhatsAppModal(matchedCust.phone, t.customerName, 'SERVICE_TICKET', {
-                            ticketId: t.ticketId
-                          });
-                        }}
-                        className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                        title="Send WhatsApp Update"
-                      >
-                        <MessageSquare className="w-4 h-4" />
-                      </button>
                       <button
                         type="button"
                         onClick={() => {

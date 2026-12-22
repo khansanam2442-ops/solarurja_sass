@@ -56,7 +56,6 @@ export const FinanceView: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [isSyncingVouchers, setIsSyncingVouchers] = useState(false);
-  const [activeXmlPayload, setActiveXmlPayload] = useState<string | null>(null);
   const [localSyncCounter, setLocalSyncCounter] = useState(0);
 
   const financeCollections = useMemo(
@@ -162,7 +161,6 @@ export const FinanceView: React.FC = () => {
   const purchaseReturns = useMemo(() => storageService.getPurchaseReturns(), [refreshTrigger, localSyncCounter, revision]);
 
   const canManage = isPrivilegedFinance || canEditFinancials();
-  const canTallySync = isPrivilegedFinance || hasPermission('finance.tally_sync');
   const canApproveExpenses = isPrivilegedFinance || hasPermission('finance.audit') || hasPermission('finance.expenses');
 
   return (
@@ -306,9 +304,7 @@ export const FinanceView: React.FC = () => {
               customers={customers}
               settings={settings}
               canEdit={isPrivilegedFinance || hasPermission('finance.receipts')}
-              canTallySync={canTallySync}
               onRefresh={refreshAll}
-              onOpenXml={setActiveXmlPayload}
               showToast={showToast}
             />
           )}
@@ -354,7 +350,6 @@ export const FinanceView: React.FC = () => {
               canEdit={canManage || hasPermission('finance.expenses')}
               canApprove={canApproveExpenses}
               onRefresh={refreshAll}
-              onOpenXml={setActiveXmlPayload}
               showToast={showToast}
             />
           )}
@@ -429,41 +424,6 @@ export const FinanceView: React.FC = () => {
         </>
       )}
 
-      {/* Tally Prime XML Preview Modal */}
-      {activeXmlPayload && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/50">
-          <div className="w-full max-w-2xl bg-white rounded-xl shadow-2xl border border-slate-200 overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="flex items-center justify-between px-4 sm:px-5 py-3.5 bg-slate-900 text-white shrink-0">
-              <span className="text-xs font-mono font-bold truncate pr-2">Tally Prime XML Voucher Payload</span>
-              <button type="button" onClick={() => setActiveXmlPayload(null)} className="text-slate-400 hover:text-white p-1 shrink-0">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 bg-slate-950 text-emerald-400 font-mono text-xs overflow-auto flex-1">
-              <pre>{activeXmlPayload}</pre>
-            </div>
-            <div className="p-4 bg-slate-50 flex flex-wrap justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard.writeText(activeXmlPayload);
-                  showToast('XML payload copied to clipboard', 'success');
-                }}
-                className="px-4 py-2 bg-slate-800 text-white text-xs font-semibold rounded-lg cursor-pointer"
-              >
-                Copy XML
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveXmlPayload(null)}
-                className="px-4 py-2 bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

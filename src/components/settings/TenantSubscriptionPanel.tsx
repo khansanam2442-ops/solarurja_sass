@@ -34,7 +34,7 @@ const formatInr = (val: number, currency = 'INR') =>
   }).format(Number(val || 0));
 
 export const TenantSubscriptionPanel: React.FC = () => {
-  const { portalContext } = useAuth();
+  const { portalContext, refreshPortalContext } = useAuth();
   const [loading, setLoading] = useState(true);
   const [tenant, setTenant] = useState<Partial<TenantRecord> | null>(null);
   const [subscription, setSubscription] = useState<EffectiveSubscriptionInfo | null>(null);
@@ -72,6 +72,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
       setInvoices(subData.invoices || []);
       setAvailablePlans(subData.availablePlans || []);
       setTickets(ticketList || []);
+      await refreshPortalContext().catch(() => {});
     } catch (err: any) {
       setMessage(err.message || 'Unable to load subscription telemetry.');
     } finally {

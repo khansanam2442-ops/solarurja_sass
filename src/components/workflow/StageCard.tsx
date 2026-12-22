@@ -15,7 +15,6 @@ import {
   User,
   Camera,
   FileText,
-  MessageSquare,
   Send,
   Lock,
   CheckSquare,
@@ -63,7 +62,7 @@ export const StageCard: React.FC<StageCardProps> = ({
   isReadOnly = false
 }) => {
   const { currentUser, canApproveStage, isCustomer } = useAuth();
-  const { openWhatsAppModal, showToast } = useApp();
+  const { showToast } = useApp();
   const [newNote, setNewNote] = useState('');
   const [isCapturingGPS, setIsCapturingGPS] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
@@ -761,19 +760,6 @@ export const StageCard: React.FC<StageCardProps> = ({
             ) : (
               <>
                 <div className="flex items-center gap-2">
-                  {/* WhatsApp Milestone Update */}
-                  <button
-                    onClick={() =>
-                      openWhatsAppModal(customerPhone, customerName, 'INSTALLATION_UPDATE', {
-                        projectTitle,
-                        stageTitle: stage.title
-                      })
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-colors"
-                  >
-                    <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>WhatsApp Client Update</span>
-                  </button>
 
                   {stage.status === 'COMPLETED' && (
                     <button

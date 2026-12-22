@@ -12,7 +12,6 @@ import {
   Vendor
 } from '../../types/solar';
 import { apiClient } from '../../services/apiClient';
-import { generateTallyExpenseXML } from '../../services/tally';
 import { formatINR, formatDateIN, round2, resolveAccountTypeClassification } from './accountingUtils';
 import { CreateMasterOptionModal } from './CreateMasterOptionModal';
 import { SearchableVendorSelect } from '../common/SearchableVendorSelect';
@@ -25,7 +24,6 @@ import {
   CheckCircle2,
   XCircle,
   Wallet,
-  FileCode,
   X,
   Eye,
   Edit2,
@@ -78,7 +76,6 @@ interface ExpensesFinanceTabProps {
   canEdit: boolean;
   canApprove: boolean;
   onRefresh: () => Promise<void>;
-  onOpenXml: (xml: string) => void;
   showToast: (text: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
@@ -92,7 +89,6 @@ export const ExpensesFinanceTab: React.FC<ExpensesFinanceTabProps> = ({
   canEdit,
   canApprove,
   onRefresh,
-  onOpenXml,
   showToast
 }) => {
   const [subView, setSubView] = useState<'REGISTER' | 'EMPLOYEE_LEDGER'>('REGISTER');
@@ -1115,13 +1111,6 @@ export const ExpensesFinanceTab: React.FC<ExpensesFinanceTabProps> = ({
                         <Paperclip className="w-3.5 h-3.5" /> Bills ({exp.attachments.length})
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenXml(generateTallyExpenseXML(exp, settings))}
-                      className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                    >
-                      <FileCode className="w-3.5 h-3.5" /> XML
-                    </button>
                     {canApprove && String(exp.settlementMethod || '').toUpperCase() !== 'PAYROLL' && (
                       <button
                         type="button"
@@ -1315,13 +1304,6 @@ export const ExpensesFinanceTab: React.FC<ExpensesFinanceTabProps> = ({
                             </button>
                           )
                         )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenXml(generateTallyExpenseXML(exp, settings))}
-                          className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                        >
-                          <FileCode className="w-3.5 h-3.5" /> XML
-                        </button>
                         {canApprove && sm !== 'PAYROLL' && (
                           <button
                             type="button"

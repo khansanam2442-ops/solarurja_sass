@@ -195,7 +195,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
               )}
 
               {/* CRM Section */}
-              {canAccessModule('crm') && (
+              {(canAccessModule('crm_leads') || canAccessModule('crm_customers') || canAccessModule('crm_quotations')) && (
                 <div className="space-y-1">
                   <div
                     onClick={() => {
@@ -267,7 +267,19 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
               )}
 
               {/* Sales & Purchase Section */}
-              {canAccessModule('sales_purchase') && (
+              {(
+                canAccessModule('sales_purchase_hub') ||
+                canAccessModule('sales_bom') ||
+                canAccessModule('sales_invoices') ||
+                canAccessModule('vendor_sales_invoices') ||
+                canAccessModule('sales_returns') ||
+                canAccessModule('purchase_vendors') ||
+                canAccessModule('purchase_orders') ||
+                canAccessModule('purchase_returns') ||
+                canAccessModule('inventory_products') ||
+                canAccessModule('inventory_stock') ||
+                canAccessModule('warehouse_management')
+              ) && (
                 <div className="space-y-1">
                   <div
                     onClick={() => {
@@ -286,9 +298,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                       navigateTo(firstSalesView);
                       setSalesPurchaseOpen(true);
                     }}
-                    className={parentNavItemClass(
-                      activeView === 'sales_purchase',
+                    className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none"
+                  >
+                    <span className={
                       [
+                        'sales_purchase',
                         'sales_bom',
                         'sales_invoices',
                         'vendor_sales_invoices',
@@ -300,23 +314,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                         'inventory_stock',
                         'warehouse_management'
                       ].includes(activeView)
-                    )}
-                  >
-           
-                      <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
-                        <span>Sales & Purchase</span>
-                     
-                    </div>
+                        ? 'text-amber-600 font-bold'
+                        : ''
+                    }>
+                      Sales & Purchase
+                    </span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setSalesPurchaseOpen(!salesPurchaseOpen);
                       }}
-                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity"
+                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity cursor-pointer"
                       aria-label="Toggle Sales & Purchase menu"
                     >
-                      {salesPurchaseOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      {salesPurchaseOpen ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
                     </button>
                   </div>
 
@@ -416,7 +428,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
               )}
 
               {/* Projects & Workflows Section */}
-              {canAccessModule('projects') && (
+              {(canAccessModule('projects_all') || canAccessModule('projects_stage_filtered')) && (
                 <div className="space-y-1">
                   <div
                     onClick={() => setProjectsOpen(!projectsOpen)}
@@ -470,52 +482,51 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
               )}
 
               {/* Accounting & Finance */}
-              {canAccessModule('finance') && (
-                <div className="space-y-1">
-                  <div
-                    onClick={() => {
-                      if (!financeOpen) setFinanceOpen(true);
-                      openFinanceTab(activeFinanceTab || 'dashboard');
-                      onCloseMobile();
-                    }}
-                    className={parentNavItemClass(activeView === 'finance', false)}
-                  >
-                    <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
-                      <span className={activeView === 'finance' ? 'text-white font-bold' : ''}>Accounting & Finance</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setFinanceOpen(!financeOpen);
+              {canAccessModule('finance') && (() => {
+                const allFinanceItems: { id: FinanceTab; label: string; show: boolean }[] = [
+                  { id: 'dashboard', label: 'Finance Dashboard', show: true },
+                  { id: 'ledger', label: 'Accounts & Ledger', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.ledger') || hasPermission('finance.audit') },
+                  { id: 'receivables', label: 'Customer Payments', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.receipts') || hasPermission('finance.view') },
+                  { id: 'payables', label: 'Vendor Payments', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.vendors') || hasPermission('finance.expenses') },
+                  { id: 'banking', label: 'Cash & Bank', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.banking') || hasPermission('finance.audit') },
+                  { id: 'expenses', label: 'Project & Vendor Expenses', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.expenses') },
+                  { id: 'gst', label: 'GST, TDS & E-Invoicing', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.tax') || hasPermission('finance.invoices') },
+                  { id: 'budgets', label: 'Budgets & Forecasting', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.budgets') },
+                  { id: 'assets', label: 'Fixed Assets Register', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.assets') },
+                  { id: 'project_costing', label: 'Project Costing', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.project_costing') || hasPermission('finance.view') },
+                  { id: 'reports', label: 'Financial Statements', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.reports') || hasPermission('finance.audit') },
+                  { id: 'settings', label: 'Accounting Settings', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.settings') }
+                ];
+                const financeItems = allFinanceItems.filter(item => item.show);
+                if (financeItems.length === 0) return null;
+                return (
+                  <div className="space-y-1">
+                    <div
+                      onClick={() => {
+                        if (!financeOpen) setFinanceOpen(true);
+                        const preferred = financeItems.find(i => i.id === activeFinanceTab)?.id || financeItems[0].id;
+                        openFinanceTab(preferred);
+                        onCloseMobile();
                       }}
-                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity"
-                      aria-label="Toggle Accounting & Finance menu"
+                      className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none"
                     >
-                      {financeOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
+                      <span className={activeView === 'finance' ? 'text-amber-600 font-bold' : ''}>Accounting & Finance</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFinanceOpen(!financeOpen);
+                        }}
+                        className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity cursor-pointer"
+                        aria-label="Toggle Accounting & Finance menu"
+                      >
+                        {financeOpen ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
+                      </button>
+                    </div>
 
-                  {financeOpen && (
-                    <div className="space-y-0.5">
-                      {(
-                        [
-                          { id: 'dashboard', label: 'Finance Dashboard', show: true },
-                          { id: 'ledger', label: 'Accounts & Ledger', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.ledger') || hasPermission('finance.audit') },
-                          { id: 'receivables', label: 'Customer Payments', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.receipts') || hasPermission('finance.view') },
-                          { id: 'payables', label: 'Vendor Payments', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.vendors') || hasPermission('finance.expenses') },
-                          { id: 'banking', label: 'Cash & Bank', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.banking') || hasPermission('finance.audit') },
-                          { id: 'expenses', label: 'Expenses & Reimbursements', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.expenses') },
-                          { id: 'gst', label: 'GST, TDS & E-Invoicing', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.tax') || hasPermission('finance.invoices') },
-                          { id: 'budgets', label: 'Budgets & Forecasting', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.budgets') },
-                          { id: 'assets', label: 'Fixed Assets Register', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.assets') },
-                          { id: 'project_costing', label: 'Project Costing', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.project_costing') || hasPermission('finance.view') },
-                          { id: 'reports', label: 'Financial Reports', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.reports') || hasPermission('finance.audit') },
-                          { id: 'settings', label: 'Accounting Settings', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.settings') }
-                        ] as { id: FinanceTab; label: string; show: boolean }[]
-                      )
-                        .filter(item => item.show)
-                        .map(item => (
+                    {financeOpen && (
+                      <div className="space-y-0.5">
+                        {financeItems.map(item => (
                           <button
                             key={item.id}
                             type="button"
@@ -528,10 +539,11 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                             <span>{item.label}</span>
                           </button>
                         ))}
-                    </div>
-                  )}
-                </div>
-              )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* HRMS */}
               {canAccessModule('hrms') && (
@@ -559,7 +571,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                     className={navItemClass(activeView === 'hrms' && activeHrmsTab === 'EXPENSES')}
                   >
                     <Receipt className="w-4 h-4" />
-                    <span>Expense Claims</span>
+                    <span>My Expense Claims</span>
                   </button>
                 </div>
               )}
@@ -591,23 +603,21 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                           ? activeReportCategory
                           : authorizedReports[0].id;
                       openReport(preferred);
+                      onCloseMobile();
                     }}
-                    className={parentNavItemClass(activeView === 'reports', false)}
+                    className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none"
                   >
-                    <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
-                      <span>Reports</span>
-                    </div>
-
+                    <span className={activeView === 'reports' ? 'text-amber-600 font-bold' : ''}>Reports</span>
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setReportsOpen(!reportsOpen);
                       }}
-                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity"
+                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity cursor-pointer"
                       aria-label="Toggle Reports menu"
                     >
-                      {reportsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                      {reportsOpen ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
                     </button>
                   </div>
 
@@ -644,119 +654,60 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                 </div>
               )}
 
-              {/* System Settings & Tally */}
-              {canAccessModule('settings') && (
-                <div className="space-y-1">
-                  <div
-                    onClick={() => {
-                      const firstAllowedSettingsTab =
-                        (hasPermission('settings.manage') && 'general') ||
-                        (hasPermission('settings.tally') && 'tally') ||
-                        (hasPermission('settings.whatsapp') && 'whatsapp') ||
-                        (hasPermission('settings.acl_manage') && 'acl') ||
-                        (isAdmin && 'email') ||
-                        'general';
-                      const isCurrentAllowed =
-                        (activeSettingsTab === 'general' && hasPermission('settings.manage')) ||
-                        (activeSettingsTab === 'tally' && hasPermission('settings.tally')) ||
-                        (activeSettingsTab === 'whatsapp' && hasPermission('settings.whatsapp')) ||
-                        (activeSettingsTab === 'acl' && hasPermission('settings.acl_manage')) ||
-                        (activeSettingsTab === 'email' && isAdmin);
-                      openSettingsTab(isCurrentAllowed ? activeSettingsTab : firstAllowedSettingsTab);
-                      onCloseMobile();
-                    }}
-                    className={`cursor-pointer flex items-center justify-between ${navItemClass(activeView === 'settings')}`}
-                  >
-                    
-                      <div className="flex items-center justify-between py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none">
-                      <span>System Settings & Tally</span>
-                   
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setSettingsOpen(!settingsOpen);
+              {/* System Settings */}
+              {canAccessModule('settings') && (() => {
+                const settingsItems = [
+                  { id: 'general' as const, label: 'General & EPC Profile', show: hasPermission('settings.manage') },
+                  { id: 'acl' as const, label: 'Role-Based Access Control', show: hasPermission('settings.acl_manage') },
+                  { id: 'subscription' as const, label: 'Plan, Billing & Support', show: isAdmin },
+                  { id: 'email' as const, label: 'Gmail Email Configuration', show: isAdmin }
+                ].filter(item => item.show);
+                if (settingsItems.length === 0) return null;
+                return (
+                  <div className="space-y-1">
+                    <div
+                      onClick={() => {
+                        const preferred = settingsItems.find(i => i.id === activeSettingsTab)?.id || settingsItems[0].id;
+                        openSettingsTab(preferred);
+                        setSettingsOpen(true);
+                        onCloseMobile();
                       }}
-                      className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity"
-                      aria-label="Toggle Settings menu"
+                      className="flex items-center justify-between px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider cursor-pointer hover:text-slate-600 transition-colors select-none"
                     >
-                      {settingsOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-
-                  {settingsOpen && (
-                    <div className="space-y-0.5">
-                      {hasPermission('settings.manage') && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('general');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'general')}
-                        >
-                          <span>General & EPC Profile</span>
-                        </button>
-                      )}
-                      {hasPermission('settings.tally') && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('tally');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'tally')}
-                        >
-                          <span>Tally Prime Integration</span>
-                        </button>
-                      )}
-                      {hasPermission('settings.whatsapp') && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('whatsapp');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'whatsapp')}
-                        >
-                          <span>WhatsApp Cloud API</span>
-                        </button>
-                      )}
-                      {hasPermission('settings.acl_manage') && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('acl');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'acl')}
-                        >
-                          <span>Role-Based Access Control</span>
-                        </button>
-                      )}
-                      {isAdmin && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('subscription');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'subscription')}
-                        >
-                          <span>Plan, Billing & Support</span>
-                        </button>
-                      )}
-                      {isAdmin && (
-                        <button
-                          onClick={() => {
-                            openSettingsTab('email');
-                            onCloseMobile();
-                          }}
-                          className={subNavItemClass(activeView === 'settings' && activeSettingsTab === 'email')}
-                        >
-                          <span>Gmail Email Configuration</span>
-                        </button>
-                      )}
+                      <span className={activeView === 'settings' ? 'text-amber-600 font-bold' : ''}>System Settings</span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSettingsOpen(!settingsOpen);
+                        }}
+                        className="p-0.5 rounded text-current opacity-70 hover:opacity-100 transition-opacity cursor-pointer"
+                        aria-label="Toggle Settings menu"
+                      >
+                        {settingsOpen ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
+                      </button>
                     </div>
-                  )}
-                </div>
-              )}
+
+                    {settingsOpen && (
+                      <div className="space-y-0.5">
+                        {settingsItems.map(item => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              openSettingsTab(item.id);
+                              onCloseMobile();
+                            }}
+                            className={subNavItemClass(activeView === 'settings' && activeSettingsTab === item.id)}
+                          >
+                            <span>{item.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* User Management */}
               {canAccessModule('users') && (

@@ -6,7 +6,6 @@ import { useApp } from '../../context/AppContext';
 import {
   X,
   Phone,
-  MessageSquare,
   MapPin,
   Navigation,
   Compass,
@@ -42,7 +41,7 @@ export const FieldEmployeeDetailsModal: React.FC<FieldEmployeeDetailsModalProps>
   followSelected,
   onToggleFollow
 }) => {
-  const { openCustomerControlCenter, openWhatsAppModal, setActiveView } = useApp();
+  const { openCustomerControlCenter, setActiveView } = useApp();
   const [relativeTime, setRelativeTime] = useState('');
   const [history, setHistory] = useState<HistoryFix[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
@@ -121,16 +120,6 @@ export const FieldEmployeeDetailsModal: React.FC<FieldEmployeeDetailsModalProps>
     statusBadgeClass = 'bg-emerald-50 text-emerald-700 border-emerald-200';
     statusDotClass = 'bg-emerald-500 animate-ping';
   }
-
-  const handleOpenWhatsApp = () => {
-    if (!employee.phone) return;
-    openWhatsAppModal(
-      employee.phone,
-      employee.name,
-      'TEXT',
-      `Hello ${employee.name}, please update on your current field assignment (${employee.assignedCustomerName || 'Solar EPC Site'}).`
-    );
-  };
 
   const handleOpenProject = () => {
     if (employee.assignedProjectId) {
@@ -338,14 +327,6 @@ export const FieldEmployeeDetailsModal: React.FC<FieldEmployeeDetailsModalProps>
                   <span>Call</span>
                 </a>
 
-                <button
-                  type="button"
-                  onClick={handleOpenWhatsApp}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-2xs transition-colors cursor-pointer"
-                >
-                  <MessageSquare className="w-3.5 h-3.5" />
-                  <span>WhatsApp</span>
-                </button>
               </>
             )}
 

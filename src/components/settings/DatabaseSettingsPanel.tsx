@@ -113,7 +113,7 @@ export const DatabaseSettingsPanel: React.FC = () => {
     { method: 'GET', path: '/api/stock-movements', module: 'Inventory Ledger', desc: 'BOM allocation & purchase receipt tracking' },
     { method: 'GET / POST', path: '/api/employees', module: 'HRMS Operations', desc: 'Technicians, engineers, wage brackets & login toggle' },
     { method: 'GET / POST', path: '/api/attendance', module: 'Field Attendance', desc: 'GPS-verified check-in stamps & project site tags' },
-    { method: 'GET / POST', path: '/api/payments', module: 'Financials', desc: 'Milestone billing receipts & Tally Prime sync status' },
+    { method: 'GET / POST', path: '/api/payments', module: 'Financials', desc: 'Milestone billing receipts & settlement status' },
     { method: 'GET / POST', path: '/api/service-tickets', module: 'O&M Service', desc: 'Preventive maintenance tickets & technician dispatch' },
     { method: 'GET', path: '/api/db/status', module: 'System Database', desc: 'MySQL connection status, table list & health' },
     { method: 'POST', path: '/api/db/migrate', module: 'Data Migration', desc: 'Create all 28 tables & push all data into MySQL' },

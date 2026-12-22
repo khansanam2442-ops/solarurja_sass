@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { storageService } from '../../services/storage';
 import { useModuleData } from '../../hooks/useModuleData';
 import {
@@ -35,9 +36,39 @@ const SEARCH_COLLECTIONS = [
 
 export const GlobalSearchModal: React.FC = () => {
   const { isSearchOpen, setIsSearchOpen, openCustomerControlCenter, setActiveView, refreshTrigger } = useApp();
+  const { canAccessModule } = useAuth();
   const [searchTerm, setSearchTerm] = useState('');
 
-  const { revision } = useModuleData(SEARCH_COLLECTIONS, { skip: !isSearchOpen });
+  const canCustomers = canAccessModule('crm_customers');
+  const canLeads = canAccessModule('crm_leads');
+  const canQuotations = canAccessModule('crm_quotations');
+  const canProjects = canAccessModule('projects_all');
+  const canControlCenter = canAccessModule('customer_control_center');
+  const canFinance = canAccessModule('finance');
+  const canHrms = canAccessModule('hrms');
+  const canService = canAccessModule('service');
+  const canProducts = canAccessModule('inventory_products');
+  const canVendors = canAccessModule('purchase_vendors');
+  const canWarehouses = canAccessModule('warehouse_management');
+  const canPurchaseOrders = canAccessModule('purchase_orders');
+
+  const allowedCollections = useMemo(() => {
+    const cols: string[] = [];
+    if (canCustomers) cols.push('customers');
+    if (canLeads) cols.push('leads');
+    if (canProjects) cols.push('projects');
+    if (canHrms) cols.push('employees');
+    if (canQuotations) cols.push('quotations');
+    if (canFinance) cols.push('payments');
+    if (canService) cols.push('service_tickets');
+    if (canProducts) cols.push('products');
+    if (canVendors) cols.push('vendors');
+    if (canWarehouses) cols.push('warehouses');
+    if (canPurchaseOrders) cols.push('purchase_orders');
+    return cols;
+  }, [canCustomers, canLeads, canProjects, canHrms, canQuotations, canFinance, canService, canProducts, canVendors, canWarehouses, canPurchaseOrders]);
+
+  const { revision } = useModuleData(allowedCollections, { skip: !isSearchOpen || allowedCollections.length === 0 });
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -53,17 +84,17 @@ export const GlobalSearchModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [setIsSearchOpen]);
 
-  const customers = useMemo(() => (isSearchOpen ? storageService.getCustomers() : []), [isSearchOpen, refreshTrigger, revision]);
-  const leads = useMemo(() => (isSearchOpen ? storageService.getLeads() : []), [isSearchOpen, refreshTrigger, revision]);
-  const projects = useMemo(() => (isSearchOpen ? storageService.getProjects() : []), [isSearchOpen, refreshTrigger, revision]);
-  const employees = useMemo(() => (isSearchOpen ? storageService.getEmployees() : []), [isSearchOpen, refreshTrigger, revision]);
-  const quotations = useMemo(() => (isSearchOpen ? storageService.getQuotations() : []), [isSearchOpen, refreshTrigger, revision]);
-  const payments = useMemo(() => (isSearchOpen ? storageService.getPayments() : []), [isSearchOpen, refreshTrigger, revision]);
-  const serviceTickets = useMemo(() => (isSearchOpen ? storageService.getServiceTickets() : []), [isSearchOpen, refreshTrigger, revision]);
-  const products = useMemo(() => (isSearchOpen ? storageService.getProducts() : []), [isSearchOpen, refreshTrigger, revision]);
-  const vendors = useMemo(() => (isSearchOpen ? storageService.getVendors() : []), [isSearchOpen, refreshTrigger, revision]);
-  const warehouses = useMemo(() => (isSearchOpen ? storageService.getWarehouses() : []), [isSearchOpen, refreshTrigger, revision]);
-  const purchaseOrders = useMemo(() => (isSearchOpen ? storageService.getPurchaseOrders() : []), [isSearchOpen, refreshTrigger, revision]);
+  const customers = useMemo(() => (isSearchOpen && canCustomers ? storageService.getCustomers() : []), [isSearchOpen, canCustomers, refreshTrigger, revision]);
+  const leads = useMemo(() => (isSearchOpen && canLeads ? storageService.getLeads() : []), [isSearchOpen, canLeads, refreshTrigger, revision]);
+  const projects = useMemo(() => (isSearchOpen && canProjects ? storageService.getProjects() : []), [isSearchOpen, canProjects, refreshTrigger, revision]);
+  const employees = useMemo(() => (isSearchOpen && canHrms ? storageService.getEmployees() : []), [isSearchOpen, canHrms, refreshTrigger, revision]);
+  const quotations = useMemo(() => (isSearchOpen && canQuotations ? storageService.getQuotations() : []), [isSearchOpen, canQuotations, refreshTrigger, revision]);
+  const payments = useMemo(() => (isSearchOpen && canFinance ? storageService.getPayments() : []), [isSearchOpen, canFinance, refreshTrigger, revision]);
+  const serviceTickets = useMemo(() => (isSearchOpen && canService ? storageService.getServiceTickets() : []), [isSearchOpen, canService, refreshTrigger, revision]);
+  const products = useMemo(() => (isSearchOpen && canProducts ? storageService.getProducts() : []), [isSearchOpen, canProducts, refreshTrigger, revision]);
+  const vendors = useMemo(() => (isSearchOpen && canVendors ? storageService.getVendors() : []), [isSearchOpen, canVendors, refreshTrigger, revision]);
+  const warehouses = useMemo(() => (isSearchOpen && canWarehouses ? storageService.getWarehouses() : []), [isSearchOpen, canWarehouses, refreshTrigger, revision]);
+  const purchaseOrders = useMemo(() => (isSearchOpen && canPurchaseOrders ? storageService.getPurchaseOrders() : []), [isSearchOpen, canPurchaseOrders, refreshTrigger, revision]);
 
   const results = useMemo(() => {
     if (!searchTerm.trim()) {
@@ -212,7 +243,11 @@ export const GlobalSearchModal: React.FC = () => {
                       <div
                         key={p.id}
                         onClick={() => {
-                          openCustomerControlCenter(p.customerId, p.id);
+                          if (canControlCenter) {
+                            openCustomerControlCenter(p.customerId, p.id);
+                          } else {
+                            setActiveView('projects_all');
+                          }
                           setIsSearchOpen(false);
                         }}
                         className="flex items-center justify-between p-2.5 hover:bg-amber-50/60 rounded-xl cursor-pointer transition-colors group"
@@ -243,7 +278,11 @@ export const GlobalSearchModal: React.FC = () => {
                       <div
                         key={c.id}
                         onClick={() => {
-                          openCustomerControlCenter(c.id, c.activeProjectId);
+                          if (canControlCenter) {
+                            openCustomerControlCenter(c.id, c.activeProjectId);
+                          } else {
+                            setActiveView('crm_customers');
+                          }
                           setIsSearchOpen(false);
                         }}
                         className="flex items-center justify-between p-2.5 hover:bg-blue-50/60 rounded-xl cursor-pointer transition-colors group"

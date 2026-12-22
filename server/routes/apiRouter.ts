@@ -48,8 +48,15 @@ import {
   enforceTenantUserLimit,
   extractTenantToken,
   extractTenantTokens,
-  RequestWithTenant
+  RequestWithTenant,
+  requireModuleAccess
 } from '../middleware/tenantContext';
+import {
+  filterBootstrapDataByPlan,
+  hasPlanEntitlement,
+  resolvePlanModuleForApiPath,
+  resolvePlanModuleForCollection
+} from '../../shared/moduleEntitlements';
 
 export const apiRouter = Router();
 
@@ -266,92 +273,8 @@ function recordMatchesCustomerScopeNode(rec: any, scope: { customerIds: Set<stri
 // Unified tenant session token extractor from cookies (parsed or raw header), Bearer authorization, or custom header
 export const extractSessionToken = extractTenantToken;
 
-function resolveModuleForApiPath(reqPath: string, method: string): string | null {
-  const clean = String(reqPath || '/').split('?')[0].toLowerCase().replace(/\/+$/, '') || '/';
-  const upperMethod = String(method || 'GET').toUpperCase();
-
-  // Cross-module search lookups may be shared across CRM, Projects, Inventory, Finance
-  if (clean === '/customers/search') return null;
-  if (clean === '/projects/search') return null;
-  if (clean === '/products/search') return null;
-
-  if (clean.startsWith('/customers') || clean.startsWith('/leads') || clean.startsWith('/quotations')) return 'crm';
-  if (clean.startsWith('/projects') || clean.startsWith('/uploads/projects')) return 'projects';
-  if (clean.startsWith('/surveys')) return 'survey';
-  if (
-    clean.startsWith('/products') ||
-    clean.startsWith('/product-packages') ||
-    clean.startsWith('/vendors') ||
-    clean.startsWith('/purchase-orders') ||
-    clean.startsWith('/uploads/purchase-bills') ||
-    clean.startsWith('/boms') ||
-    clean.startsWith('/warehouses') ||
-    clean.startsWith('/stock-movements') ||
-    clean.startsWith('/stock-audits') ||
-    clean.startsWith('/sales-returns') ||
-    clean.startsWith('/purchase-returns')
-  ) {
-    return 'inventory';
-  }
-  if (
-    clean.startsWith('/employees') ||
-    clean.startsWith('/employee') ||
-    clean.startsWith('/uploads/employees') ||
-    clean.startsWith('/attendance') ||
-    clean.startsWith('/payslips') ||
-    clean.startsWith('/holidays') ||
-    clean.startsWith('/leaves')
-  ) {
-    return 'hrms';
-  }
-  if (
-    clean.startsWith('/payments') ||
-    clean.startsWith('/expenses') ||
-    clean.startsWith('/expense-claims') ||
-    clean.startsWith('/uploads/expense-claims') ||
-    clean.startsWith('/sales-invoices') ||
-    clean.startsWith('/vendor-sales-invoices') ||
-    clean.startsWith('/accounting')
-  ) {
-    return 'finance';
-  }
-  if (clean.startsWith('/amc-contracts')) return 'amc';
-  if (clean.startsWith('/service-tickets') || clean.startsWith('/service')) {
-    return 'service';
-  }
-  if (clean.startsWith('/db/dump') || clean.startsWith('/db/export-sql')) return 'data_export';
-  if (clean.startsWith('/users')) return 'users';
-  if (clean.startsWith('/acl') || (clean.startsWith('/settings') && upperMethod !== 'GET')) return 'settings';
-  return null;
-}
-
-function resolveModuleForCollection(collection: string): string | null {
-  const c = String(collection || '').toLowerCase();
-  if (['customers', 'solar_customers', 'leads', 'solar_leads', 'quotations', 'solar_quotations'].includes(c)) return 'crm';
-  if (['projects', 'solar_projects'].includes(c)) return 'projects';
-  if (['surveys', 'solar_site_surveys'].includes(c)) return 'survey';
-  if ([
-    'products', 'solar_products', 'product_packages', 'solar_product_packages',
-    'vendors', 'solar_vendors', 'purchase_orders', 'solar_purchase_orders',
-    'boms', 'solar_boms', 'warehouses', 'solar_warehouses',
-    'stock_movements', 'solar_stock_movements', 'stock_audits', 'solar_stock_audits',
-    'sales_returns', 'solar_sales_returns', 'purchase_returns', 'solar_purchase_returns'
-  ].includes(c)) return 'inventory';
-  if ([
-    'employees', 'employee', 'solar_employees', 'solar_employee',
-    'attendance', 'solar_attendance', 'payslips', 'solar_payslips',
-    'holidays', 'solar_holidays', 'leaves', 'solar_leave_requests'
-  ].includes(c)) return 'hrms';
-  if ([
-    'payments', 'solar_payments', 'expenses', 'solar_expenses',
-    'sales_invoices', 'solar_sales_invoices', 'vendor_sales_invoices', 'solar_vendor_sales_invoices'
-  ].includes(c)) return 'finance';
-  if (['amc_contracts', 'solar_amc_contracts'].includes(c)) return 'amc';
-  if (['service_tickets', 'solar_service_tickets'].includes(c)) return 'service';
-  if (['users', 'solar_users'].includes(c)) return 'users';
-  if (['settings', 'solar_system_settings', 'acl_config', 'solar_acl_config', 'acl_audit_logs', 'solar_acl_audit_logs'].includes(c)) return 'settings';
-  return null;
-}
+const resolveModuleForApiPath = resolvePlanModuleForApiPath;
+const resolveModuleForCollection = resolvePlanModuleForCollection;
 
 // Role-based authorization middleware
 export async function authenticateSessionMiddleware(req: Request, _res: Response, next: () => void) {
@@ -757,15 +680,8 @@ apiRouter.use((req: RequestWithTenant, res: Response, next: () => void) => {
 
   const requiredModule = resolveModuleForApiPath(req.path, req.method);
   if (requiredModule) {
-    if (!enabled.includes(requiredModule)) {
-      res.status(403).json({
-        success: false,
-        code: 'MODULE_NOT_IN_PLAN',
-        module: requiredModule,
-        message: `The "${requiredModule}" ERP module is not enabled on your active "${sub?.planName || 'Subscription'}" plan.`
-      });
-      return;
-    }
+    requireModuleAccess(requiredModule)(req, res, next);
+    return;
   }
   next();
 });
@@ -1073,6 +989,8 @@ apiRouter.get('/bootstrap', async (req: Request, res: Response) => {
     if (isCustomerUser(user) && Object.prototype.hasOwnProperty.call(data, 'warehouses')) {
       data.warehouses = [];
     }
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const planFilteredData = filterBootstrapDataByPlan(data, sub?.limits?.enabledModules || []);
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0');
     res.json({
       success: true,
@@ -1080,7 +998,7 @@ apiRouter.get('/bootstrap', async (req: Request, res: Response) => {
       scope: collections ? 'selective' : scope,
       timestamp: new Date().toISOString(),
       durationMs: Date.now() - startedAt,
-      data
+      data: planFilteredData
     });
   } catch (err: any) {
     console.error(`[API /bootstrap][reqId=${requestId}] Failed after ${Date.now() - startedAt}ms:`, err?.code || err?.message || err);
@@ -1113,12 +1031,13 @@ apiRouter.post('/sync/push', async (req: Request, res: Response) => {
     if (requiredMod) {
       const sub = (req as RequestWithTenant).portalContext?.subscription;
       const enabledMods = sub?.limits?.enabledModules || [];
-      if (!enabledMods.includes(requiredMod)) {
+      if (!hasPlanEntitlement(enabledMods, requiredMod)) {
+        const modLabel = Array.isArray(requiredMod) ? requiredMod.join(' / ') : requiredMod;
         return res.status(403).json({
           success: false,
           code: 'MODULE_NOT_IN_PLAN',
           module: requiredMod,
-          error: `The "${requiredMod}" ERP module is not enabled on your active "${sub?.planName || 'Subscription'}" plan.`
+          error: `The "${modLabel}" ERP module is not enabled on your active "${sub?.planName || 'Subscription'}" plan.`
         });
       }
     }

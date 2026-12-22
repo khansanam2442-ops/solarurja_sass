@@ -6,7 +6,7 @@ import { ReportCategory } from '../types/reports';
 import type { EmailDispatchType } from '../components/common/EmailDispatchModal';
 import { parseTenantPathFromPathname } from '../../shared/tenantSlugRules';
 
-export type SettingsTab = 'general' | 'subscription' | 'tally' | 'whatsapp' | 'acl' | 'users' | 'email';
+export type SettingsTab = 'general' | 'subscription' | 'acl' | 'users' | 'email';
 
 export type HrmsTab = 'EMPLOYEES' | 'ATTENDANCE' | 'PAYROLL' | 'LEAVES' | 'EXPENSES';
 
@@ -75,15 +75,6 @@ interface AppContextType {
   openCustomerControlCenter: (customerId: string, projectId?: string) => void;
   isSearchOpen: boolean;
   setIsSearchOpen: (open: boolean) => void;
-  isWhatsAppOpen: boolean;
-  whatsAppData: {
-    recipientPhone: string;
-    recipientName: string;
-    type: any;
-    data: any;
-  } | null;
-  openWhatsAppModal: (phone: string, name: string, type: any, data: any) => void;
-  closeWhatsAppModal: () => void;
   isEmailOpen: boolean;
   emailData: EmailModalPayload | null;
   openEmailModal: (payload: EmailModalPayload) => void;
@@ -182,12 +173,6 @@ const getInitialViewFromPath = (): {
   }
   if (path === '/settings/database' || path.endsWith('/settings/database') || path === '/database' || path === '/mysql') {
     return { view: 'settings', filterKey: null, settingsTab: 'general' };
-  }
-  if (path === '/settings/tally' || path.endsWith('/settings/tally')) {
-    return { view: 'settings', filterKey: null, settingsTab: 'tally' };
-  }
-  if (path === '/settings/whatsapp' || path.endsWith('/settings/whatsapp')) {
-    return { view: 'settings', filterKey: null, settingsTab: 'whatsapp' };
   }
   if (path === '/users' || path === '/settings/users' || path.endsWith('/users')) {
     return { view: 'users', filterKey: null, settingsTab: 'users' };
@@ -588,13 +573,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
-  const [isWhatsAppOpen, setIsWhatsAppOpen] = useState(false);
-  const [whatsAppData, setWhatsAppData] = useState<{
-    recipientPhone: string;
-    recipientName: string;
-    type: any;
-    data: any;
-  } | null>(null);
   const [isEmailOpen, setIsEmailOpen] = useState(false);
   const [emailData, setEmailData] = useState<EmailModalPayload | null>(null);
 
@@ -670,21 +648,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveView('customer_control_center');
   };
 
-  const openWhatsAppModal = (phone: string, name: string, type: any, data: any) => {
-    setWhatsAppData({
-      recipientPhone: phone,
-      recipientName: name,
-      type,
-      data
-    });
-    setIsWhatsAppOpen(true);
-  };
-
-  const closeWhatsAppModal = () => {
-    setIsWhatsAppOpen(false);
-    setWhatsAppData(null);
-  };
-
   const openEmailModal = (payload: EmailModalPayload) => {
     setEmailData(payload);
     setIsEmailOpen(true);
@@ -753,10 +716,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         openCustomerControlCenter,
         isSearchOpen,
         setIsSearchOpen,
-        isWhatsAppOpen,
-        whatsAppData,
-        openWhatsAppModal,
-        closeWhatsAppModal,
         isEmailOpen,
         emailData,
         openEmailModal,

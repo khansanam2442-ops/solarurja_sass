@@ -29,7 +29,6 @@ import {
   Phone,
   Mail,
   MapPin,
-  MessageSquare,
   Sparkles,
   Download,
   CheckCircle2,
@@ -58,7 +57,6 @@ export const CrmView: React.FC<{ defaultTab?: 'LEADS' | 'CUSTOMERS' | 'QUOTATION
   const {
     activeView,
     openCustomerControlCenter,
-    openWhatsAppModal,
     openEmailModal,
     openImportExportModal,
     showToast,
@@ -928,18 +926,6 @@ export const CrmView: React.FC<{ defaultTab?: 'LEADS' | 'CUSTOMERS' | 'QUOTATION
                               <button
                                 type="button"
                                 onClick={() =>
-                                  openWhatsAppModal(lead.phone, lead.customerName, 'LEAD_WELCOME', {
-                                    capacityKw: lead.solarCapacityKw
-                                  })
-                                }
-                                className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                                title="Send WhatsApp Welcome"
-                              >
-                                <MessageSquare className="w-4 h-4" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
                                   openEmailModal({
                                     recipientEmail: lead.email || '',
                                     recipientName: lead.customerName,
@@ -1041,18 +1027,6 @@ export const CrmView: React.FC<{ defaultTab?: 'LEADS' | 'CUSTOMERS' | 'QUOTATION
                         </td>
                         <td className="py-3.5 px-4 text-slate-500">{lead.source}</td>
                         <td className="py-3.5 px-4 text-right space-x-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              openWhatsAppModal(lead.phone, lead.customerName, 'LEAD_WELCOME', {
-                                capacityKw: lead.solarCapacityKw
-                              })
-                            }
-                            className="p-1 text-emerald-600 hover:bg-emerald-50 rounded-md"
-                            title="Send WhatsApp Welcome"
-                          >
-                            <MessageSquare className="w-4 h-4 inline" />
-                          </button>
                           <button
                             type="button"
                             onClick={() =>
@@ -1553,24 +1527,6 @@ export const CrmView: React.FC<{ defaultTab?: 'LEADS' | 'CUSTOMERS' | 'QUOTATION
                                 <Copy className="w-4 h-4" />
                               </button>
                             )}
-
-                            {/* WhatsApp */}
-                            <button
-                              onClick={() => {
-                                const matchedCust = customers.find(
-                                  c => (q.customerId && c.id === q.customerId) || c.name === q.customerName
-                                );
-                                openWhatsAppModal(matchedCust?.phone || '', q.customerName, 'QUOTATION_SHARE', {
-                                  quotationNumber: q.quotationNumber,
-                                  capacityKw: q.capacityKw,
-                                  amount: totalCost
-                                });
-                              }}
-                              className="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg transition-colors"
-                              title="Share on WhatsApp"
-                            >
-                              <MessageSquare className="w-4 h-4" />
-                            </button>
 
                             {/* Email Quotation */}
                             <button

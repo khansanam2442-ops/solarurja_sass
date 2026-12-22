@@ -10,13 +10,12 @@ import {
 } from '../../types/solar';
 import { apiClient } from '../../services/apiClient';
 import { storageService } from '../../services/storage';
-import { generateTallyReceiptXML, attemptTallySync } from '../../services/tally';
 import { formatINR, formatDateIN, round2 } from './accountingUtils';
 import { SearchableReceiptInvoiceSelect } from '../common/SearchableReceiptInvoiceSelect';
 import { SearchableProjectSelect } from '../common/SearchableProjectSelect';
 import { SearchableCustomerSelect } from '../common/SearchableCustomerSelect';
 import { QuickCustomerModal } from '../common/QuickCustomerModal';
-import { Plus, Search, AlertCircle, CheckCircle2, FileCode, RefreshCw, X, Eye, Edit2, Trash2 } from 'lucide-react';
+import { Plus, Search, AlertCircle, CheckCircle2, X, Eye, Edit2, Trash2 } from 'lucide-react';
 
 interface CustomerPaymentsTabProps {
   workspace: AccountingWorkspace;
@@ -27,9 +26,7 @@ interface CustomerPaymentsTabProps {
   customers: Customer[];
   settings: SystemSettings;
   canEdit: boolean;
-  canTallySync: boolean;
   onRefresh: () => Promise<void>;
-  onOpenXml: (xml: string) => void;
   showToast: (text: string, type?: 'success' | 'error' | 'info' | 'warning') => void;
 }
 
@@ -40,11 +37,8 @@ export const CustomerPaymentsTab: React.FC<CustomerPaymentsTabProps> = ({
   vendorSalesInvoices,
   projects,
   customers,
-  settings,
   canEdit,
-  canTallySync,
   onRefresh,
-  onOpenXml,
   showToast
 }) => {
   const [subTab, setSubTab] = useState<'RECEIPTS' | 'OPEN_INVOICES' | 'OVERDUE'>('RECEIPTS');
@@ -56,7 +50,6 @@ export const CustomerPaymentsTab: React.FC<CustomerPaymentsTabProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -497,31 +490,6 @@ export const CustomerPaymentsTab: React.FC<CustomerPaymentsTabProps> = ({
                         <Edit2 className="w-3.5 h-3.5" /> Edit
                       </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onOpenXml(generateTallyReceiptXML(p, settings))}
-                      className="inline-flex items-center gap-1 text-slate-700 font-semibold cursor-pointer"
-                    >
-                      <FileCode className="w-3.5 h-3.5" /> XML
-                    </button>
-                    {canTallySync && (
-                      <button
-                        type="button"
-                        disabled={syncingId === p.id}
-                        onClick={() => {
-                          setSyncingId(p.id);
-                          setTimeout(() => {
-                            setSyncingId(null);
-                            const res = attemptTallySync(p.id, 'PAYMENT', p, settings);
-                            showToast(res.message, res.success ? 'success' : 'warning');
-                          }, 500);
-                        }}
-                        className="inline-flex items-center gap-1 text-amber-700 font-semibold cursor-pointer"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${syncingId === p.id ? 'animate-spin' : ''}`} />
-                        {syncingId === p.id ? 'Syncing' : 'Tally'}
-                      </button>
-                    )}
                     {canEdit && (
                       confirmDeleteId === p.id ? (
                         <button
@@ -560,7 +528,7 @@ export const CustomerPaymentsTab: React.FC<CustomerPaymentsTabProps> = ({
                   <th className="py-2.5 px-4">Mode / UTR</th>
                   <th className="py-2.5 px-4 text-right">Amount (₹)</th>
                   <th className="py-2.5 px-4">Status</th>
-                  <th className="py-2.5 px-4 text-right">Tally / Actions</th>
+                  <th className="py-2.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -609,31 +577,6 @@ export const CustomerPaymentsTab: React.FC<CustomerPaymentsTabProps> = ({
                             className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
                           >
                             <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onOpenXml(generateTallyReceiptXML(p, settings))}
-                          className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-900 font-semibold cursor-pointer"
-                        >
-                          <FileCode className="w-3.5 h-3.5" /> XML
-                        </button>
-                        {canTallySync && (
-                          <button
-                            type="button"
-                            disabled={syncingId === p.id}
-                            onClick={() => {
-                              setSyncingId(p.id);
-                              setTimeout(() => {
-                                setSyncingId(null);
-                                const res = attemptTallySync(p.id, 'PAYMENT', p, settings);
-                                showToast(res.message, res.success ? 'success' : 'warning');
-                              }, 500);
-                            }}
-                            className="inline-flex items-center gap-1 text-amber-700 hover:text-amber-800 font-semibold cursor-pointer"
-                          >
-                            <RefreshCw className={`w-3 h-3 ${syncingId === p.id ? 'animate-spin' : ''}`} />
-                            {syncingId === p.id ? 'Syncing' : 'Tally'}
                           </button>
                         )}
                         {canEdit && (

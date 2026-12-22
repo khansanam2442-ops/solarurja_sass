@@ -202,7 +202,7 @@ export const SalesDashboard: React.FC = () => {
                   <p className="text-[11px] text-slate-500 truncate">{lead.city ? `${lead.city} • ` : ''}{lead.phone}</p>
                   <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
                     <span>Status: <strong className="text-slate-700">{lead.status}</strong></span>
-                    <span className="text-blue-600 font-bold">Call / WhatsApp →</span>
+                    <span className="text-blue-600 font-bold">Call / Follow Up →</span>
                   </div>
                 </div>
               ))

@@ -59,8 +59,8 @@ export const ACL_DOMAINS: AclDomainMetadata[] = [
   },
   {
     id: 'finance',
-    label: 'Finance, Invoicing & Tally',
-    description: 'GST tax invoices, milestone draws, customer receipts, and Tally Prime XML synchronization',
+    label: 'Finance & Invoicing',
+    description: 'GST tax invoices, milestone draws, customer receipts, and financial ledger management',
     icon: 'DollarSign',
     badgeColor: 'bg-rose-50 text-rose-800 border-rose-200'
   },
@@ -88,7 +88,7 @@ export const ACL_DOMAINS: AclDomainMetadata[] = [
   {
     id: 'settings',
     label: 'System Admin & Security',
-    description: 'Company credentials, Tally/WhatsApp gateways, audit logs, and ACL access rules',
+    description: 'Company credentials, email configuration, audit logs, and ACL access rules',
     icon: 'ShieldCheck',
     badgeColor: 'bg-purple-50 text-purple-800 border-purple-200'
   },
@@ -204,7 +204,7 @@ export const ACL_ROLES_METADATA: AclRoleMetadata[] = [
     department: 'Finance',
     hierarchyLevel: 2,
     hierarchyLabel: 'Finance Specialist',
-    description: 'GST tax invoice generation, customer receipts, vendor payments, and Tally Prime sync',
+    description: 'GST tax invoice generation, customer receipts, vendor payments, and ledger reconciliation',
     badgeColor: 'bg-rose-100 text-rose-900 border-rose-300'
   },
   {
@@ -575,7 +575,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.view',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'View Invoices & Project Ledgers',
     description: 'Examine customer billing schedules, overdue invoices, and milestone payment status',
     actions: ['view'],
@@ -584,7 +584,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.invoices',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Generate Tax Invoices',
     description: 'Draft, issue and cancel official GST tax invoices for solar EPC milestone payments',
     actions: ['create', 'edit', 'delete'],
@@ -593,25 +593,16 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.receipts',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Record Customer Receipts',
     description: 'Acknowledge NEFT, RTGS, Cheque or Cash receipts and issue stamped money receipts',
     actions: ['create'],
     riskLevel: 'MEDIUM'
   },
   {
-    id: 'finance.tally_sync',
-    domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
-    name: 'Push Vouchers to Tally Prime',
-    description: 'Transmit XML receipts, sales invoices, and vendor debits directly into Tally Prime ODBC',
-    actions: ['approve'],
-    riskLevel: 'CRITICAL'
-  },
-  {
     id: 'finance.audit',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Financial Ledger & Bank Audit',
     description: 'Review overall profit & loss, project gross margins, and bank reconciliation ledgers',
     actions: ['view', 'approve'],
@@ -620,16 +611,16 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.expenses',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Manage Vendor & Project Expenses',
-    description: 'View vendor expense vouchers, material purchase outflows, and Tally expense XML sync',
+    description: 'View vendor expense vouchers and material purchase outflows',
     actions: ['view', 'create', 'edit', 'delete'],
     riskLevel: 'HIGH'
   },
   {
     id: 'finance.ledger',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Chart of Accounts & General Ledger',
     description: 'Manage Chart of Accounts, create/post/reverse journal entries, view General Ledger & Trial Balance',
     actions: ['view', 'create', 'edit', 'approve'],
@@ -638,7 +629,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.vendors',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Vendor Bills & Payables',
     description: 'Record vendor bills, convert POs to bills, manage TDS deductions, and disburse vendor payments',
     actions: ['view', 'create', 'edit', 'approve'],
@@ -647,7 +638,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.banking',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Cash Book, Bank & Reconciliation',
     description: 'Manage cash drawers and bank accounts, record contra transfers, and reconcile bank statements',
     actions: ['view', 'create', 'edit', 'approve'],
@@ -656,7 +647,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.tax',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'GST, ITC, TDS & E-Invoicing',
     description: 'Review GSTR-1/3B summaries, Input Tax Credit, record TDS challans, and generate B2B IRN e-invoices',
     actions: ['view', 'create', 'approve'],
@@ -665,7 +656,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.budgets',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Budgets & Forecasting',
     description: 'Create fiscal budgets, track budget vs actual utilization, and monitor expenditure forecasts',
     actions: ['view', 'create', 'edit', 'delete'],
@@ -674,7 +665,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.assets',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Fixed Assets & Depreciation',
     description: 'Maintain fixed asset register, run SLM/WDV depreciation batches, and record asset disposals',
     actions: ['view', 'create', 'edit', 'approve'],
@@ -683,7 +674,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.project_costing',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Project Costing & Margin Control',
     description: 'Analyze project-wise contract value, billed/collected revenue, BOM vs actual costs, and profitability',
     actions: ['view'],
@@ -692,7 +683,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.reports',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Financial Statements & Ageing Reports',
     description: 'Access P&L Statement, Balance Sheet, Cash Flow Statement, and Receivable/Payable Ageing reports',
     actions: ['view', 'approve'],
@@ -701,7 +692,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
   {
     id: 'finance.settings',
     domain: 'finance',
-    domainLabel: 'Finance, Invoicing & Tally',
+    domainLabel: 'Finance & Invoicing',
     name: 'Accounting Configuration & Audit Trail',
     description: 'Configure fiscal year, transaction lock dates, CoA mappings, approval thresholds, and inspect audit logs',
     actions: ['view', 'edit'],
@@ -871,7 +862,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
     domain: 'reports',
     domainLabel: 'Analytics & Executive Reports',
     name: 'Income Summary Report',
-    description: 'Access cash inflows, milestone payment receipts, modes, and Tally sync reconciliation',
+    description: 'Access cash inflows, milestone payment receipts, modes, and reconciliation',
     actions: ['view'],
     riskLevel: 'HIGH'
   },
@@ -936,7 +927,7 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
     domain: 'settings',
     domainLabel: 'System Admin & Security',
     name: 'View System Configuration',
-    description: 'Check active company profile, GSTIN, Tally gateway status, and WhatsApp integration mode',
+    description: 'Check active company profile, GSTIN, and workspace configuration',
     actions: ['view'],
     riskLevel: 'LOW'
   },
@@ -944,27 +935,9 @@ export const ACL_PERMISSIONS_CATALOG: AclPermissionDefinition[] = [
     id: 'settings.manage',
     domain: 'settings',
     domainLabel: 'System Admin & Security',
-    name: 'Configure Company & Integrations',
-    description: 'Update bank details, GST rates, Tally Prime server address, and WhatsApp Cloud credentials',
+    name: 'Configure Company Settings',
+    description: 'Update company profile, bank details, GST rates, and branding settings',
     actions: ['edit'],
-    riskLevel: 'HIGH'
-  },
-  {
-    id: 'settings.tally',
-    domain: 'settings',
-    domainLabel: 'System Admin & Security',
-    name: 'Tally Prime Integration Settings',
-    description: 'Configure Tally Prime company name, ODBC/XML endpoint, and gateway connection test',
-    actions: ['view', 'edit'],
-    riskLevel: 'HIGH'
-  },
-  {
-    id: 'settings.whatsapp',
-    domain: 'settings',
-    domainLabel: 'System Admin & Security',
-    name: 'WhatsApp Cloud API Settings',
-    description: 'Configure WhatsApp Business phone ID and Meta Cloud API integration mode',
-    actions: ['view', 'edit'],
     riskLevel: 'HIGH'
   },
   {
@@ -1156,7 +1129,7 @@ export const DEFAULT_SYSTEM_ACL_CONFIG: SystemAclConfig = {
     'crm.leads.view', 'crm.customers.view', 'crm.quotations.view',
     'projects.view', 'projects.workflows_view',
     'inventory.hub_view', 'inventory.view', 'inventory.vendors_view', 'inventory.vendors_manage', 'inventory.purchase_orders', 'inventory.sales_returns', 'inventory.purchase_returns',
-    'finance.view', 'finance.invoices', 'finance.receipts', 'finance.tally_sync', 'finance.audit', 'finance.expenses',
+    'finance.view', 'finance.invoices', 'finance.receipts', 'finance.audit', 'finance.expenses',
     'finance.ledger', 'finance.vendors', 'finance.banking', 'finance.tax', 'finance.budgets', 'finance.assets',
     'finance.project_costing', 'finance.reports', 'finance.settings',
     'hrms.view', 'hrms.attendance_punch', 'hrms.leave_apply', 'hrms.payroll',

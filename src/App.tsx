@@ -6,7 +6,6 @@ import { Sidebar } from './components/layout/Sidebar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { Toast } from './components/common/Toast';
 import { GlobalSearchModal } from './components/common/GlobalSearchModal';
-import { WhatsAppModal } from './components/common/WhatsAppModal';
 import { EmailDispatchModal } from './components/common/EmailDispatchModal';
 import { ImportExportModal } from './components/common/ImportExportModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
@@ -21,6 +20,7 @@ import { useWorkforcePresence } from './hooks/useWorkforcePresence';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_URL } from './utils/platformBranding';
 import { AlertTriangle, RefreshCw, X, ShieldAlert, Lock, ArrowLeft, Clock, Database } from 'lucide-react';
 import { normalizeDomainHost, parseTenantPathFromPathname } from '../shared/tenantSlugRules';
+import { PLAN_MODULE_MIN_TIER, resolvePlanModuleForFrontend } from '../shared/moduleEntitlements';
 
 const DashboardView = React.lazy(() => import('./components/views/DashboardView').then((m) => ({ default: m.DashboardView })));
 const CustomerControlCenterView = React.lazy(() =>
@@ -55,7 +55,7 @@ const ViewLoader: React.FC = () => (
 
 const MainLayout: React.FC = () => {
   const { activeView, bootstrapStatus, bootstrapError, syncError, clearSyncError, retrySync, openSettingsTab } = useApp();
-  const { isCustomer, isAdmin, canAccessModule, tenantSubscription } = useAuth();
+  const { isCustomer, isAdmin, canAccessModule, hasPlanModuleAccess, tenantSubscription } = useAuth();
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const [isRetryingSync, setIsRetryingSync] = useState(false);
 
@@ -68,67 +68,103 @@ const MainLayout: React.FC = () => {
     }
   };
 
+  const renderRestrictedView = (moduleKey: string, label: string) => {
+    const blockedByPlan = !hasPlanModuleAccess(moduleKey);
+    const resolved = resolvePlanModuleForFrontend(moduleKey);
+    const firstKey = Array.isArray(resolved) ? resolved[0] : resolved;
+    const minTier = firstKey ? PLAN_MODULE_MIN_TIER[firstKey] : null;
+    return (
+      <div className="max-w-xl mx-auto my-12 bg-white rounded-3xl border border-slate-200/80 shadow-sm p-8 text-center space-y-4">
+        <div className={`w-14 h-14 mx-auto rounded-2xl flex items-center justify-center ${blockedByPlan ? 'bg-amber-50 text-amber-600' : 'bg-rose-50 text-rose-600'}`}>
+          {blockedByPlan ? <Lock className="w-7 h-7" /> : <ShieldAlert className="w-7 h-7" />}
+        </div>
+        <div className="space-y-1.5">
+          <h2 className="text-lg font-black text-[#0C1931]">
+            {blockedByPlan ? `${label} Requires Plan Upgrade` : 'Access Restricted'}
+          </h2>
+          <p className="text-sm text-slate-600">
+            {blockedByPlan
+              ? `This module is not included in your active "${tenantSubscription?.planName || 'Subscription'}" plan.${minTier ? ` Available starting from the ${minTier} plan.` : ''}`
+              : 'Your assigned role does not have permission to open this module. Contact your organization administrator if you need access.'}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
+          {blockedByPlan && isAdmin && (
+            <button
+              type="button"
+              onClick={() => openSettingsTab('subscription')}
+              className="px-4 py-2.5 rounded-xl bg-[#EE6927] hover:bg-[#d85b1e] text-white text-xs font-bold cursor-pointer"
+            >
+              View Plan & Upgrade
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => window.history.back()}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Go Back</span>
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const renderActiveView = () => {
     if (isCustomer && (activeView === 'dashboard' || activeView === 'customer_portal')) {
-      return <CustomerPortalView />;
+      return canAccessModule('customer_portal')
+        ? <CustomerPortalView />
+        : renderRestrictedView('customer_portal', 'Customer Portal');
     }
-
-    const renderFallbackView = () => {
-      if (isCustomer) return <CustomerPortalView />;
-      if (canAccessModule('dashboard')) return <DashboardView />;
-      if (canAccessModule('projects')) return <ProjectsView />;
-      if (canAccessModule('service')) return <ServiceView />;
-      if (canAccessModule('settings')) return <SettingsView />;
-      return <DashboardView />;
-    };
 
     switch (activeView) {
       case 'dashboard':
-        if (!canAccessModule('dashboard')) return renderFallbackView();
+        if (!canAccessModule('dashboard')) return renderRestrictedView('dashboard', 'Dashboard');
         return <DashboardView />;
       case 'live_tracking':
-        if (!canAccessModule('live_tracking')) return renderFallbackView();
+        if (!canAccessModule('live_tracking')) return renderRestrictedView('live_tracking', 'Live Field Tracking');
         return <LiveFieldTrackingView />;
       case 'customer_control_center':
-        if (!canAccessModule('customer_control_center') && !canAccessModule('projects')) {
-          return renderFallbackView();
+        if (!canAccessModule('customer_control_center')) {
+          return renderRestrictedView('customer_control_center', 'Control Center');
         }
         return <CustomerControlCenterView />;
       case 'crm_leads':
-        if (!canAccessModule('crm_leads')) return renderFallbackView();
+        if (!canAccessModule('crm_leads')) return renderRestrictedView('crm_leads', 'Leads Pipeline');
         return <CrmView key="crm_leads" defaultTab="LEADS" />;
       case 'crm_customers':
-        if (!canAccessModule('crm_customers')) return renderFallbackView();
+        if (!canAccessModule('crm_customers')) return renderRestrictedView('crm_customers', 'Customer Directory');
         return <CrmView key="crm_customers" defaultTab="CUSTOMERS" />;
       case 'crm_quotations':
-        if (!canAccessModule('crm_quotations')) return renderFallbackView();
+        if (!canAccessModule('crm_quotations')) return renderRestrictedView('crm_quotations', 'Quotations & Proposals');
         return <CrmView key="crm_quotations" defaultTab="QUOTATIONS" />;
       case 'projects_all':
-        if (!canAccessModule('projects_all')) return renderFallbackView();
+        if (!canAccessModule('projects_all')) return renderRestrictedView('projects_all', 'All Projects');
         return <ProjectsView />;
       case 'projects_stage_filtered':
-        if (!canAccessModule('projects_stage_filtered')) return renderFallbackView();
+        if (!canAccessModule('projects_stage_filtered')) return renderRestrictedView('projects_stage_filtered', 'Stage Workflows');
         return <ProjectsView />;
       case 'finance':
-        if (!canAccessModule('finance')) return renderFallbackView();
+        if (!canAccessModule('finance')) return renderRestrictedView('finance', 'Accounting & Finance');
         return <FinanceView />;
       case 'hrms':
-        if (!canAccessModule('hrms')) return renderFallbackView();
+        if (!canAccessModule('hrms')) return renderRestrictedView('hrms', 'Human Resources');
         return <HrmsView />;
       case 'service':
-        if (!canAccessModule('service')) return renderFallbackView();
+        if (!canAccessModule('service')) return renderRestrictedView('service', 'Service & Support');
         return <ServiceView />;
       case 'reports':
-        if (!canAccessModule('reports')) return renderFallbackView();
+        if (!canAccessModule('reports')) return renderRestrictedView('reports', 'Reports');
         return <ReportsView />;
       case 'settings':
-        if (!canAccessModule('settings')) return renderFallbackView();
+        if (!canAccessModule('settings')) return renderRestrictedView('settings', 'System Settings');
         return <SettingsView />;
       case 'customer_portal':
-        if (!canAccessModule('customer_portal') && !isCustomer) return renderFallbackView();
+        if (!canAccessModule('customer_portal')) return renderRestrictedView('customer_portal', 'Customer Portal');
         return <CustomerPortalView />;
       case 'users':
-        if (!canAccessModule('users')) return renderFallbackView();
+        if (!canAccessModule('users')) return renderRestrictedView('users', 'User Management');
         return <UserManagementView />;
       case 'sales_purchase':
       case 'sales_bom':
@@ -141,10 +177,10 @@ const MainLayout: React.FC = () => {
       case 'inventory_products':
       case 'inventory_stock':
       case 'warehouse_management':
-        if (!canAccessModule(activeView)) return renderFallbackView();
+        if (!canAccessModule(activeView)) return renderRestrictedView(activeView, 'Sales, Purchase & Inventory');
         return <SalesPurchaseView />;
       default:
-        return renderFallbackView();
+        return canAccessModule('dashboard') ? <DashboardView /> : renderRestrictedView('dashboard', 'Dashboard');
     }
   };
 
@@ -224,7 +260,6 @@ const MainLayout: React.FC = () => {
       <MobileBottomNav />
 
       <GlobalSearchModal />
-      <WhatsAppModal />
       <EmailDispatchModal />
       <ImportExportModal />
       <Toast />

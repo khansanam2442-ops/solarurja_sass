@@ -261,7 +261,7 @@ export const FinanceDashboardTab: React.FC<FinanceDashboardTabProps> = ({
         </button>
       </div>
 
-      {/* Sync Banner & Tally Status */}
+      {/* Sync Banner */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="w-9 h-9 rounded-lg bg-amber-50 border border-amber-200 text-amber-700 flex items-center justify-center font-bold text-sm shrink-0">
@@ -269,9 +269,9 @@ export const FinanceDashboardTab: React.FC<FinanceDashboardTabProps> = ({
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-slate-900">
-              <span>Double-Entry General Ledger & Tally Prime Bridge</span>
+              <span>Double-Entry General Ledger</span>
               <span className="text-xs font-medium text-slate-500">
-                · {workspace.journals.filter(j => j.status === 'POSTED').length} Posted Vouchers · Tally: {settings.tallyStatus} ({settings.tallyCompany})
+                · {workspace.journals.filter(j => j.status === 'POSTED').length} Posted Vouchers
               </span>
             </div>
             <p className="text-xs text-slate-600 mt-0.5">

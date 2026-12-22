@@ -83,9 +83,7 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
 
   // Aggregate KPIs
   const totalExpenseAmount = filteredExpenses.reduce((sum, e) => sum + (e.amount || 0), 0);
-  const tallySyncedAmount = filteredExpenses
-    .filter(e => e.tallySyncStatus === 'SYNCED')
-    .reduce((sum, e) => sum + (e.amount || 0), 0);
+  const totalTdsAmount = filteredExpenses.reduce((sum, e) => sum + Number(e.tdsAmount || 0), 0);
   const materialExpenses = filteredExpenses
     .filter(e => e.category.toLowerCase().includes('material') || e.category.toLowerCase().includes('steel'))
     .reduce((sum, e) => sum + (e.amount || 0), 0);
@@ -122,7 +120,6 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
       'TDS (%)',
       'TDS Amount (INR)',
       'Net Payable (INR)',
-      'Tally Synced',
       'Notes'
     ];
     const rows = filteredExpenses.map(e => {
@@ -141,7 +138,6 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
         Number(e.tdsPercentage || 0),
         tdsAmt,
         netPay,
-        e.tallySyncStatus === 'SYNCED' ? 'Yes' : 'No',
         e.notes || ''
       ];
     });
@@ -211,15 +207,15 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase">Tally Synced Expenses</span>
+            <span className="text-xs font-bold text-slate-500 uppercase">Total TDS Deducted</span>
             <span className="p-2 bg-emerald-50 rounded-xl text-emerald-600">
               <Receipt className="w-4 h-4" />
             </span>
           </div>
           <div className="text-2xl font-black text-emerald-700 mt-2">
-            ₹{tallySyncedAmount.toLocaleString('en-IN')}
+            ₹{totalTdsAmount.toLocaleString('en-IN')}
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">Posted to accounting journals</p>
+          <p className="text-[11px] text-slate-500 mt-0.5">Tax withheld across filtered vouchers</p>
         </div>
       </div>
 
@@ -278,13 +274,12 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
                 <th className="py-3 px-4">Voucher #</th>
                 <th className="py-3 px-4">Payment Mode</th>
                 <th className="py-3 px-4 text-right">Amount / Net (₹)</th>
-                <th className="py-3 px-4 text-center">Tally Status</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs text-slate-700">
               {filteredExpenses.length === 0 ? (
                 <tr>
-                  <td colSpan={8} className="py-12 text-center text-slate-400">
+                  <td colSpan={7} className="py-12 text-center text-slate-400">
                     <Receipt className="w-8 h-8 mx-auto mb-2 text-slate-300" />
                     <p className="font-semibold text-slate-600">No expenses found matching the selected filters</p>
                   </td>
@@ -317,15 +312,6 @@ export const ExpenseSummaryReport: React.FC<ExpenseSummaryReportProps> = ({
                             TDS ₹{tdsAmt.toLocaleString('en-IN')} · Net ₹{netPay.toLocaleString('en-IN')}
                           </div>
                         )}
-                      </td>
-                      <td className="py-3.5 px-4 text-center">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded-sm text-[9px] font-bold ${
-                            e.tallySyncStatus === 'SYNCED' ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-500'
-                          }`}
-                        >
-                          {e.tallySyncStatus}
-                        </span>
                       </td>
                     </tr>
                   );

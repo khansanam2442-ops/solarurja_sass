@@ -35,10 +35,6 @@ export const FinanceDashboard: React.FC = () => {
     .filter(p => p.status !== 'PAID')
     .reduce((sum, p) => sum + p.amount, 0);
 
-  const handleSyncTally = () => {
-    showToast(`Tally Prime ODBC sync triggered. ${payments.length} voucher records synchronized.`, 'success');
-  };
-
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
       {/* Top Banner */}
@@ -53,21 +49,14 @@ export const FinanceDashboard: React.FC = () => {
               <span className="text-xs text-slate-300 font-medium">Accountant Portal</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-              Finance, GST Invoicing & Tally Prime
+              Finance & GST Invoicing
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 mt-1 max-w-2xl leading-relaxed">
-              Track milestone payment receipts, generate GST sales tax invoices, manage vendor payable vouchers, and monitor direct Tally Prime synchronization.
+              Track milestone payment receipts, generate GST sales tax invoices, manage vendor payable vouchers, and monitor financial reconciliation.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
-            <button
-              onClick={handleSyncTally}
-              className="inline-flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl transition-all shadow-lg shadow-rose-600/25 cursor-pointer"
-            >
-              <RefreshCw className="w-4 h-4" />
-              <span>Sync with Tally Prime</span>
-            </button>
             <button
               onClick={() => setActiveView('finance')}
               className="inline-flex items-center gap-2 px-4 py-2.5 bg-white/10 hover:bg-white/20 text-white text-xs font-bold rounded-xl border border-white/15 transition-all cursor-pointer"
@@ -131,17 +120,17 @@ export const FinanceDashboard: React.FC = () => {
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Tally Prime Status</span>
+            <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">Ledger Status</span>
             <div className="w-9 h-9 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
               <Database className="w-5 h-5" />
             </div>
           </div>
           <div className="mt-3">
             <div className="text-xl font-black text-emerald-600 tracking-tight flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Synchronized</span>
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+              <span>Active</span>
             </div>
-            <p className="text-xs text-slate-500 mt-1 font-medium">ODBC Port 9000 connected</p>
+            <p className="text-xs text-slate-500 mt-1 font-medium">Real-time MySQL accounting</p>
           </div>
         </div>
       </div>

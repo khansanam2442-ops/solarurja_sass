@@ -76,7 +76,7 @@ const SYSTEM_ROLES: { role: UserRole; description: string }[] = [
   { role: 'Installation Team', description: 'Module mounting, module leveling & field mechanical arrays' },
   { role: 'Structure Team', description: 'Civil foundation, MMS fabrication & wind shear compliance' },
   { role: 'Civil Team', description: 'Pedestal casting, roof penetrations & civil structural safety' },
-  { role: 'Accountant', description: 'Tally synchronization, GST billing, milestone receipts & expenses' },
+  { role: 'Accountant', description: 'General ledger, GST billing, milestone receipts & expenses' },
   { role: 'HR Manager', description: 'Attendance logs, employee onboarding & monthly payroll cycles' },
   { role: 'Service Manager', description: 'O&M warranty tickets, inverter alarms & AMC contracts' },
   { role: 'Technician', description: 'Field diagnostics, string testing & preventive maintenance' }

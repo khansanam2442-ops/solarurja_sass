@@ -246,7 +246,7 @@ export function requireActiveTenantSubscription(req: RequestWithTenant, res: Res
   next();
 }
 
-export function requireModuleAccess(moduleKey: string) {
+export function requireModuleAccess(moduleKey: string | string[]) {
   return (req: RequestWithTenant, res: Response, next: NextFunction): void => {
     const sub = req.portalContext?.subscription;
     if (!sub || !sub.accessAllowed) {
@@ -257,13 +257,15 @@ export function requireModuleAccess(moduleKey: string) {
       });
       return;
     }
-    const enabled = sub.limits?.enabledModules || [];
-    if (!enabled.includes(moduleKey)) {
+    const enabled = Array.isArray(sub.limits?.enabledModules) ? sub.limits.enabledModules : [];
+    const requiredList = Array.isArray(moduleKey) ? moduleKey : [moduleKey];
+    const allowed = requiredList.some((key) => enabled.includes(key));
+    if (!allowed) {
       res.status(403).json({
         success: false,
         code: 'MODULE_NOT_IN_PLAN',
-        module: moduleKey,
-        message: `The "${moduleKey}" ERP module is not included in your active "${sub.planName}" subscription plan.`
+        module: requiredList.length === 1 ? requiredList[0] : requiredList,
+        message: `The "${requiredList.join(' / ')}" ERP module is not included in your active "${sub.planName}" subscription plan.`
       });
       return;
     }
