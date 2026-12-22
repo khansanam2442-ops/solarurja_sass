@@ -4141,7 +4141,7 @@ class ApiClient {
 
   async selectOnboardingPackage(
     planId: string,
-    billingCycle?: 'monthly' | 'annual' | 'custom' | 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM',
+    billingCycle?: 'trial' | 'monthly' | 'annual' | 'custom' | 'TRIAL' | 'MONTHLY' | 'YEARLY' | 'ANNUAL' | 'CUSTOM',
     quoteId?: string,
     durationCount?: number
   ): Promise<{ data: any; message?: string }> {

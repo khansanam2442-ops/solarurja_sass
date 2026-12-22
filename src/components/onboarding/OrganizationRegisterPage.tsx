@@ -24,6 +24,9 @@ import {
   computeDurationPricing,
   computeEquivalentMonthlyCost,
   formatInrExact,
+  FREE_TRIAL_DAYS,
+  FREE_TRIAL_PLAN,
+  FREE_TRIAL_PLAN_ID,
   OFFICIAL_PRICING_PLANS
 } from '../../../shared/pricingCatalog';
 
@@ -48,8 +51,17 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
     try {
       const sp = new URLSearchParams(window.location.search);
       const rawPlan = String(sp.get('plan') || '').trim().toLowerCase();
-      const matched = OFFICIAL_PRICING_PLANS.find((p) => !p.isCustom && (p.id === rawPlan || p.code.toLowerCase() === rawPlan));
       const rawBilling = String(sp.get('billing') || '').trim().toLowerCase();
+      if (
+        rawPlan === FREE_TRIAL_PLAN_ID ||
+        rawPlan === 'free_trial' ||
+        rawPlan === 'free-trial' ||
+        rawPlan === 'trial' ||
+        rawBilling === 'trial'
+      ) {
+        return { planId: FREE_TRIAL_PLAN_ID, cycle: 'MONTHLY' as const };
+      }
+      const matched = OFFICIAL_PRICING_PLANS.find((p) => !p.isCustom && (p.id === rawPlan || p.code.toLowerCase() === rawPlan));
       const cycle: 'MONTHLY' | 'YEARLY' = rawBilling === 'yearly' || rawBilling === 'annual' ? 'YEARLY' : 'MONTHLY';
       return { planId: matched ? matched.id : null, cycle };
     } catch {
@@ -175,7 +187,14 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
       const onboardingQuery = new URLSearchParams();
       if (preselectedPlanId) {
         onboardingQuery.set('plan', preselectedPlanId);
-        onboardingQuery.set('billing', previewCycle === 'YEARLY' ? 'yearly' : 'monthly');
+        onboardingQuery.set(
+          'billing',
+          preselectedPlanId === FREE_TRIAL_PLAN_ID
+            ? 'trial'
+            : previewCycle === 'YEARLY'
+              ? 'yearly'
+              : 'monthly'
+        );
       }
       const qs = onboardingQuery.toString();
       navigateTo(qs ? `/onboarding?${qs}` : '/onboarding');
@@ -192,7 +211,20 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
     setSubmitting(true);
     try {
       await apiClient.loginOnboarding(loginEmail.trim().toLowerCase(), loginPassword);
-      navigateTo('/onboarding');
+      const onboardingQuery = new URLSearchParams();
+      if (preselectedPlanId) {
+        onboardingQuery.set('plan', preselectedPlanId);
+        onboardingQuery.set(
+          'billing',
+          preselectedPlanId === FREE_TRIAL_PLAN_ID
+            ? 'trial'
+            : previewCycle === 'YEARLY'
+              ? 'yearly'
+              : 'monthly'
+        );
+      }
+      const qs = onboardingQuery.toString();
+      navigateTo(qs ? `/onboarding?${qs}` : '/onboarding');
     } catch (err: any) {
       setErrorMsg(err?.message || 'Invalid business email or password.');
     } finally {
@@ -306,23 +338,69 @@ export const OrganizationRegisterPage: React.FC<OrganizationRegisterPageProps> =
           </div>
 
           {preselectedPlanId && (
-            <div className="mb-3 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-100 flex items-center justify-between gap-2">
+            <div className="mb-3 rounded-xl border border-[#18988E]/50 bg-[#18988E]/15 px-3.5 py-2.5 text-xs text-teal-100 flex items-center justify-between gap-2">
               <span>
                 Selected package:{' '}
                 <strong className="text-white">
-                  {OFFICIAL_PRICING_PLANS.find((p) => p.id === preselectedPlanId)?.name || preselectedPlanId}
+                  {preselectedPlanId === FREE_TRIAL_PLAN_ID
+                    ? FREE_TRIAL_PLAN.name
+                    : OFFICIAL_PRICING_PLANS.find((p) => p.id === preselectedPlanId)?.name || preselectedPlanId}
                 </strong>{' '}
-                ({previewCycle === 'YEARLY' ? 'Annual billing' : 'Monthly billing'}) — carried forward to checkout after registration.
+                {preselectedPlanId === FREE_TRIAL_PLAN_ID
+                  ? `(₹0 for ${FREE_TRIAL_DAYS} days — requires Super Admin approval after registration)`
+                  : `(${previewCycle === 'YEARLY' ? 'Annual billing' : 'Monthly billing'}) — carried forward to checkout after registration.`}
               </span>
               <button
                 type="button"
                 onClick={() => setPreselectedPlanId(null)}
-                className="text-[11px] font-semibold text-amber-300 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
+                className="text-[11px] font-semibold text-teal-200 hover:text-white underline whitespace-nowrap shrink-0 cursor-pointer"
               >
                 Clear
               </button>
             </div>
           )}
+
+          {/* Separate Free Trial – 7 Days Option */}
+          <div
+            onClick={() => setPreselectedPlanId(FREE_TRIAL_PLAN_ID)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setPreselectedPlanId(FREE_TRIAL_PLAN_ID);
+              }
+            }}
+            className={`mb-3 rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+              preselectedPlanId === FREE_TRIAL_PLAN_ID
+                ? 'bg-[#18988E]/20 border-[#18988E] ring-2 ring-[#18988E]/40'
+                : 'bg-slate-950/60 border-slate-800 hover:border-[#18988E]/60'
+            }`}
+          >
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-xs sm:text-sm font-black text-white">
+                  Free Trial – {FREE_TRIAL_DAYS} Days
+                </h3>
+                <span className="text-[10px] font-bold uppercase tracking-wider text-teal-300">
+                  ₹0 • No payment required
+                </span>
+                {preselectedPlanId === FREE_TRIAL_PLAN_ID && (
+                  <span className="text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-400/40">
+                    Selected
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-slate-300">
+                Up to {FREE_TRIAL_PLAN.maxUsers} users • {(FREE_TRIAL_PLAN.maxStorageMb)} MB storage •{' '}
+                {FREE_TRIAL_PLAN.maxActiveProjects} active projects • {FREE_TRIAL_PLAN.enabledModules.length} core ERP modules • Server-enforced {FREE_TRIAL_DAYS}-day access after approval.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-base font-black text-white tabular-nums">₹0</span>
+              <span className="text-[10px] font-semibold text-slate-400">/ {FREE_TRIAL_DAYS} Days</span>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
             {OFFICIAL_PRICING_PLANS.map((plan) => {

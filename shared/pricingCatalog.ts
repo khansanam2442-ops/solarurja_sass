@@ -1,4 +1,6 @@
 export const OFFICIAL_PRICING_VERSION = 'v2_2026';
+export const FREE_TRIAL_DAYS = 7;
+export const FREE_TRIAL_PLAN_ID = 'plan-trial';
 
 export type SelectableBillingCycle = 'MONTHLY' | 'YEARLY' | 'CUSTOM';
 export type PricingBillingCycle = 'TRIAL' | 'MONTHLY' | 'QUARTERLY' | 'HALF_YEARLY' | 'ANNUAL' | 'YEARLY' | 'CUSTOM';
@@ -315,15 +317,77 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
   }
 ] as const;
 
-export const OFFICIAL_PLAN_IDS = new Set(OFFICIAL_PRICING_PLANS.map((p) => p.id));
+export const FREE_TRIAL_PLAN = {
+  id: FREE_TRIAL_PLAN_ID,
+  code: 'FREE_TRIAL',
+  name: 'Free Trial (7 Days)',
+  description: 'Full-featured 7-day evaluation plan for solar EPC companies before committing to a paid subscription.',
+  targetCustomer: 'Solar EPC teams evaluating Solar Urja ERP',
+  monthlyPrice: 0,
+  yearlyPrice: 0,
+  annualSaving: 0,
+  currency: 'INR' as const,
+  defaultBillingCycle: 'TRIAL' as const,
+  durationDays: FREE_TRIAL_DAYS,
+  maxUsers: 5,
+  maxStorageMb: 512,
+  maxActiveProjects: 25,
+  maxLeads: 250,
+  maxBranches: null,
+  gracePeriodDays: 0,
+  sortOrder: 0,
+  isCustom: false,
+  requiresQuote: false,
+  enabledModules: [
+    'dashboard',
+    'crm',
+    'projects',
+    'survey',
+    'inventory',
+    'finance',
+    'hrms',
+    'service',
+    'reports',
+    'users',
+    'settings',
+    'customer_portal'
+  ],
+  features: [
+    '7 days of evaluation workspace access',
+    'Up to 5 team users',
+    '512 MB document storage',
+    'Up to 25 active projects & 250 leads',
+    'All core Solar EPC modules included',
+    'No payment card required (₹0 total)'
+  ],
+  restrictions: [
+    'One 7-day free trial per organization',
+    'Requires Super Admin approval before activation',
+    'Access expires after 7 days unless upgraded to a paid plan'
+  ]
+} as const;
+
+export function isFreeTrialPlan(
+  plan?: { id?: string | null; code?: string | null; billingCycle?: string | null } | null
+): boolean {
+  if (!plan) return false;
+  const id = String(plan.id || '').trim().toLowerCase();
+  const code = String(plan.code || '').trim().toUpperCase();
+  const cycle = String(plan.billingCycle || '').trim().toUpperCase();
+  return id === FREE_TRIAL_PLAN_ID || code === 'FREE_TRIAL' || cycle === 'TRIAL';
+}
+
+export const OFFICIAL_PLAN_IDS = new Set([
+  FREE_TRIAL_PLAN_ID,
+  ...OFFICIAL_PRICING_PLANS.map((p) => p.id)
+]);
 
 /**
  * Legacy plans are NEVER deleted from MySQL so existing tenant subscriptions,
  * invoices, and payment history remain intact. They are marked is_active = 0
- * so new purchases use the official v2_2026 catalog.
+ * so new purchases use the official v2_2026 catalog (with plan-trial active as 7-day Free Trial).
  */
 export const LEGACY_PLAN_IDS = [
-  'plan-trial',
   'plan-monthly',
   'plan-quarterly',
   'plan-half-yearly',
@@ -353,7 +417,7 @@ export function getBillingCycleDurationDays(cycle: string | null | undefined, fa
   if (upper === 'MONTHLY') return 30;
   if (upper === 'QUARTERLY') return 90;
   if (upper === 'HALF_YEARLY') return 180;
-  if (upper === 'TRIAL') return 14;
+  if (upper === 'TRIAL') return FREE_TRIAL_DAYS;
   return Math.max(1, Number(fallbackDays || 30));
 }
 
@@ -530,7 +594,7 @@ export function formatBillingCycleLabel(cycle?: string | null): string {
   if (upper === 'YEARLY' || upper === 'ANNUAL') return 'Annual Billing';
   if (upper === 'MONTHLY') return 'Monthly Billing';
   if (upper === 'CUSTOM') return 'Custom Enterprise';
-  if (upper === 'TRIAL') return 'Trial';
+  if (upper === 'TRIAL') return `Free Trial (${FREE_TRIAL_DAYS} Days)`;
   return upper ? upper.replace(/_/g, ' ') : 'Monthly Billing';
 }
 

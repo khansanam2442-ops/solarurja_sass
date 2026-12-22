@@ -28,6 +28,8 @@ import {
 } from 'lucide-react';
 import {
   BRANCH_MANAGEMENT_SUPPORTED,
+  FREE_TRIAL_DAYS,
+  FREE_TRIAL_PLAN,
   OFFICIAL_PRICING_PLANS,
   OfficialPlanDefinition
 } from '../../../shared/pricingCatalog';
@@ -223,7 +225,7 @@ const FAQ_ITEMS = [
   },
   {
     q: 'What subscription packages and billing durations are available?',
-    a: 'Standard packages include Starter (₹999/mo or ₹9,999/yr), Growth (₹1,999/mo or ₹19,999/yr), Professional (₹3,999/mo or ₹39,999/yr), and Enterprise (₹7,999/mo or ₹79,999/yr). Prices exclude 18% GST. Annual billing saves two months compared to paying monthly. Custom Enterprise quotations are available via the contact form.'
+    a: 'You can start with a separate Free Trial (7 Days, ₹0) subject to Super Admin approval, or subscribe to Starter (₹999/mo or ₹9,999/yr), Growth (₹1,999/mo or ₹19,999/yr), Professional (₹3,999/mo or ₹39,999/yr), and Enterprise (₹7,999/mo or ₹79,999/yr). Paid prices exclude 18% GST. Monthly is selected by default, and annual billing saves two months compared to paying monthly. Custom Enterprise quotations are available via the contact form.'
   },
   {
     q: 'Can we upgrade our plan later as our business grows?',
@@ -264,7 +266,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   isSaasAuthenticated = false,
   onNavigate
 }) => {
-  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('monthly');
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
   const [aboutImgFailed, setAboutImgFailed] = useState(false);
 
@@ -307,6 +309,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const handlePlanRegister = (plan: OfficialPlanDefinition) => {
     navigateTo(`/register?plan=${encodeURIComponent(plan.id)}&billing=${billingCycle}`);
+  };
+
+  const handleFreeTrialStart = () => {
+    navigateTo(`/register?plan=${encodeURIComponent(FREE_TRIAL_PLAN.id)}&billing=trial`);
   };
 
   const scrollToContact = (preset?: {
@@ -593,49 +599,125 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
         {/* F. Subscription Packages */}
         <section id="pricing" className="bg-[#FAF9F6] py-16 sm:py-20 lg:py-24 border-b border-slate-200/70">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12">
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-10">
             <div className="flex flex-col md:flex-row md:items-end justify-between gap-6">
               <div className="max-w-2xl space-y-3">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-orange-700">
+                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[#EE6927]">
                   Subscription Packages
                 </p>
-                <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-slate-950 tracking-[-0.02em]">
+                <h2 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-[#0C1931] tracking-[-0.02em]">
                   Transparent plans matched to your solar business stage.
                 </h2>
                 <p className="text-base text-slate-600 leading-relaxed">
-                  All prices are in INR and exclude applicable GST (18%). Choose monthly flexibility
-                  or save two months with annual billing.
+                  All paid prices are in INR and exclude applicable GST (18%). Start with our
+                  7-day Free Trial, choose Monthly flexibility, or save two months with Annual
+                  billing.
                 </p>
               </div>
 
-              {/* Monthly / Annual Billing Toggle */}
-              <div
-                className="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-sm self-start md:self-auto"
-                role="group"
-                aria-label="Billing cycle toggle"
-              >
-                <button
-                  type="button"
-                  onClick={() => setBillingCycle('monthly')}
-                  className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    billingCycle === 'monthly'
-                      ? 'bg-slate-900 text-white'
-                      : 'text-slate-600 hover:text-slate-950'
-                  }`}
+              {/* Monthly / Annual Billing Toggle (Monthly default) */}
+              <div className="flex flex-col sm:items-end gap-1.5 self-start md:self-auto">
+                <div
+                  className="inline-flex items-center p-1 rounded-xl bg-white border border-slate-200 shadow-sm"
+                  role="group"
+                  aria-label="Billing cycle toggle"
                 >
-                  Monthly
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBillingCycle('yearly')}
-                  className={`px-4 py-2 rounded-lg text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    billingCycle === 'yearly'
-                      ? 'bg-[#12766F] text-white'
-                      : 'text-slate-600 hover:text-[#0C1931]'
-                  }`}
-                >
-                  Annual · Save 2 mo
-                </button>
+                  <button
+                    type="button"
+                    aria-pressed={billingCycle === 'monthly'}
+                    onClick={() => setBillingCycle('monthly')}
+                    className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      billingCycle === 'monthly'
+                        ? 'bg-[#0C1931] text-white shadow-sm'
+                        : 'text-slate-600 hover:text-[#0C1931] hover:bg-slate-50'
+                    }`}
+                  >
+                    Monthly
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={billingCycle === 'yearly'}
+                    onClick={() => setBillingCycle('yearly')}
+                    className={`px-4 py-2 rounded-lg text-sm font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+                      billingCycle === 'yearly'
+                        ? 'bg-[#12766F] text-white shadow-sm'
+                        : 'text-slate-600 hover:text-[#0C1931] hover:bg-slate-50'
+                    }`}
+                  >
+                    Annual · Save 2 mo
+                  </button>
+                </div>
+                <p className="text-[11px] font-medium text-slate-500">
+                  {billingCycle === 'monthly'
+                    ? 'Showing Monthly billing prices (default)'
+                    : 'Showing Annual billing prices · Save 2 months'}
+                </p>
+              </div>
+            </div>
+
+            {/* Separate Free Trial – 7 Days Option */}
+            <div className="rounded-2xl bg-gradient-to-r from-[#F0FAF9] via-white to-[#FFFBF5] border border-[#18988E]/40 shadow-[0_8px_28px_rgba(12,25,49,0.06)] p-6 sm:p-7">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+                <div className="space-y-3 max-w-3xl">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs font-bold uppercase tracking-[0.14em] text-[#12766F]">
+                      Free Trial – {FREE_TRIAL_DAYS} Days
+                    </span>
+                    <span className="text-slate-300" aria-hidden="true">•</span>
+                    <span className="text-xs font-semibold text-slate-600">
+                      No payment required · Super Admin approval required
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                    <h3 className="text-xl sm:text-2xl font-extrabold text-[#0C1931] tracking-tight">
+                      Evaluate SOLAR URJA ERP with your team
+                    </h3>
+                    <div className="flex items-baseline gap-1">
+                      <span className="text-2xl sm:text-3xl font-extrabold tabular-nums text-[#0C1931]">
+                        ₹0
+                      </span>
+                      <span className="text-xs font-semibold text-slate-500">
+                        / {FREE_TRIAL_DAYS} days
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    {FREE_TRIAL_PLAN.description} Your {FREE_TRIAL_DAYS}-day access window is
+                    enforced securely on the server upon Super Admin approval.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-x-5 gap-y-2 pt-1 text-xs font-medium text-slate-700">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-[#12766F] shrink-0" />
+                      Up to {FREE_TRIAL_PLAN.maxUsers} users
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-[#12766F] shrink-0" />
+                      {formatStorage(FREE_TRIAL_PLAN.maxStorageMb)} storage
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-[#12766F] shrink-0" />
+                      {FREE_TRIAL_PLAN.maxActiveProjects} active projects &amp; {FREE_TRIAL_PLAN.maxLeads} leads
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-[#12766F] shrink-0" />
+                      {FREE_TRIAL_PLAN.enabledModules.length} core EPC modules
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleFreeTrialStart}
+                    className="inline-flex items-center justify-center gap-2 px-6 py-3.5 rounded-xl text-sm font-semibold text-white bg-[#12766F] hover:bg-[#0E5E58] shadow-sm transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Start {FREE_TRIAL_DAYS}-Day Free Trial</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <p className="text-[11px] text-slate-500 text-center lg:text-right">
+                    One trial per organization · Upgrade anytime
+                  </p>
+                </div>
               </div>
             </div>
 
@@ -688,12 +770,12 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </div>
                         <p
                           className={`text-[11px] tabular-nums ${
-                            isRecommended ? 'text-slate-400' : 'text-slate-500'
+                            isRecommended ? 'text-slate-300' : 'text-slate-500'
                           }`}
                         >
                           {billingCycle === 'yearly' && plan.annualSaving
-                            ? `Saves ${formatInr(plan.annualSaving)} vs monthly · +18% GST`
-                            : `Or ${formatInr(plan.yearlyPrice || 0)}/year · +18% GST`}
+                            ? `Billed annually · Saves ${formatInr(plan.annualSaving)} vs monthly · +18% GST`
+                            : `Billed monthly · Or ${formatInr(plan.yearlyPrice || 0)}/year (Save ${formatInr(plan.annualSaving || 0)}) · +18% GST`}
                         </p>
                       </div>
 
@@ -776,11 +858,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         onClick={() => handlePlanRegister(plan)}
                         className={`w-full inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-semibold transition-colors cursor-pointer ${
                           isRecommended
-                            ? 'bg-orange-600 hover:bg-orange-500 text-white'
-                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                            ? 'bg-[#EE6927] hover:bg-[#d85a1c] text-white'
+                            : 'bg-[#0C1931] hover:bg-[#152645] text-white'
                         }`}
                       >
-                        <span>Register Now</span>
+                        <span>
+                          Register Now ({billingCycle === 'yearly' ? 'Annual' : 'Monthly'})
+                        </span>
                         <ArrowRight className="w-4 h-4" />
                       </button>
                     </div>
@@ -792,7 +876,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Custom Enterprise Banner */}
             <div className="rounded-2xl bg-white border border-slate-200 p-6 sm:p-8 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
               <div className="space-y-1.5 max-w-2xl">
-                <h3 className="text-xl font-bold text-slate-950">Need a Custom Enterprise Plan?</h3>
+                <h3 className="text-xl font-bold text-[#0C1931]">Need a Custom Enterprise Plan?</h3>
                 <p className="text-sm text-slate-600 leading-relaxed">
                   For large or specialized organizations requiring custom user, project, lead, or
                   storage quotas, tailored module bundles, or SLA terms via approved Super Admin
@@ -807,10 +891,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     interestedPlan: 'custom-enterprise'
                   })
                 }
-                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold text-orange-800 bg-orange-50 hover:bg-orange-100 border border-orange-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-sm font-semibold text-[#0C1931] bg-[#FFF4EB] hover:bg-[#FEE8D6] border border-[#EE6927]/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <span>Request Custom Quote</span>
-                <ArrowRight className="w-4 h-4" />
+                <ArrowRight className="w-4 h-4 text-[#EE6927]" />
               </button>
             </div>
           </div>

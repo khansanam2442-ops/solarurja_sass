@@ -46,9 +46,11 @@ import {
   deriveRenewalStatus,
   DurationUnit,
   formatDurationLabel,
+  FREE_TRIAL_DAYS,
   getBillingCycleDurationDays,
   getBillingPeriodDurationDays,
   getDefaultDurationUnit,
+  isFreeTrialPlan,
   normalizeSafeDurationCount,
   normalizeSelectableBillingCycle,
   OFFICIAL_PRICING_VERSION,
@@ -1137,6 +1139,42 @@ class SaasService {
           sortOrder: mapped.sortOrder ?? 5,
           isCustom: true,
           requiresQuote: true,
+          pricingVersion: mapped.pricingVersion || OFFICIAL_PRICING_VERSION,
+          enabledModules: mapped.enabledModules,
+          features: mapped.features,
+          restrictions: mapped.restrictions
+        };
+      }
+
+      if (isFreeTrialPlan(mapped)) {
+        return {
+          id: mapped.id,
+          code: mapped.code,
+          name: mapped.name,
+          description: mapped.description,
+          targetCustomer: mapped.targetCustomer || 'Solar EPC teams evaluating Solar Urja ERP',
+          billingCycle: 'TRIAL' as BillingCycle,
+          durationDays: FREE_TRIAL_DAYS,
+          price: 0,
+          monthlyPrice: 0,
+          yearlyPrice: 0,
+          annualSaving: 0,
+          monthlyPricing: null,
+          yearlyPricing: null,
+          gstRate: 0,
+          gstAmount: 0,
+          totalAmount: 0,
+          currency: mapped.currency,
+          maxUsers: mapped.maxUsers,
+          maxStorageMb: mapped.maxStorageMb,
+          maxActiveProjects: mapped.maxActiveProjects,
+          maxLeads: mapped.maxLeads,
+          maxBranches: mapped.maxBranches,
+          branchesSupported: false,
+          gracePeriodDays: 0,
+          sortOrder: mapped.sortOrder ?? 0,
+          isCustom: false,
+          requiresQuote: false,
           pricingVersion: mapped.pricingVersion || OFFICIAL_PRICING_VERSION,
           enabledModules: mapped.enabledModules,
           features: mapped.features,
@@ -3865,12 +3903,23 @@ class SaasService {
     const selectedPlan = tenant.selectedPlanId
       ? plans.find((p) => p.id === tenant.selectedPlanId) || null
       : null;
-    const selectedBillingCycle = tenant.selectedBillingCycle
-      ? normalizeSelectableBillingCycle(tenant.selectedBillingCycle)
-      : (selectedPlan?.isCustom ? 'CUSTOM' : 'MONTHLY');
-    const safeDur = normalizeSafeDurationCount(selectedBillingCycle, tenant.selectedDurationCount);
-    const selectedDurationCount = selectedPlan?.isCustom ? 1 : safeDur.count;
-    const selectedDurationUnit: DurationUnit = selectedPlan?.isCustom ? 'DAYS' : safeDur.unit;
+    const isSelectedTrial =
+      isFreeTrialPlan(selectedPlan) ||
+      String(tenant.selectedBillingCycle || '').toUpperCase() === 'TRIAL';
+    const selectedBillingCycle: string = isSelectedTrial
+      ? 'TRIAL'
+      : tenant.selectedBillingCycle
+        ? normalizeSelectableBillingCycle(tenant.selectedBillingCycle)
+        : (selectedPlan?.isCustom ? 'CUSTOM' : 'MONTHLY');
+    const safeDur = isSelectedTrial
+      ? { count: FREE_TRIAL_DAYS, unit: 'DAYS' as DurationUnit }
+      : normalizeSafeDurationCount(selectedBillingCycle, tenant.selectedDurationCount);
+    const selectedDurationCount = isSelectedTrial
+      ? FREE_TRIAL_DAYS
+      : selectedPlan?.isCustom
+        ? 1
+        : safeDur.count;
+    const selectedDurationUnit: DurationUnit = isSelectedTrial || selectedPlan?.isCustom ? 'DAYS' : safeDur.unit;
 
     let paymentSummary: {
       billingCycle: string;
@@ -3890,7 +3939,22 @@ class SaasService {
     } | null = null;
 
     if (selectedPlan) {
-      if (selectedPlan.isCustom) {
+      if (isSelectedTrial) {
+        paymentSummary = {
+          billingCycle: 'TRIAL',
+          durationCount: FREE_TRIAL_DAYS,
+          durationUnit: 'DAYS',
+          durationLabel: `${FREE_TRIAL_DAYS} Days`,
+          durationDays: FREE_TRIAL_DAYS,
+          unitPrice: 0,
+          subtotal: 0,
+          gstRate: 0,
+          gstAmount: 0,
+          totalAmount: 0,
+          totalAmountSubunits: 0,
+          annualSaving: 0
+        };
+      } else if (selectedPlan.isCustom) {
         if (approvedCustomQuote && approvedCustomQuote.agreedPrice > 0) {
           const qp = computeSubscriptionPricing(approvedCustomQuote.agreedPrice);
           const qDays = Math.max(1, Number(approvedCustomQuote.durationDays || 365));
@@ -4027,13 +4091,47 @@ class SaasService {
       });
     }
 
-    let selectedBillingCycle = normalizeSelectableBillingCycle(billingCycle || 'MONTHLY');
-    let selectedDurationCount = 1;
-    let selectedDurationUnit: DurationUnit = getDefaultDurationUnit(selectedBillingCycle);
+    let selectedBillingCycle: string = isFreeTrialPlan(plan)
+      ? 'TRIAL'
+      : normalizeSelectableBillingCycle(billingCycle || 'MONTHLY');
+    let selectedDurationCount = isFreeTrialPlan(plan) ? FREE_TRIAL_DAYS : 1;
+    let selectedDurationUnit: DurationUnit = isFreeTrialPlan(plan)
+      ? 'DAYS'
+      : getDefaultDurationUnit(selectedBillingCycle);
     let resolvedQuoteId: string | null = null;
     let pricingAudit: any;
 
-    if (plan.isCustom) {
+    if (isFreeTrialPlan(plan)) {
+      const [priorTrials]: any = await pool.query(
+        `SELECT \`id\` FROM \`saas_payment_orders\`
+         WHERE \`tenant_id\` = ? AND (\`provider\` = 'FREE_TRIAL' OR \`status\` = 'TRIAL_NO_PAYMENT')
+         LIMIT 1`,
+        [tenant.id]
+      );
+      if (Array.isArray(priorTrials) && priorTrials.length > 0) {
+        throw Object.assign(
+          new Error('This organization has already used its one-time 7-day free trial. Please select a paid subscription plan.'),
+          { statusCode: 409, code: 'FREE_TRIAL_ALREADY_USED' }
+        );
+      }
+      selectedBillingCycle = 'TRIAL';
+      selectedDurationCount = FREE_TRIAL_DAYS;
+      selectedDurationUnit = 'DAYS';
+      pricingAudit = {
+        unitPrice: 0,
+        subtotal: 0,
+        gstRate: 0,
+        gstAmount: 0,
+        totalAmount: 0,
+        totalAmountSubunits: 0,
+        billingCycle: 'TRIAL',
+        durationCount: FREE_TRIAL_DAYS,
+        durationUnit: 'DAYS',
+        durationLabel: `${FREE_TRIAL_DAYS} Days`,
+        durationDays: FREE_TRIAL_DAYS,
+        annualSaving: 0
+      };
+    } else if (plan.isCustom) {
       const approvedQuote = await this.getTenantActiveApprovedQuote(tenant.id, quoteId || null);
       if (!approvedQuote || approvedQuote.agreedPrice <= 0) {
         throw Object.assign(
@@ -4220,7 +4318,10 @@ class SaasService {
       );
     }
 
-    const nextOrderStatus = params.source === 'FREE_TRIAL' ? 'TRIAL_NO_PAYMENT' : 'VERIFIED';
+    const isTrialOrder =
+      params.source === 'FREE_TRIAL' ||
+      String(order.billing_cycle || '').toUpperCase() === 'TRIAL';
+    const nextOrderStatus = isTrialOrder ? 'TRIAL_NO_PAYMENT' : 'VERIFIED';
     await conn.query(
       `UPDATE \`saas_payment_orders\`
        SET \`status\` = ?, \`gateway_payment_id\` = ?, \`gateway_signature\` = ?,
@@ -4239,9 +4340,13 @@ class SaasService {
        WHERE \`id\` = ? AND \`onboarding_status\` NOT IN ('APPROVED', 'SUSPENDED', 'DEACTIVATED')`,
       [
         order.plan_id,
-        order.billing_cycle || 'MONTHLY',
-        Math.max(1, Math.floor(Number(order.duration_count || 1))),
-        String(order.duration_unit || getDefaultDurationUnit(order.billing_cycle || 'MONTHLY')).toUpperCase(),
+        isTrialOrder ? 'TRIAL' : (order.billing_cycle || 'MONTHLY'),
+        isTrialOrder
+          ? FREE_TRIAL_DAYS
+          : Math.max(1, Math.floor(Number(order.duration_count || 1))),
+        isTrialOrder
+          ? 'DAYS'
+          : String(order.duration_unit || getDefaultDurationUnit(order.billing_cycle || 'MONTHLY')).toUpperCase(),
         order.id,
         order.tenant_id
       ]
@@ -4351,15 +4456,29 @@ class SaasService {
       }
 
       // Compute authoritative payable amount strictly from MySQL plan or approved Custom Enterprise quotation
-      let orderBillingCycle = normalizeSelectableBillingCycle(tenant.selectedBillingCycle || 'MONTHLY');
-      let orderDurationCount = 1;
-      let orderDurationUnit: DurationUnit = getDefaultDurationUnit(orderBillingCycle);
-      let orderDurationDays = getBillingCycleDurationDays(orderBillingCycle, plan.durationDays);
+      const isTrialPlan = isFreeTrialPlan(plan);
+      let orderBillingCycle: string = isTrialPlan
+        ? 'TRIAL'
+        : normalizeSelectableBillingCycle(tenant.selectedBillingCycle || 'MONTHLY');
+      let orderDurationCount = isTrialPlan ? FREE_TRIAL_DAYS : 1;
+      let orderDurationUnit: DurationUnit = isTrialPlan
+        ? 'DAYS'
+        : getDefaultDurationUnit(orderBillingCycle);
+      let orderDurationDays = isTrialPlan
+        ? FREE_TRIAL_DAYS
+        : getBillingCycleDurationDays(orderBillingCycle, plan.durationDays);
       let orderAnnualSaving = 0;
       let orderQuoteId: string | null = null;
       let authoritativeBasePrice: number | null = null;
 
-      if (plan.isCustom) {
+      if (isTrialPlan) {
+        orderBillingCycle = 'TRIAL';
+        orderDurationCount = FREE_TRIAL_DAYS;
+        orderDurationUnit = 'DAYS';
+        orderDurationDays = FREE_TRIAL_DAYS;
+        orderAnnualSaving = 0;
+        authoritativeBasePrice = 0;
+      } else if (plan.isCustom) {
         const quote = await this.getTenantActiveApprovedQuote(tenant.id, tenant.selectedQuoteId || null);
         if (!quote || quote.agreedPrice <= 0) {
           throw Object.assign(
@@ -4500,8 +4619,20 @@ class SaasService {
       const orderId = `po-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`;
       const orderRef = `SU-ORD-${new Date().getFullYear()}-${Date.now().toString(36).toUpperCase().slice(-6)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 
-      // Free Trial (server-confirmed price === 0): still goes through PENDING_ADMIN_APPROVAL
+      // Free Trial (server-confirmed price === 0): enforces exact FREE_TRIAL_DAYS (7 days) & PENDING_ADMIN_APPROVAL
       if (pricing.totalAmount === 0) {
+        const [priorTrialRows]: any = await lockConn.query(
+          `SELECT \`id\` FROM \`saas_payment_orders\`
+           WHERE \`tenant_id\` = ? AND (\`provider\` = 'FREE_TRIAL' OR \`status\` = 'TRIAL_NO_PAYMENT')
+           LIMIT 1`,
+          [tenant.id]
+        );
+        if (Array.isArray(priorTrialRows) && priorTrialRows.length > 0) {
+          throw Object.assign(
+            new Error('This organization has already submitted or used its one-time 7-day free trial. Please choose a paid plan.'),
+            { statusCode: 409, code: 'FREE_TRIAL_ALREADY_USED' }
+          );
+        }
         let txStarted = false;
         try {
           await lockConn.beginTransaction();
@@ -4509,9 +4640,10 @@ class SaasService {
           await lockConn.query(
             `INSERT INTO \`saas_payment_orders\`
              (\`id\`, \`order_ref\`, \`idempotency_key\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`,
-              \`billing_cycle\`, \`duration_days\`, \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
+              \`billing_cycle\`, \`duration_days\`, \`duration_count\`, \`duration_unit\`,
+              \`subtotal\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`,
               \`currency\`, \`provider\`, \`status\`, \`metadata_json\`)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 'FREE_TRIAL', 'CREATED', ?)`,
+             VALUES (?, ?, ?, ?, ?, ?, 'TRIAL', ?, ?, 'DAYS', 0, 0, 0, 0, ?, 'FREE_TRIAL', 'CREATED', ?)`,
             [
               orderId,
               orderRef,
@@ -4519,10 +4651,10 @@ class SaasService {
               tenant.id,
               plan.id,
               plan.name,
-              plan.billingCycle,
-              plan.durationDays,
+              FREE_TRIAL_DAYS,
+              FREE_TRIAL_DAYS,
               planCurrency,
-              JSON.stringify({ source: 'FREE_TRIAL' })
+              JSON.stringify({ source: 'FREE_TRIAL', enforcedDurationDays: FREE_TRIAL_DAYS })
             ]
           );
           const [orderRows]: any = await lockConn.query(
@@ -4546,7 +4678,7 @@ class SaasService {
             tenantId: tenant.id,
             action: 'ORG_FREE_TRIAL_SUBMITTED_FOR_APPROVAL',
             resource: 'saas_payment_orders',
-            details: { orderRef, planName: plan.name }
+            details: { orderRef, planName: plan.name, durationDays: FREE_TRIAL_DAYS }
           }).catch(() => {});
 
           await this.createSaasNotification({
@@ -4554,7 +4686,7 @@ class SaasService {
             type: 'ORG_APPROVAL_PENDING',
             severity: 'INFO',
             title: `Approval Needed: ${tenant.companyName}`,
-            message: `Free trial registration (${plan.name}) submitted and awaiting Super Admin approval.`
+            message: `${FREE_TRIAL_DAYS}-day free trial registration (${plan.name}) submitted and awaiting Super Admin approval.`
           }).catch(() => {});
 
           return {
@@ -5259,35 +5391,47 @@ class SaasService {
         });
       }
 
-      const paidBillingCycle = String(
-        verifiedOrder?.billing_cycle || tenant.selectedBillingCycle || plan.billingCycle || 'MONTHLY'
-      ).toUpperCase() as BillingCycle;
+      const isTrialApproval =
+        isFreeTrialPlan(plan) ||
+        String(verifiedOrder?.billing_cycle || tenant.selectedBillingCycle || '').toUpperCase() === 'TRIAL' ||
+        String(verifiedOrder?.provider || '').toUpperCase() === 'FREE_TRIAL';
+      const paidBillingCycle = (
+        isTrialApproval
+          ? 'TRIAL'
+          : String(verifiedOrder?.billing_cycle || tenant.selectedBillingCycle || plan.billingCycle || 'MONTHLY').toUpperCase()
+      ) as BillingCycle;
       const now = new Date();
-      const isCustomQuoteOrder = Boolean(verifiedOrder?.quote_id || tenant.selectedQuoteId || paidBillingCycle === 'CUSTOM');
-      const paidDurationCount = isCustomQuoteOrder
-        ? 1
-        : Math.max(1, Math.floor(Number(verifiedOrder?.duration_count ?? tenant.selectedDurationCount ?? 1)));
-      const paidDurationUnit: DurationUnit = isCustomQuoteOrder
+      const isCustomQuoteOrder = !isTrialApproval && Boolean(verifiedOrder?.quote_id || tenant.selectedQuoteId || paidBillingCycle === 'CUSTOM');
+      const paidDurationCount = isTrialApproval
+        ? FREE_TRIAL_DAYS
+        : isCustomQuoteOrder
+          ? 1
+          : Math.max(1, Math.floor(Number(verifiedOrder?.duration_count ?? tenant.selectedDurationCount ?? 1)));
+      const paidDurationUnit: DurationUnit = isTrialApproval || isCustomQuoteOrder
         ? 'DAYS'
         : (String(verifiedOrder?.duration_unit || tenant.selectedDurationUnit || getDefaultDurationUnit(paidBillingCycle)).toUpperCase() as DurationUnit);
-      const paidDurationLabel = formatDurationLabel(
-        paidDurationCount,
-        paidDurationUnit,
-        verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays)
-      );
-      const endDate = isCustomQuoteOrder
-        ? new Date(now.getTime() + Math.max(1, Number(verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays))) * 86400 * 1000)
-        : addBillingPeriod(now, paidBillingCycle, plan.durationDays, paidDurationCount);
+      const paidDurationLabel = isTrialApproval
+        ? `${FREE_TRIAL_DAYS} Days`
+        : formatDurationLabel(
+            paidDurationCount,
+            paidDurationUnit,
+            verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays)
+          );
+      const endDate = isTrialApproval
+        ? addBillingPeriod(now, 'TRIAL', FREE_TRIAL_DAYS, 1)
+        : isCustomQuoteOrder
+          ? new Date(now.getTime() + Math.max(1, Number(verifiedOrder?.duration_days || getBillingCycleDurationDays(paidBillingCycle, plan.durationDays))) * 86400 * 1000)
+          : addBillingPeriod(now, paidBillingCycle, plan.durationDays, paidDurationCount);
       startIso = now.toISOString();
       endIso = endDate.toISOString();
-      const nextSubStatus = paidBillingCycle === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
+      const nextSubStatus = isTrialApproval ? 'TRIAL' : 'ACTIVE';
 
       let effectiveMaxUsers = plan.maxUsers;
       let effectiveMaxStorageMb = plan.maxStorageMb;
       let effectiveMaxActiveProjects = plan.maxActiveProjects;
       let effectiveMaxLeads = plan.maxLeads;
       let effectiveMaxBranches = plan.maxBranches;
-      let effectiveGraceDays = plan.gracePeriodDays;
+      let effectiveGraceDays = isTrialApproval ? 0 : plan.gracePeriodDays;
       let effectiveModules = plan.enabledModules;
 
       if (verifiedOrder?.quote_id || tenant.selectedQuoteId) {

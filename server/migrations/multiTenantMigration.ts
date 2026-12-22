@@ -2,6 +2,7 @@ import mysql from 'mysql2/promise';
 import { DEFAULT_TENANT_ID } from '../utils/tenantRequestContext';
 import { isValidTenantSlug, slugifyCompanyName } from '../../shared/tenantSlugRules';
 import {
+  FREE_TRIAL_PLAN,
   LEGACY_PLAN_IDS,
   OFFICIAL_PRICING_PLANS,
   OFFICIAL_PRICING_VERSION
@@ -168,9 +169,9 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
   ]);
   await ensureCols('saas_custom_quotes', CUSTOM_QUOTE_EXTRA_COLUMNS);
 
-  // Upsert the 5 official v2_2026 plans only if the plans table exists
+  // Upsert the active 7-day Free Trial + 5 official v2_2026 plans only if the plans table exists
   try {
-    for (const plan of OFFICIAL_PRICING_PLANS) {
+    for (const plan of [FREE_TRIAL_PLAN, ...OFFICIAL_PRICING_PLANS]) {
       await rawPool.query(
         `INSERT INTO \`saas_subscription_plans\`
          (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`,

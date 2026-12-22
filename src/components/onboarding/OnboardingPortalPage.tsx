@@ -26,6 +26,8 @@ import {
   computeEquivalentMonthlyCost,
   formatBillingCycleLabel,
   formatDurationLabel,
+  FREE_TRIAL_DAYS,
+  isFreeTrialPlan,
   MAX_ANNUAL_DURATION,
   MAX_MONTHLY_DURATION
 } from '../../../shared/pricingCatalog';
@@ -136,9 +138,13 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
         const matchingUrlPlan = urlPlan
           ? (res.data.plans || []).find(
               (p: PublicSubscriptionPlan) =>
-                p.id.toLowerCase() === urlPlan || String(p.code || '').toLowerCase() === urlPlan
+                p.id.toLowerCase() === urlPlan ||
+                String(p.code || '').toLowerCase() === urlPlan ||
+                (urlPlan === 'trial' && isFreeTrialPlan(p))
             )
-          : undefined;
+          : urlBilling === 'trial'
+            ? (res.data.plans || []).find((p: PublicSubscriptionPlan) => isFreeTrialPlan(p))
+            : undefined;
 
         if (orgCycle === 'YEARLY' || orgCycle === 'ANNUAL') {
           setBillingCycleChoice('annual');
@@ -203,14 +209,23 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
     idempotencyKeyRef.current = null;
   };
 
-  const handleSelectPackage = async (plan: PublicSubscriptionPlan, overrideCycle?: 'monthly' | 'annual' | 'custom', quoteId?: string) => {
+  const handleSelectPackage = async (plan: PublicSubscriptionPlan, overrideCycle?: 'trial' | 'monthly' | 'annual' | 'custom', quoteId?: string) => {
     const planId = plan.id || plan.code;
-    const cycleToSend: 'monthly' | 'annual' | 'custom' = plan.isCustom
-      ? 'custom'
-      : (overrideCycle || billingCycleChoice);
-    const durationToSend = plan.isCustom ? undefined : durationCount;
-    const cycleLabel = cycleToSend === 'annual' ? 'Annual Billing' : cycleToSend === 'monthly' ? 'Monthly Billing' : 'Custom Enterprise';
-    const durLabel = plan.isCustom ? '' : `, ${formatDurationLabel(durationCount, cycleToSend)}`;
+    const isTrialPlan = isFreeTrialPlan(plan);
+    const cycleToSend: 'trial' | 'monthly' | 'annual' | 'custom' = isTrialPlan
+      ? 'trial'
+      : plan.isCustom
+        ? 'custom'
+        : (overrideCycle || billingCycleChoice);
+    const durationToSend = isTrialPlan ? FREE_TRIAL_DAYS : plan.isCustom ? undefined : durationCount;
+    const cycleLabel = isTrialPlan
+      ? `Free Trial (${FREE_TRIAL_DAYS} Days)`
+      : cycleToSend === 'annual'
+        ? 'Annual Billing'
+        : cycleToSend === 'monthly'
+          ? 'Monthly Billing'
+          : 'Custom Enterprise';
+    const durLabel = isTrialPlan || plan.isCustom ? '' : `, ${formatDurationLabel(durationCount, cycleToSend)}`;
     setSelectedPlanDraftId(planId);
     setErrorMsg(null);
     setErrorRefId(null);
@@ -224,9 +239,11 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
       setSelectedPlanDraftId(res.data?.organization?.selectedPlanId || planId);
       setShowPackagePicker(false);
       setInfoMsg(
-        plan.isCustom
-          ? `Approved Custom Enterprise quotation selected. Review your payable summary below to proceed.`
-          : `Package "${plan.name}" (${cycleLabel}${durLabel}) selected. Review your payable summary below to proceed.`
+        isTrialPlan
+          ? `"${plan.name}" selected (₹0 for ${FREE_TRIAL_DAYS} days). Click "Submit ${FREE_TRIAL_DAYS}-Day Free Trial for Approval" below to finish.`
+          : plan.isCustom
+            ? `Approved Custom Enterprise quotation selected. Review your payable summary below to proceed.`
+            : `Package "${plan.name}" (${cycleLabel}${durLabel}) selected. Review your payable summary below to proceed.`
       );
     } catch (err: any) {
       setFormattedError(err, 'Could not select package.');
@@ -661,7 +678,8 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
               {context.plans.map((plan) => {
-                const isCustomPlan = Boolean(plan.isCustom || plan.requiresQuote || plan.code === 'CUSTOM_ENTERPRISE');
+                const isTrialPlan = isFreeTrialPlan(plan);
+                const isCustomPlan = !isTrialPlan && Boolean(plan.isCustom || plan.requiresQuote || plan.code === 'CUSTOM_ENTERPRISE');
                 const approvedQuote = isCustomPlan ? context.approvedCustomQuote : null;
                 const planIdentifier = plan.id || plan.code;
                 const isSelected = Boolean(
@@ -669,13 +687,13 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   (!selectedPlanDraftId && org.selectedPlanId === plan.id)
                 );
 
-                const unitBasePrice = !isCustomPlan
+                const unitBasePrice = !isCustomPlan && !isTrialPlan
                   ? Number((billingCycleChoice === 'annual' ? plan.yearlyPrice : plan.monthlyPrice) ?? plan.price ?? 0)
                   : 0;
-                const activeGstRate = !isCustomPlan
+                const activeGstRate = !isCustomPlan && !isTrialPlan
                   ? Number((billingCycleChoice === 'annual' ? plan.yearlyPricing?.gstRate : plan.monthlyPricing?.gstRate) ?? plan.gstRate ?? context.gstRatePercent ?? 18)
-                  : 18;
-                const dp = !isCustomPlan
+                  : 0;
+                const dp = !isCustomPlan && !isTrialPlan
                   ? computeDurationPricing({
                       unitPrice: unitBasePrice,
                       billingCycle: billingCycleChoice,
@@ -686,16 +704,21 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   : null;
                 const annualSavingTotal = dp?.annualSavingTotal ?? 0;
                 const equivalentMonthly =
-                  !isCustomPlan && billingCycleChoice === 'annual'
+                  !isCustomPlan && !isTrialPlan && billingCycleChoice === 'annual'
                     ? computeEquivalentMonthlyCost(plan.yearlyPrice)
                     : null;
-                const durationLabel = formatDurationLabel(durationCount, billingCycleChoice);
-                const cycleBadgeLabel = isCustomPlan ? 'CUSTOM QUOTE' : (billingCycleChoice === 'annual' ? 'ANNUAL BILLING' : 'MONTHLY BILLING');
+                const durationLabel = isTrialPlan ? `${FREE_TRIAL_DAYS} Days` : formatDurationLabel(durationCount, billingCycleChoice);
+                const cycleBadgeLabel = isTrialPlan
+                  ? `FREE TRIAL · ${FREE_TRIAL_DAYS} DAYS`
+                  : isCustomPlan
+                    ? 'CUSTOM QUOTE'
+                    : (billingCycleChoice === 'annual' ? 'ANNUAL BILLING' : 'MONTHLY BILLING');
                 const savedOrgCycle = String(org.selectedBillingCycle || '').toUpperCase();
                 const savedOrgDur = Math.max(1, Math.floor(Number(org.selectedDurationCount || 1)));
                 const matchesSavedOrder =
                   org.selectedPlanId === plan.id &&
-                  (isCustomPlan ||
+                  (isTrialPlan ||
+                    isCustomPlan ||
                     ((billingCycleChoice === 'annual' ? (savedOrgCycle === 'YEARLY' || savedOrgCycle === 'ANNUAL') : savedOrgCycle === 'MONTHLY') &&
                       savedOrgDur === durationCount));
 
@@ -737,7 +760,22 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                       </div>
                       <p className="text-xs text-slate-600 min-h-[32px]">{plan.description}</p>
                       <div className="py-2.5 border-y border-slate-200">
-                        {isCustomPlan ? (
+                        {isTrialPlan ? (
+                          <>
+                            <div className="text-2xl font-black text-[#0C1931]">
+                              ₹0
+                              <span className="text-xs font-semibold text-slate-500">
+                                {' '}/ {FREE_TRIAL_DAYS} Days
+                              </span>
+                            </div>
+                            <p className="text-[11px] font-semibold text-[#12766F] mt-0.5">
+                              No payment required • One trial per organization
+                            </p>
+                            <p className="text-[11px] text-slate-500 mt-1">
+                              Server-enforced {FREE_TRIAL_DAYS}-day access starts upon Super Admin approval.
+                            </p>
+                          </>
+                        ) : isCustomPlan ? (
                           approvedQuote ? (
                             <>
                               <div className="text-xl font-black text-indigo-900">{formatInr(approvedQuote.agreedPrice)}</div>
@@ -791,7 +829,13 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                         </div>
                         <div className="flex items-center gap-1.5 bg-white border border-slate-200 rounded-lg px-2 py-1.5">
                           <HardDrive className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                          <span>{isCustomPlan ? (approvedQuote ? `${(approvedQuote.maxStorageMb / 1024).toFixed(0)} GB` : 'Custom Storage') : `${((plan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`}</span>
+                          <span>
+                            {isCustomPlan
+                              ? (approvedQuote ? `${(approvedQuote.maxStorageMb / 1024).toFixed(0)} GB` : 'Custom Storage')
+                              : (plan.maxStorageMb || 2048) >= 1024
+                                ? `${((plan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`
+                                : `${plan.maxStorageMb} MB`}
+                          </span>
                         </div>
                         <div className="bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-center">
                           <span className="text-slate-900 font-bold">
@@ -861,18 +905,24 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                           e.stopPropagation();
                           void handleSelectPackage(
                             plan,
-                            isCustomPlan ? 'custom' : billingCycleChoice,
+                            isTrialPlan ? 'trial' : isCustomPlan ? 'custom' : billingCycleChoice,
                             approvedQuote?.id
                           );
                         }}
-                        className="w-full mt-5 py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-amber-500 hover:text-slate-950 text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        className={`w-full mt-5 py-2.5 px-4 rounded-xl text-white text-xs font-bold transition-colors flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
+                          isTrialPlan
+                            ? 'bg-[#12766F] hover:bg-[#0E5E58]'
+                            : 'bg-[#0C1931] hover:bg-[#EE6927]'
+                        }`}
                       >
                         <span>
-                          {isCustomPlan
-                            ? 'Accept Approved Quote & Continue'
-                            : matchesSavedOrder
-                              ? `Keep ${plan.name} (${durationLabel})`
-                              : `Select ${plan.name} (${durationLabel})`}
+                          {isTrialPlan
+                            ? `Select Free Trial (${FREE_TRIAL_DAYS} Days)`
+                            : isCustomPlan
+                              ? 'Accept Approved Quote & Continue'
+                              : matchesSavedOrder
+                                ? `Keep ${plan.name} (${durationLabel})`
+                                : `Select ${plan.name} (${durationLabel})`}
                         </span>
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
@@ -955,10 +1005,14 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                   <span className="font-semibold text-slate-900 text-right">
                     {context.selectedPlan.isCustom && context.approvedCustomQuote
                       ? `${context.approvedCustomQuote.maxUsers} users • ${(context.approvedCustomQuote.maxStorageMb / 1024).toFixed(0)} GB • ${(context.approvedCustomQuote.maxActiveProjects ?? 5000).toLocaleString('en-IN')} active projects • ${(context.approvedCustomQuote.maxLeads ?? 100000).toLocaleString('en-IN')} leads`
-                      : `${context.selectedPlan.maxUsers} users • ${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB • ${(context.selectedPlan.maxActiveProjects ?? 25).toLocaleString('en-IN')} active projects • ${(context.selectedPlan.maxLeads ?? 500).toLocaleString('en-IN')} leads`}
+                      : `${context.selectedPlan.maxUsers} users • ${
+                          (context.selectedPlan.maxStorageMb || 2048) >= 1024
+                            ? `${((context.selectedPlan.maxStorageMb || 2048) / 1024).toFixed(0)} GB`
+                            : `${context.selectedPlan.maxStorageMb} MB`
+                        } • ${(context.selectedPlan.maxActiveProjects ?? 25).toLocaleString('en-IN')} active projects • ${(context.selectedPlan.maxLeads ?? 500).toLocaleString('en-IN')} leads`}
                   </span>
                 </div>
-                {!context.selectedPlan.isCustom && context.paymentSummary.unitPrice ? (
+                {!context.selectedPlan.isCustom && !isFreeTrialPlan(context.selectedPlan) && context.paymentSummary.unitPrice ? (
                   <div className="border-t border-slate-200 pt-2 mt-2 flex justify-between">
                     <span className="text-slate-600">Unit Rate</span>
                     <span className="font-semibold">
@@ -1009,7 +1063,7 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
                     <CreditCard className="w-4 h-4" />
                     <span>
                       {context.paymentSummary.totalAmount === 0
-                        ? 'Submit Free Trial for Approval'
+                        ? `Submit ${FREE_TRIAL_DAYS}-Day Free Trial for Approval`
                         : st === 'PAYMENT_FAILED'
                           ? `Retry Secure Payment (${formatInr(context.paymentSummary.totalAmount)})`
                           : `Pay Securely (${formatInr(context.paymentSummary.totalAmount)})`}
@@ -1072,8 +1126,10 @@ export const OnboardingPortalPage: React.FC<OnboardingPortalPageProps> = ({ main
             </span>
             <h2 className="text-2xl font-black text-slate-900">Thank You! Your Application Is Under Review</h2>
             <p className="text-xs text-slate-600 leading-relaxed">
-              Your subscription payment has been verified securely. Our platform administrator is reviewing your registration details.
-              ERP workspace access will remain locked until approved, and you will receive an email notification once activated.
+              {String(context.latestOrder?.provider || '').toUpperCase() === 'FREE_TRIAL' ||
+              String(context.latestOrder?.billingCycle || '').toUpperCase() === 'TRIAL'
+                ? `Your ${FREE_TRIAL_DAYS}-day free trial request has been submitted securely. Our platform administrator is reviewing your registration details. Your ${FREE_TRIAL_DAYS}-day evaluation window will begin once approved.`
+                : 'Your subscription payment has been verified securely. Our platform administrator is reviewing your registration details. ERP workspace access will remain locked until approved, and you will receive an email notification once activated.'}
             </p>
             <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-left text-xs space-y-1.5">
               <div className="flex justify-between"><span className="text-slate-500">Organization</span><strong className="text-slate-900">{org.companyName}</strong></div>
