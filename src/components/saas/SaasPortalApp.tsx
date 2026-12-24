@@ -67,6 +67,14 @@ import {
   SUBSCRIPTION_MIGRATION_POLICY
 } from '../../../shared/pricingCatalog';
 import { SaasInvoiceModal } from './SaasInvoiceModal';
+import { ModuleAccessConfig } from './ModuleAccessConfig';
+import {
+  buildDynamicErpMenuCatalog,
+  deriveDefaultMenuKeysFromModules,
+  deriveEnabledModulesFromMenuKeys,
+  ErpMenuCategoryDef,
+  getAllMenuPermissionKeys
+} from '../../../shared/erpMenuCatalog';
 
 interface SaasPortalAppProps {
   owner: SaasOwner;
@@ -148,6 +156,8 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [dashboard, setDashboard] = useState<SaasDashboardSummary | null>(null);
   const [tenants, setTenants] = useState<TenantRecord[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [availableModules, setAvailableModules] = useState<string[]>(ALL_MODULES);
+  const [menuCatalog, setMenuCatalog] = useState<ErpMenuCategoryDef[]>(() => buildDynamicErpMenuCatalog(ALL_MODULES));
   const [customQuotes, setCustomQuotes] = useState<CustomQuoteRecord[]>([]);
   const [invoices, setInvoices] = useState<SaasInvoice[]>([]);
   const [payments, setPayments] = useState<SaasPayment[]>([]);
@@ -209,6 +219,14 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       setDashboard(dashRes.data);
       setTenants(tenantsList);
       setPlans(plansRes.plans);
+      if (Array.isArray(plansRes.availableModules) && plansRes.availableModules.length > 0) {
+        setAvailableModules(plansRes.availableModules);
+      }
+      if (Array.isArray(plansRes.menuCatalog) && plansRes.menuCatalog.length > 0) {
+        setMenuCatalog(plansRes.menuCatalog as ErpMenuCategoryDef[]);
+      } else {
+        setMenuCatalog(buildDynamicErpMenuCatalog(plansRes.availableModules || ALL_MODULES));
+      }
       setInvoices(invList);
       setPayments(pmtList);
       setNotifications(notifList);
@@ -1224,6 +1242,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                           maxBranches: 2,
                           gracePeriodDays: 10,
                           enabledModules: [...ALL_MODULES],
+                          enabledMenuPermissions: getAllMenuPermissionKeys(availableModules),
                           restrictions: [],
                           isActive: true,
                           isCustom: true
@@ -1340,7 +1359,11 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
 
                           <div>
                             <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">
-                              Enabled Modules ({plan.enabledModules.length})
+                              Enabled Access ({plan.enabledModules.length} Modules ·{' '}
+                              {Array.isArray(plan.enabledMenuPermissions)
+                                ? plan.enabledMenuPermissions.length
+                                : deriveDefaultMenuKeysFromModules(plan.enabledModules, availableModules).length}{' '}
+                              Submenus)
                             </p>
                             <div className="flex flex-wrap gap-1">
                               {plan.enabledModules.map((mod) => (
@@ -1892,6 +1915,8 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       {planModalData && (
         <PlanEditorModal
           initialPlan={planModalData}
+          menuCatalog={menuCatalog}
+          availableModules={availableModules}
           onClose={() => setPlanModalData(null)}
           onSaved={async () => {
             setPlanModalData(null);
@@ -3242,10 +3267,12 @@ const ManageSubscriptionModal: React.FC<{
 
 const PlanEditorModal: React.FC<{
   initialPlan: Partial<SubscriptionPlan>;
+  menuCatalog: readonly ErpMenuCategoryDef[];
+  availableModules: string[];
   onClose: () => void;
   onSaved: () => void;
   onError: (msg: string) => void;
-}> = ({ initialPlan, onClose, onSaved, onError }) => {
+}> = ({ initialPlan, menuCatalog, availableModules, onClose, onSaved, onError }) => {
   const [name, setName] = useState(initialPlan.name || '');
   const [code, setCode] = useState(initialPlan.code || '');
   const [description, setDescription] = useState(initialPlan.description || '');
@@ -3269,18 +3296,31 @@ const PlanEditorModal: React.FC<{
     Array.isArray(initialPlan.restrictions) ? initialPlan.restrictions.join('\n') : ''
   );
   const [gracePeriodDays, setGracePeriodDays] = useState(String(initialPlan.gracePeriodDays ?? 7));
-  const [enabledModules, setEnabledModules] = useState<string[]>(initialPlan.enabledModules || [...ALL_MODULES]);
+  const [enabledMenuPermissions, setEnabledMenuPermissions] = useState<string[]>(() => {
+    if (Array.isArray(initialPlan.enabledMenuPermissions)) {
+      return initialPlan.enabledMenuPermissions;
+    }
+    return deriveDefaultMenuKeysFromModules(
+      initialPlan.enabledModules || [...ALL_MODULES],
+      availableModules
+    );
+  });
   const [saving, setSaving] = useState(false);
 
   const isCustomPlan = billingCycle === 'CUSTOM';
   const computedSaving = !isCustomPlan ? computeAnnualSaving(Number(monthlyPrice || 0), Number(yearlyPrice || 0)) : 0;
 
-  const toggleModule = (mod: string) => {
-    setEnabledModules((prev) => (prev.includes(mod) ? prev.filter((m) => m !== mod) : [...prev, mod]));
-  };
+  const derivedModules = useMemo(
+    () => deriveEnabledModulesFromMenuKeys(enabledMenuPermissions, availableModules),
+    [enabledMenuPermissions, availableModules]
+  );
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (enabledMenuPermissions.length === 0) {
+      onError('Select at least one ERP submenu before saving this package.');
+      return;
+    }
     setSaving(true);
     try {
       const mVal = !isCustomPlan && monthlyPrice ? Number(monthlyPrice) : null;
@@ -3303,7 +3343,8 @@ const PlanEditorModal: React.FC<{
         maxLeads: Number(maxLeads || 500),
         maxBranches: maxBranches ? Number(maxBranches) : null,
         gracePeriodDays: Number(gracePeriodDays ?? 7),
-        enabledModules,
+        enabledModules: derivedModules,
+        enabledMenuPermissions,
         restrictions: restrictionsText.split('\n').map((s) => s.trim()).filter(Boolean),
         isCustom: isCustomPlan,
         requiresQuote: isCustomPlan
@@ -3318,9 +3359,9 @@ const PlanEditorModal: React.FC<{
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs overflow-y-auto">
-      <form onSubmit={handleSubmit} className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl space-y-4 text-xs my-6">
-        <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-          <h3 className="text-base font-black text-slate-900">
+      <form onSubmit={handleSubmit} className="bg-white rounded-3xl max-w-4xl w-full max-h-[92vh] overflow-y-auto p-6 shadow-2xl space-y-5 text-xs my-6">
+        <div className="flex items-center justify-between border-b border-slate-100 pb-3 sticky top-0 bg-white z-10">
+          <h3 className="text-base font-black text-[#0C1931]">
             {initialPlan.id ? `Edit Plan: ${initialPlan.name}` : 'Create Subscription Plan'}
           </h3>
           <button type="button" onClick={onClose} className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer">
@@ -3500,38 +3541,20 @@ const PlanEditorModal: React.FC<{
           />
         </div>
 
-        <div>
-          <p className="font-bold text-slate-700 mb-2">Enabled ERP Modules ({enabledModules.length} selected)</p>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto bg-slate-50 p-3 rounded-2xl border border-slate-200">
-            {ALL_MODULES.map((mod) => {
-              const checked = enabledModules.includes(mod);
-              return (
-                <button
-                  key={mod}
-                  type="button"
-                  onClick={() => toggleModule(mod)}
-                  className={`flex items-center justify-between px-3 py-2 rounded-xl border text-left font-semibold cursor-pointer ${
-                    checked
-                      ? 'bg-amber-50 border-amber-300 text-amber-900'
-                      : 'bg-white border-slate-200 text-slate-500'
-                  }`}
-                >
-                  <span>{MODULE_LABELS[mod]}</span>
-                  {checked && <Check className="w-3.5 h-3.5 text-amber-600" />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <ModuleAccessConfig
+          catalog={menuCatalog}
+          selectedKeys={enabledMenuPermissions}
+          onChange={setEnabledMenuPermissions}
+        />
 
-        <div className="flex justify-end gap-2 pt-2">
+        <div className="flex justify-end gap-2 pt-2 sticky bottom-0 bg-white border-t border-slate-100 pb-1">
           <button type="button" onClick={onClose} className="px-4 py-2 rounded-xl bg-slate-100 font-bold cursor-pointer">
             Cancel
           </button>
           <button
             type="submit"
-            disabled={saving}
-            className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-bold cursor-pointer"
+            disabled={saving || enabledMenuPermissions.length === 0}
+            className="px-5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-bold cursor-pointer"
           >
             {saving ? 'Saving...' : 'Save Plan'}
           </button>

@@ -273,6 +273,38 @@ export function requireModuleAccess(moduleKey: string | string[]) {
   };
 }
 
+export function requireSubmenuAccess(submenuKeys: string | string[]) {
+  return (req: RequestWithTenant, res: Response, next: NextFunction): void => {
+    const sub = req.portalContext?.subscription;
+    if (!sub || !sub.accessAllowed) {
+      res.status(403).json({
+        success: false,
+        code: sub?.blockCode || 'SUBSCRIPTION_INACTIVE',
+        message: sub?.blockMessage || 'Subscription inactive.'
+      });
+      return;
+    }
+    const menuPerms = sub.limits?.enabledMenuPermissions;
+    if (!Array.isArray(menuPerms)) {
+      next();
+      return;
+    }
+    const allowedSet = new Set(menuPerms.map((k) => String(k || '').trim().toLowerCase()));
+    const requiredList = Array.isArray(submenuKeys) ? submenuKeys : [submenuKeys];
+    const allowed = requiredList.some((key) => allowedSet.has(String(key || '').trim().toLowerCase()));
+    if (!allowed) {
+      res.status(403).json({
+        success: false,
+        code: 'SUBMENU_NOT_IN_PLAN',
+        submenu: requiredList.length === 1 ? requiredList[0] : requiredList,
+        message: `This feature is not enabled in your active "${sub.planName}" subscription package.`
+      });
+      return;
+    }
+    next();
+  };
+}
+
 export async function enforceTenantUserLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
   try {
     const ctx = req.portalContext;

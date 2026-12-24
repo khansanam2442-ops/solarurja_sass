@@ -3803,10 +3803,14 @@ class ApiClient {
     return { data: json.data, availableModules: json.availableModules || [] };
   }
 
-  async getSaasPlans(): Promise<{ plans: SubscriptionPlan[]; availableModules: string[] }> {
+  async getSaasPlans(): Promise<{ plans: SubscriptionPlan[]; availableModules: string[]; menuCatalog?: any[] }> {
     const res = await this.saasRequest('/plans');
     const json = await this.parseJsonStrict(res, 'Failed to load plans');
-    return { plans: json.data || [], availableModules: json.availableModules || [] };
+    return {
+      plans: json.data || [],
+      availableModules: json.availableModules || [],
+      menuCatalog: Array.isArray(json.menuCatalog) ? json.menuCatalog : []
+    };
   }
 
   async saveSaasPlan(plan: Partial<SubscriptionPlan>): Promise<SubscriptionPlan> {

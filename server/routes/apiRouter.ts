@@ -49,7 +49,8 @@ import {
   extractTenantToken,
   extractTenantTokens,
   RequestWithTenant,
-  requireModuleAccess
+  requireModuleAccess,
+  requireSubmenuAccess
 } from '../middleware/tenantContext';
 import {
   filterBootstrapDataByPlan,
@@ -57,6 +58,7 @@ import {
   resolvePlanModuleForApiPath,
   resolvePlanModuleForCollection
 } from '../../shared/moduleEntitlements';
+import { resolveSubmenuKeysForApiPath } from '../../shared/erpMenuCatalog';
 
 export const apiRouter = Router();
 
@@ -679,8 +681,19 @@ apiRouter.use((req: RequestWithTenant, res: Response, next: () => void) => {
   }
 
   const requiredModule = resolveModuleForApiPath(req.path, req.method);
+  const requiredSubmenus = resolveSubmenuKeysForApiPath(req.path, req.method);
   if (requiredModule) {
-    requireModuleAccess(requiredModule)(req, res, next);
+    requireModuleAccess(requiredModule)(req, res, () => {
+      if (requiredSubmenus && requiredSubmenus.length > 0) {
+        requireSubmenuAccess(requiredSubmenus)(req, res, next);
+        return;
+      }
+      next();
+    });
+    return;
+  }
+  if (requiredSubmenus && requiredSubmenus.length > 0) {
+    requireSubmenuAccess(requiredSubmenus)(req, res, next);
     return;
   }
   next();

@@ -59,6 +59,11 @@ import {
   SUBSCRIPTION_MIGRATION_POLICY,
   validateDurationCount
 } from '../../shared/pricingCatalog';
+import {
+  deriveDefaultMenuKeysFromModules,
+  deriveEnabledModulesFromMenuKeys,
+  normalizeMenuPermissions
+} from '../../shared/erpMenuCatalog';
 
 export const ALL_ERP_MODULES = [
   'dashboard',
@@ -117,6 +122,7 @@ export interface SubscriptionPlanRecord {
   maxBranches: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
+  enabledMenuPermissions: string[];
   features: string[];
   restrictions: string[];
   isActive: boolean;
@@ -169,6 +175,7 @@ export interface TenantRecord {
   leadLimitOverride?: number | null;
   branchLimitOverride?: number | null;
   enabledModulesOverride?: string[] | null;
+  enabledMenuPermissionsOverride?: string[] | null;
   storageUsedBytes: number;
   lastActivityAt?: string | null;
   expiryNotifiedAt?: string | null;
@@ -225,6 +232,7 @@ export interface EffectiveSubscriptionInfo {
     maxBranches: number | null;
     branchesSupported: boolean;
     enabledModules: string[];
+    enabledMenuPermissions: string[];
   };
 }
 
@@ -376,6 +384,16 @@ class SaasService {
       maxBranches: row.max_branches !== null && row.max_branches !== undefined ? Number(row.max_branches) : null,
       gracePeriodDays: Number(row.grace_period_days ?? 7),
       enabledModules: safeJsonArray(row.enabled_modules_json, [...DEFAULT_PLAN_LIMITS.enabledModules]),
+      enabledMenuPermissions: row.enabled_menu_permissions_json
+        ? normalizeMenuPermissions(
+            safeJsonArray(row.enabled_menu_permissions_json),
+            safeJsonArray(row.enabled_modules_json, [...DEFAULT_PLAN_LIMITS.enabledModules]),
+            [...ALL_ERP_MODULES]
+          )
+        : deriveDefaultMenuKeysFromModules(
+            safeJsonArray(row.enabled_modules_json, [...DEFAULT_PLAN_LIMITS.enabledModules]),
+            [...ALL_ERP_MODULES]
+          ),
       features: safeJsonArray(row.features_json, []),
       restrictions: safeJsonArray(row.restrictions_json, []),
       isActive: row.is_active === 1 || row.is_active === true,
@@ -439,6 +457,13 @@ class SaasService {
       leadLimitOverride: row.lead_limit_override !== null && row.lead_limit_override !== undefined ? Number(row.lead_limit_override) : null,
       branchLimitOverride: row.branch_limit_override !== null && row.branch_limit_override !== undefined ? Number(row.branch_limit_override) : null,
       enabledModulesOverride: row.enabled_modules_override_json ? safeJsonArray(row.enabled_modules_override_json) : null,
+      enabledMenuPermissionsOverride: row.enabled_menu_permissions_override_json
+        ? normalizeMenuPermissions(
+            safeJsonArray(row.enabled_menu_permissions_override_json),
+            null,
+            [...ALL_ERP_MODULES]
+          )
+        : null,
       storageUsedBytes: Number(row.storage_used_bytes || 0),
       lastActivityAt: row.last_activity_at ? new Date(row.last_activity_at).toISOString() : null,
       expiryNotifiedAt: row.expiry_notified_at ? new Date(row.expiry_notified_at).toISOString() : null,
@@ -470,9 +495,19 @@ class SaasService {
     const maxBranches = rawBranchLimit !== null && Number.isFinite(rawBranchLimit) && rawBranchLimit > 0
       ? Math.floor(rawBranchLimit)
       : null;
-    const enabledModules = Array.isArray(tenant.enabledModulesOverride) && tenant.enabledModulesOverride.length > 0
+    const hasMenuOverride = Array.isArray(tenant.enabledMenuPermissionsOverride);
+    const hasPlanMenuPerms = Array.isArray((resolvedPlan as any)?.enabledMenuPermissions);
+    const rawEnabledModules = Array.isArray(tenant.enabledModulesOverride) && tenant.enabledModulesOverride.length > 0
       ? tenant.enabledModulesOverride
       : (resolvedPlan?.enabledModules || [...DEFAULT_PLAN_LIMITS.enabledModules]);
+    const enabledMenuPermissions = hasMenuOverride
+      ? normalizeMenuPermissions(tenant.enabledMenuPermissionsOverride, null, [...ALL_ERP_MODULES])
+      : hasPlanMenuPerms
+        ? normalizeMenuPermissions((resolvedPlan as any).enabledMenuPermissions, rawEnabledModules, [...ALL_ERP_MODULES])
+        : deriveDefaultMenuKeysFromModules(rawEnabledModules, [...ALL_ERP_MODULES]);
+    const enabledModules = hasMenuOverride || hasPlanMenuPerms
+      ? deriveEnabledModulesFromMenuKeys(enabledMenuPermissions, [...ALL_ERP_MODULES])
+      : rawEnabledModules;
     const restrictions = Array.isArray((resolvedPlan as any)?.restrictions) ? [...(resolvedPlan as any).restrictions] : [];
 
     const gracePeriodDays = Math.max(0, Number(tenant.gracePeriodDays ?? resolvedPlan?.gracePeriodDays ?? 7));
@@ -615,7 +650,8 @@ class SaasService {
         maxLeads,
         maxBranches,
         branchesSupported: false,
-        enabledModules
+        enabledModules,
+        enabledMenuPermissions
       }
     };
   }
@@ -1272,9 +1308,16 @@ class SaasService {
     const gracePeriodDays = Math.max(0, Number(input.gracePeriodDays ?? 7));
     const sortOrder = Number.isFinite(Number(input.sortOrder)) ? Number(input.sortOrder) : (isCustom ? 5 : 50);
     const targetCustomer = String(input.targetCustomer || '').trim().slice(0, 191);
-    const enabledModules = Array.isArray(input.enabledModules) && input.enabledModules.length > 0
+    const hasExplicitMenuPerms = Array.isArray(input.enabledMenuPermissions);
+    const fallbackModules = Array.isArray(input.enabledModules) && input.enabledModules.length > 0
       ? input.enabledModules.filter((m) => (ALL_ERP_MODULES as readonly string[]).includes(m))
       : [...DEFAULT_PLAN_LIMITS.enabledModules];
+    const enabledMenuPermissions = hasExplicitMenuPerms
+      ? normalizeMenuPermissions(input.enabledMenuPermissions, null, [...ALL_ERP_MODULES])
+      : deriveDefaultMenuKeysFromModules(fallbackModules, [...ALL_ERP_MODULES]);
+    const enabledModules = hasExplicitMenuPerms
+      ? deriveEnabledModulesFromMenuKeys(enabledMenuPermissions, [...ALL_ERP_MODULES])
+      : fallbackModules;
     const features = Array.isArray(input.features) ? input.features.map(String) : [];
     const restrictions = Array.isArray(input.restrictions) ? input.restrictions.map(String) : [];
     const isActive = input.isActive !== undefined ? Boolean(input.isActive) : true;
@@ -1288,8 +1331,8 @@ class SaasService {
        (\`id\`, \`code\`, \`name\`, \`description\`, \`target_customer\`, \`billing_cycle\`, \`duration_days\`, \`price\`,
         \`monthly_price\`, \`yearly_price\`, \`annual_saving\`, \`sort_order\`, \`pricing_version\`, \`currency\`,
         \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`, \`max_leads\`, \`max_branches\`,
-        \`grace_period_days\`, \`enabled_modules_json\`, \`features_json\`, \`restrictions_json\`, \`is_active\`, \`is_custom\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        \`grace_period_days\`, \`enabled_modules_json\`, \`enabled_menu_permissions_json\`, \`features_json\`, \`restrictions_json\`, \`is_active\`, \`is_custom\`)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          \`code\` = VALUES(\`code\`),
          \`name\` = VALUES(\`name\`),
@@ -1310,6 +1353,7 @@ class SaasService {
          \`max_branches\` = VALUES(\`max_branches\`),
          \`grace_period_days\` = VALUES(\`grace_period_days\`),
          \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
+         \`enabled_menu_permissions_json\` = VALUES(\`enabled_menu_permissions_json\`),
          \`features_json\` = VALUES(\`features_json\`),
          \`restrictions_json\` = VALUES(\`restrictions_json\`),
          \`is_active\` = VALUES(\`is_active\`),
@@ -1318,7 +1362,7 @@ class SaasService {
         id, code, name, String(input.description || ''), targetCustomer, billingCycle, durationDays, price,
         monthlyPrice, yearlyPrice, annualSaving, sortOrder, input.pricingVersion || OFFICIAL_PRICING_VERSION,
         String(input.currency || 'INR'), maxUsers, maxStorageMb, maxActiveProjects, maxLeads, maxBranches,
-        gracePeriodDays, JSON.stringify(enabledModules), JSON.stringify(features), JSON.stringify(restrictions),
+        gracePeriodDays, JSON.stringify(enabledModules), JSON.stringify(enabledMenuPermissions), JSON.stringify(features), JSON.stringify(restrictions),
         isActive ? 1 : 0, isCustom ? 1 : 0
       ]
     );
@@ -1616,6 +1660,7 @@ class SaasService {
       userLimitOverride?: number | null;
       storageLimitMbOverride?: number | null;
       enabledModulesOverride?: string[] | null;
+      enabledMenuPermissionsOverride?: string[] | null;
       gracePeriodDays?: number;
       markPaid?: boolean;
       paymentMode?: string;
@@ -1739,6 +1784,9 @@ class SaasService {
       enabledModulesOverride: Array.isArray(input.enabledModulesOverride) && input.enabledModulesOverride.length > 0
         ? input.enabledModulesOverride
         : null,
+      enabledMenuPermissionsOverride: Array.isArray(input.enabledMenuPermissionsOverride)
+        ? normalizeMenuPermissions(input.enabledMenuPermissionsOverride, null, [...ALL_ERP_MODULES])
+        : null,
       storageUsedBytes: 0,
       lastActivityAt: nowIso(),
       expiryNotifiedAt: null,
@@ -1794,6 +1842,7 @@ class SaasService {
       maxUsers: tenant.userLimitOverride ?? plan.maxUsers,
       maxStorageMb: tenant.storageLimitMbOverride ?? plan.maxStorageMb,
       enabledModules: tenant.enabledModulesOverride ?? plan.enabledModules,
+      enabledMenuPermissions: tenant.enabledMenuPermissionsOverride ?? plan.enabledMenuPermissions,
       status: 'ACTIVE',
       createdBy: actor?.email || 'saas-admin',
       notes: input.notes || 'Initial provisioning',
@@ -1846,13 +1895,14 @@ class SaasService {
 
       await conn.query(
         `INSERT INTO \`saas_tenant_subscriptions\`
-         (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
-         VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+         (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`enabled_menu_permissions_json\`, \`status\`, \`created_by\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
         [
           subId, tenantId, plan.id, plan.name, effectiveBillingCycle, totalAmount, plan.currency,
           toMysqlDatetime(subscriptionRow.startDate), toMysqlDatetime(subscriptionRow.endDate),
           gracePeriodDays, subscriptionRow.maxUsers, subscriptionRow.maxStorageMb,
-          JSON.stringify(subscriptionRow.enabledModules), subscriptionRow.createdBy, subscriptionRow.notes
+          JSON.stringify(subscriptionRow.enabledModules), JSON.stringify(subscriptionRow.enabledMenuPermissions),
+          subscriptionRow.createdBy, subscriptionRow.notes
         ]
       );
 
@@ -2117,6 +2167,11 @@ class SaasService {
       leadLimitOverride: updates.leadLimitOverride !== undefined ? updates.leadLimitOverride : existing.leadLimitOverride,
       branchLimitOverride: updates.branchLimitOverride !== undefined ? updates.branchLimitOverride : existing.branchLimitOverride,
       enabledModulesOverride: updates.enabledModulesOverride !== undefined ? updates.enabledModulesOverride : existing.enabledModulesOverride,
+      enabledMenuPermissionsOverride: updates.enabledMenuPermissionsOverride !== undefined
+        ? (Array.isArray(updates.enabledMenuPermissionsOverride)
+            ? normalizeMenuPermissions(updates.enabledMenuPermissionsOverride, null, [...ALL_ERP_MODULES])
+            : null)
+        : existing.enabledMenuPermissionsOverride,
       notes: updates.notes !== undefined ? updates.notes : existing.notes,
       updatedAt: nowIso()
     };
@@ -2126,7 +2181,7 @@ class SaasService {
        SET \`company_name\` = ?, \`subdomain\` = ?, \`custom_domain\` = ?, \`owner_name\` = ?, \`owner_email\` = ?, \`owner_phone\` = ?,
            \`address\` = ?, \`city\` = ?, \`state\` = ?, \`gst_number\` = ?, \`logo_url\` = ?, \`grace_period_days\` = ?,
            \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`active_project_limit_override\` = ?,
-           \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`notes\` = ?
+           \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?, \`notes\` = ?
        WHERE \`id\` = ?`,
       [
         updated.companyName, updated.subdomain, updated.customDomain, updated.ownerName, updated.ownerEmail, updated.ownerPhone,
@@ -2134,6 +2189,7 @@ class SaasService {
         updated.userLimitOverride, updated.storageLimitMbOverride, updated.activeProjectLimitOverride,
         updated.leadLimitOverride, updated.branchLimitOverride,
         updated.enabledModulesOverride ? JSON.stringify(updated.enabledModulesOverride) : null,
+        updated.enabledMenuPermissionsOverride ? JSON.stringify(updated.enabledMenuPermissionsOverride) : null,
         updated.notes, updated.id
       ]
     );
@@ -2251,6 +2307,7 @@ class SaasService {
       leadLimitOverride?: number | null;
       branchLimitOverride?: number | null;
       enabledModulesOverride?: string[] | null;
+      enabledMenuPermissionsOverride?: string[] | null;
       markPaid?: boolean;
       paymentMode?: string;
       transactionRef?: string;
@@ -2348,7 +2405,14 @@ class SaasService {
       activeProjectLimitOverride: params.activeProjectLimitOverride !== undefined ? params.activeProjectLimitOverride : tenant.activeProjectLimitOverride,
       leadLimitOverride: params.leadLimitOverride !== undefined ? params.leadLimitOverride : tenant.leadLimitOverride,
       branchLimitOverride: params.branchLimitOverride !== undefined ? params.branchLimitOverride : tenant.branchLimitOverride,
-      enabledModulesOverride: params.enabledModulesOverride !== undefined ? params.enabledModulesOverride : tenant.enabledModulesOverride,
+      enabledModulesOverride: params.enabledModulesOverride !== undefined
+        ? params.enabledModulesOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.enabledModulesOverride : null),
+      enabledMenuPermissionsOverride: params.enabledMenuPermissionsOverride !== undefined
+        ? (Array.isArray(params.enabledMenuPermissionsOverride)
+            ? normalizeMenuPermissions(params.enabledMenuPermissionsOverride, null, [...ALL_ERP_MODULES])
+            : null)
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.enabledMenuPermissionsOverride : null),
       updatedAt: nowIso()
     };
 
@@ -2391,6 +2455,7 @@ class SaasService {
       maxUsers: updatedTenant.userLimitOverride ?? plan.maxUsers,
       maxStorageMb: updatedTenant.storageLimitMbOverride ?? plan.maxStorageMb,
       enabledModules: updatedTenant.enabledModulesOverride ?? plan.enabledModules,
+      enabledMenuPermissions: updatedTenant.enabledMenuPermissionsOverride ?? plan.enabledMenuPermissions,
       status: 'ACTIVE',
       createdBy: actor?.email || 'saas-admin',
       notes: params.notes || `${actionType} applied (${effectiveBillingCycle})`,
@@ -2410,7 +2475,7 @@ class SaasService {
              \`pricing_version\` = ?, \`subscription_status\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?, \`grace_period_days\` = ?,
              \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`active_project_limit_override\` = ?,
-             \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?
+             \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?
          WHERE \`id\` = ?`,
         [
           updatedTenant.currentPlanId, updatedTenant.selectedPlanId,
@@ -2420,17 +2485,19 @@ class SaasService {
           updatedTenant.gracePeriodDays, updatedTenant.userLimitOverride, updatedTenant.storageLimitMbOverride,
           updatedTenant.activeProjectLimitOverride, updatedTenant.leadLimitOverride, updatedTenant.branchLimitOverride,
           updatedTenant.enabledModulesOverride ? JSON.stringify(updatedTenant.enabledModulesOverride) : null,
+          updatedTenant.enabledMenuPermissionsOverride ? JSON.stringify(updatedTenant.enabledMenuPermissionsOverride) : null,
           updatedTenant.id
         ]
       );
       await conn.query(
         `INSERT INTO \`saas_tenant_subscriptions\`
-         (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+         (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`, \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`, \`enabled_modules_json\`, \`enabled_menu_permissions_json\`, \`status\`, \`created_by\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
         [
           subId, tenant.id, plan.id, plan.name, effectiveBillingCycle, actionType, totalAmount, plan.currency,
           toMysqlDatetime(subRecord.startDate), toMysqlDatetime(subRecord.endDate), nextGrace,
           subRecord.maxUsers, subRecord.maxStorageMb, JSON.stringify(subRecord.enabledModules),
+          JSON.stringify(subRecord.enabledMenuPermissions),
           subRecord.createdBy, subRecord.notes
         ]
       );
@@ -5433,6 +5500,7 @@ class SaasService {
       let effectiveMaxBranches = plan.maxBranches;
       let effectiveGraceDays = isTrialApproval ? 0 : plan.gracePeriodDays;
       let effectiveModules = plan.enabledModules;
+      let effectiveMenuPermissions = plan.enabledMenuPermissions;
 
       if (verifiedOrder?.quote_id || tenant.selectedQuoteId) {
         const [qRows]: any = await conn.query(
@@ -5448,6 +5516,9 @@ class SaasService {
           effectiveMaxBranches = q.max_branches !== null && q.max_branches !== undefined ? Number(q.max_branches) : effectiveMaxBranches;
           effectiveGraceDays = Number(q.grace_period_days ?? effectiveGraceDays);
           effectiveModules = safeJsonArray(q.enabled_modules_json, effectiveModules);
+          effectiveMenuPermissions = q.enabled_menu_permissions_json
+            ? normalizeMenuPermissions(safeJsonArray(q.enabled_menu_permissions_json), effectiveModules, [...ALL_ERP_MODULES])
+            : deriveDefaultMenuKeysFromModules(effectiveModules, [...ALL_ERP_MODULES]);
         }
       }
 
@@ -5466,7 +5537,7 @@ class SaasService {
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?,
              \`grace_period_days\` = ?, \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?,
              \`active_project_limit_override\` = ?, \`lead_limit_override\` = ?, \`branch_limit_override\` = ?,
-             \`enabled_modules_override_json\` = ?, \`approved_by\` = ?, \`approved_at\` = NOW(),
+             \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?, \`approved_by\` = ?, \`approved_at\` = NOW(),
              \`suspension_reason\` = NULL, \`rejection_reason\` = NULL
          WHERE \`id\` = ?`,
         [
@@ -5484,7 +5555,8 @@ class SaasService {
           verifiedOrder?.quote_id ? effectiveMaxActiveProjects : tenant.activeProjectLimitOverride,
           verifiedOrder?.quote_id ? effectiveMaxLeads : tenant.leadLimitOverride,
           verifiedOrder?.quote_id ? effectiveMaxBranches : tenant.branchLimitOverride,
-          verifiedOrder?.quote_id ? JSON.stringify(effectiveModules) : (tenant.enabledModulesOverride ? JSON.stringify(tenant.enabledModulesOverride) : null),
+          verifiedOrder?.quote_id ? JSON.stringify(effectiveModules) : null,
+          verifiedOrder?.quote_id ? JSON.stringify(effectiveMenuPermissions) : null,
           actor.email,
           tenant.id
         ]
@@ -5495,12 +5567,13 @@ class SaasService {
         `INSERT INTO \`saas_tenant_subscriptions\`
          (\`id\`, \`tenant_id\`, \`plan_id\`, \`plan_name\`, \`billing_cycle\`, \`action_type\`, \`amount\`,
           \`currency\`, \`start_date\`, \`end_date\`, \`grace_period_days\`, \`max_users\`, \`max_storage_mb\`,
-          \`enabled_modules_json\`, \`status\`, \`created_by\`, \`notes\`)
-         VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
+          \`enabled_modules_json\`, \`enabled_menu_permissions_json\`, \`status\`, \`created_by\`, \`notes\`)
+         VALUES (?, ?, ?, ?, ?, 'NEW', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)`,
         [
           subId, tenant.id, plan.id, plan.name, paidBillingCycle, verifiedAmount, plan.currency,
           toMysqlDatetime(startIso), toMysqlDatetime(endIso), effectiveGraceDays,
           effectiveMaxUsers, effectiveMaxStorageMb, JSON.stringify(effectiveModules),
+          JSON.stringify(effectiveMenuPermissions),
           actor.email,
           verifiedOrder?.quote_id
             ? `Approved after verified Custom Enterprise quote payment (${verifiedOrder.order_ref})`

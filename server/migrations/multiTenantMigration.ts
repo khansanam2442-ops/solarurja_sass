@@ -105,7 +105,8 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' },
   { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
   { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
-  { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' }
+  { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' },
+  { name: 'enabled_menu_permissions_override_json', definition: 'LONGTEXT DEFAULT NULL' }
 ];
 
 export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> = [
@@ -118,7 +119,8 @@ export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> =
   { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 25' },
   { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 500' },
   { name: 'max_branches', definition: 'INT DEFAULT NULL' },
-  { name: 'restrictions_json', definition: 'JSON DEFAULT NULL' }
+  { name: 'restrictions_json', definition: 'JSON DEFAULT NULL' },
+  { name: 'enabled_menu_permissions_json', definition: 'LONGTEXT DEFAULT NULL' }
 ];
 
 export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
@@ -131,7 +133,8 @@ export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: stri
 export const CUSTOM_QUOTE_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
   { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 5000' },
   { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 100000' },
-  { name: 'max_branches', definition: 'INT DEFAULT NULL' }
+  { name: 'max_branches', definition: 'INT DEFAULT NULL' },
+  { name: 'enabled_menu_permissions_json', definition: 'LONGTEXT DEFAULT NULL' }
 ];
 
 /**
@@ -165,7 +168,11 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
   await ensureCols('saas_tenants', [
     { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
     { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
-    { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' }
+    { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' },
+    { name: 'enabled_menu_permissions_override_json', definition: 'LONGTEXT DEFAULT NULL' }
+  ]);
+  await ensureCols('saas_tenant_subscriptions', [
+    { name: 'enabled_menu_permissions_json', definition: 'LONGTEXT DEFAULT NULL' }
   ]);
   await ensureCols('saas_custom_quotes', CUSTOM_QUOTE_EXTRA_COLUMNS);
 
@@ -199,7 +206,7 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
            \`max_leads\` = VALUES(\`max_leads\`),
            \`max_branches\` = VALUES(\`max_branches\`),
            \`grace_period_days\` = VALUES(\`grace_period_days\`),
-           \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
+           \`enabled_modules_json\` = IF(\`enabled_menu_permissions_json\` IS NOT NULL, \`enabled_modules_json\`, VALUES(\`enabled_modules_json\`)),
            \`features_json\` = VALUES(\`features_json\`),
            \`restrictions_json\` = VALUES(\`restrictions_json\`),
            \`is_active\` = 1,

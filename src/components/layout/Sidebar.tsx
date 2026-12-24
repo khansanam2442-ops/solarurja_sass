@@ -53,6 +53,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
     isFieldStaff,
     canAccessModule,
     hasPlanModuleAccess,
+    hasPlanSubmenuAccess,
     hasPermission,
     currentRole,
     tenantSubscription,
@@ -66,7 +67,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
     isAdmin,
     isCustomer,
     hasPermission
-  });
+  }).filter((r) => hasPlanSubmenuAccess(`reports.${r.id}`));
 
   const [crmOpen, setCrmOpen] = useState(true);
   const [salesPurchaseOpen, setSalesPurchaseOpen] = useState(true);
@@ -497,7 +498,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                   { id: 'reports', label: 'Financial Statements', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.reports') || hasPermission('finance.audit') },
                   { id: 'settings', label: 'Accounting Settings', show: isAdmin || currentRole === 'Accountant' || hasPermission('finance.settings') }
                 ];
-                const financeItems = allFinanceItems.filter(item => item.show);
+                const financeItems = allFinanceItems.filter(
+                  (item) => item.show && hasPlanSubmenuAccess(`finance.${item.id}`)
+                );
                 if (financeItems.length === 0) return null;
                 return (
                   <div className="space-y-1">
@@ -546,35 +549,51 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
               })()}
 
               {/* HRMS */}
-              {canAccessModule('hrms') && (
-                <div className="space-y-1">
-                  <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
-                    Human Resources
+              {canAccessModule('hrms') && (() => {
+                const canHrmsEmployees = hasPlanSubmenuAccess('hrms.employees') && (hasPermission('hrms.view') || hasPermission('hrms.manage'));
+                const canHrmsAttendance = hasPlanSubmenuAccess('hrms.attendance');
+                const canHrmsPayroll = hasPlanSubmenuAccess('hrms.payroll') && (hasPermission('hrms.payroll') || hasPermission('hrms.manage'));
+                const canHrmsLeaves = hasPlanSubmenuAccess('hrms.leaves');
+                const showTeamGroup = hasPlanSubmenuAccess(['hrms.employees', 'hrms.attendance', 'hrms.payroll', 'hrms.leaves']) && (canHrmsEmployees || canHrmsAttendance || canHrmsPayroll || canHrmsLeaves);
+                const showExpenses = hasPlanSubmenuAccess('hrms.expenses');
+                if (!showTeamGroup && !showExpenses) return null;
+                const firstTeamTab: 'EMPLOYEES' | 'ATTENDANCE' | 'PAYROLL' | 'LEAVES' =
+                  (canHrmsEmployees && 'EMPLOYEES') ||
+                  (canHrmsAttendance && 'ATTENDANCE') ||
+                  (canHrmsPayroll && 'PAYROLL') ||
+                  'LEAVES';
+                return (
+                  <div className="space-y-1">
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-400 uppercase tracking-wider">
+                      Human Resources
+                    </div>
+                    {showTeamGroup && (
+                      <button
+                        onClick={() => {
+                          openHrmsTab(firstTeamTab);
+                          onCloseMobile();
+                        }}
+                        className={navItemClass(activeView === 'hrms' && activeHrmsTab !== 'EXPENSES')}
+                      >
+                        <UserSquare2 className="w-4 h-4" />
+                        <span>Team, Attendance & GPS</span>
+                      </button>
+                    )}
+                    {showExpenses && (
+                      <button
+                        onClick={() => {
+                          openHrmsTab('EXPENSES');
+                          onCloseMobile();
+                        }}
+                        className={navItemClass(activeView === 'hrms' && activeHrmsTab === 'EXPENSES')}
+                      >
+                        <Receipt className="w-4 h-4" />
+                        <span>My Expense Claims</span>
+                      </button>
+                    )}
                   </div>
-                  <button
-                    onClick={() => {
-                      openHrmsTab(
-                        hasPermission('hrms.view') || hasPermission('hrms.manage') ? 'EMPLOYEES' : 'ATTENDANCE'
-                      );
-                      onCloseMobile();
-                    }}
-                    className={navItemClass(activeView === 'hrms' && activeHrmsTab !== 'EXPENSES')}
-                  >
-                    <UserSquare2 className="w-4 h-4" />
-                    <span>Team, Attendance & GPS</span>
-                  </button>
-                  <button
-                    onClick={() => {
-                      openHrmsTab('EXPENSES');
-                      onCloseMobile();
-                    }}
-                    className={navItemClass(activeView === 'hrms' && activeHrmsTab === 'EXPENSES')}
-                  >
-                    <Receipt className="w-4 h-4" />
-                    <span>My Expense Claims</span>
-                  </button>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Service & AMC */}
               {canAccessModule('service') && (
@@ -587,7 +606,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                     className={navItemClass(activeView === 'service')}
                   >
                     <Wrench className="w-4 h-4" />
-                    <span>{hasPlanModuleAccess('amc') ? 'Service & AMC Tickets' : 'Service Tickets'}</span>
+                    <span>{hasPlanModuleAccess('amc') && hasPlanSubmenuAccess('service.amc') ? 'Service & AMC Tickets' : 'Service Tickets'}</span>
                   </button>
                 </div>
               )}
@@ -661,7 +680,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onCloseMobile }) => {
                   { id: 'acl' as const, label: 'Role-Based Access Control', show: hasPermission('settings.acl_manage') },
                   { id: 'subscription' as const, label: 'Plan, Billing & Support', show: isAdmin },
                   { id: 'email' as const, label: 'Gmail Email Configuration', show: isAdmin }
-                ].filter(item => item.show);
+                ].filter((item) => item.show && hasPlanSubmenuAccess(`settings.${item.id}`));
                 if (settingsItems.length === 0) return null;
                 return (
                   <div className="space-y-1">

@@ -36,6 +36,7 @@ export interface SubscriptionPlan {
   maxBranches?: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
+  enabledMenuPermissions?: string[];
   features: string[];
   restrictions?: string[];
   isActive: boolean;
@@ -137,6 +138,7 @@ export interface EffectiveSubscriptionInfo {
     maxBranches?: number | null;
     branchesSupported?: boolean;
     enabledModules: string[];
+    enabledMenuPermissions?: string[];
   };
 }
 
@@ -393,6 +395,7 @@ export interface TenantRecord {
   leadLimitOverride?: number | null;
   branchLimitOverride?: number | null;
   enabledModulesOverride?: string[] | null;
+  enabledMenuPermissionsOverride?: string[] | null;
   storageUsedBytes: number;
   lastActivityAt?: string | null;
   expiryNotifiedAt?: string | null;

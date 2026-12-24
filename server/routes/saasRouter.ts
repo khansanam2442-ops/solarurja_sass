@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authRateLimiter, scrubClientErrorMessage } from '../middleware/security';
 import { authService } from '../services/authService';
 import { ALL_ERP_MODULES, saasService } from '../services/saasService';
+import { buildDynamicErpMenuCatalog } from '../../shared/erpMenuCatalog';
 import { extractSaasOwnerToken, extractSaasOwnerTokens, RequestWithTenant, requireSaasOwner } from '../middleware/tenantContext';
 
 export const saasRouter = Router();
@@ -240,7 +241,12 @@ saasRouter.post('/owners', async (req: RequestWithTenant, res: Response) => {
 saasRouter.get('/dashboard', async (_req: Request, res: Response) => {
   try {
     const summary = await saasService.getDashboardSummary();
-    res.json({ success: true, data: summary, availableModules: ALL_ERP_MODULES });
+    res.json({
+      success: true,
+      data: summary,
+      availableModules: ALL_ERP_MODULES,
+      menuCatalog: buildDynamicErpMenuCatalog([...ALL_ERP_MODULES])
+    });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to load SaaS Owner dashboard.');
   }
@@ -250,7 +256,12 @@ saasRouter.get('/dashboard', async (_req: Request, res: Response) => {
 saasRouter.get('/plans', async (_req: Request, res: Response) => {
   try {
     const plans = await saasService.listPlans();
-    res.json({ success: true, data: plans, availableModules: ALL_ERP_MODULES });
+    res.json({
+      success: true,
+      data: plans,
+      availableModules: ALL_ERP_MODULES,
+      menuCatalog: buildDynamicErpMenuCatalog([...ALL_ERP_MODULES])
+    });
   } catch (err: any) {
     sendSaasError(res, err, 'Failed to list subscription plans.');
   }

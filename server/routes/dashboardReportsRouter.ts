@@ -15,6 +15,7 @@ import {
   isSensitiveFinancialRole,
   normalizePlanTier
 } from '../../shared/reportCatalog';
+import { hasSubmenuEntitlement } from '../../shared/erpMenuCatalog';
 
 export const dashboardReportsRouter = Router();
 
@@ -259,11 +260,14 @@ function getSubscriptionContext(req: RequestWithTenant) {
   const enabledModules = Array.isArray(sub?.limits?.enabledModules)
     ? sub!.limits.enabledModules.map((m) => String(m || '').toLowerCase())
     : [];
+  const enabledMenuPermissions = Array.isArray(sub?.limits?.enabledMenuPermissions)
+    ? sub!.limits.enabledMenuPermissions.map((k) => String(k || '').toLowerCase())
+    : null;
   const planCode = sub?.planCode || null;
   const planName = sub?.planName || 'Subscription';
   const planTier = normalizePlanTier(planCode, enabledModules);
   const tenantId = req.portalContext?.tenantId || getCurrentTenantId() || DEFAULT_TENANT_ID;
-  return { sub, enabledModules, planCode, planName, planTier, tenantId };
+  return { sub, enabledModules, enabledMenuPermissions, planCode, planName, planTier, tenantId };
 }
 
 function makeFieldScopedChecker(user: any): boolean {
@@ -899,7 +903,7 @@ export function createDashboardReportsRouter(deps: DashboardReportsDeps): Router
         return res.status(403).json({ success: false, code: 'REPORTS_ACCESS_DENIED', message: 'Reports are not available for customer accounts.' });
       }
 
-      const { enabledModules, planCode, planName, planTier } = getSubscriptionContext(req);
+      const { sub, enabledModules, planCode, planName, planTier } = getSubscriptionContext(req);
       const isAdmin = isAdminActor(user);
       const role = String(user.role || '');
       const grantedPerms = await resolveActorPermissionSet(db, user);
@@ -912,13 +916,15 @@ export function createDashboardReportsRouter(deps: DashboardReportsDeps): Router
         isAdmin,
         isCustomer: false,
         hasPermission: hasPerm
-      });
+      }).filter((r) => hasSubmenuEntitlement(sub, `reports.${r.id}`));
 
-      const canExport = canExportReportsForContext({
-        enabledModules,
-        isAdmin,
-        hasPermission: hasPerm
-      });
+      const canExport =
+        hasSubmenuEntitlement(sub, 'data_export.reports_csv') &&
+        canExportReportsForContext({
+          enabledModules,
+          isAdmin,
+          hasPermission: hasPerm
+        });
 
       res.json({
         success: true,
@@ -958,20 +964,20 @@ export function createDashboardReportsRouter(deps: DashboardReportsDeps): Router
         return res.status(404).json({ success: false, code: 'REPORT_NOT_FOUND', message: `Report "${reportId}" does not exist.` });
       }
 
-      const { enabledModules, planCode, planName, planTier } = getSubscriptionContext(req);
+      const { sub, enabledModules, planCode, planName, planTier } = getSubscriptionContext(req);
       const isAdmin = isAdminActor(user);
       const role = String(user.role || '');
       const roleLower = normalizeRoleLower(user);
 
-      // 1. Plan & module entitlement gate (server authoritative)
-      if (!hasPlanEntitlementForReport({ report, enabledModules, planCode })) {
+      // 1. Plan & module/submenu entitlement gate (server authoritative)
+      if (!hasPlanEntitlementForReport({ report, enabledModules, planCode }) || !hasSubmenuEntitlement(sub, `reports.${report.id}`)) {
         return res.status(403).json({
           success: false,
           code: 'MODULE_NOT_IN_PLAN',
           reportId: report.id,
           requiredModules: report.requiredModules,
           minTier: report.minTier,
-          message: `The "${report.label}" requires the ${report.minTier} plan and active modules (${report.requiredModules.join(', ')}). Current plan: ${planName}.`
+          message: `The "${report.label}" is not enabled in your active "${planName}" subscription package.`
         });
       }
 
@@ -1000,12 +1006,12 @@ export function createDashboardReportsRouter(deps: DashboardReportsDeps): Router
       const wantCsv = String(req.query.export || req.query.format || '').trim().toLowerCase() === 'csv';
       const canExport = canExportReportsForContext({ enabledModules, isAdmin, hasPermission: hasPerm });
       if (wantCsv) {
-        if (!enabledModules.includes('data_export')) {
+        if (!enabledModules.includes('data_export') || !hasSubmenuEntitlement(sub, 'data_export.reports_csv')) {
           return res.status(403).json({
             success: false,
             code: 'MODULE_NOT_IN_PLAN',
             module: 'data_export',
-            message: `Report data export is only available on plans with the Data Export module (Enterprise). Current plan: ${planName}.`
+            message: `Report CSV export is not enabled in your active "${planName}" subscription package.`
           });
         }
         if (!canExport) {

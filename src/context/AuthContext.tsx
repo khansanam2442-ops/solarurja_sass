@@ -22,6 +22,10 @@ import {
   hasPlanEntitlement,
   resolvePlanModuleForFrontend
 } from '../../shared/moduleEntitlements';
+import {
+  hasSubmenuEntitlement,
+  resolveSubmenuKeysForFrontendModule
+} from '../../shared/erpMenuCatalog';
 
 export interface RoleDefinition {
   role: UserRole;
@@ -165,6 +169,7 @@ export interface AuthContextType {
   logoutSaasOwner: () => Promise<void>;
   refreshPortalContext: () => Promise<void>;
   hasPlanModuleAccess: (moduleName: string) => boolean;
+  hasPlanSubmenuAccess: (submenuKey: string | string[]) => boolean;
   login: (email: string, pass: string) => Promise<void>;
   register: (
     email: string,
@@ -723,6 +728,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.removeEventListener('focus', onFocus);
   }, [portalMode, currentUser?.id, portalContext?.subdomain]);
 
+  const hasPlanSubmenuAccess = (submenuKey: string | string[]): boolean => {
+    if (!tenantSubscription) {
+      return portalMode !== 'TENANT';
+    }
+    if (!tenantSubscription.accessAllowed) {
+      return false;
+    }
+    return hasSubmenuEntitlement(tenantSubscription, submenuKey);
+  };
+
   const hasPlanModuleAccess = (moduleName: string): boolean => {
     const norm = String(moduleName || '').trim().toLowerCase();
     // Fail closed inside tenant workspaces until subscription entitlements are loaded
@@ -733,14 +748,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return false;
     }
     const enabled = tenantSubscription.limits?.enabledModules || [];
+    const hasExplicitSubmenus = Array.isArray(tenantSubscription.limits?.enabledMenuPermissions);
     if (norm.startsWith('reports_')) {
-      const reportDef = getReportDefinition(norm.slice('reports_'.length));
+      const reportId = norm.slice('reports_'.length);
+      const reportDef = getReportDefinition(reportId);
       if (!reportDef) return false;
+      if (hasExplicitSubmenus) {
+        return hasSubmenuEntitlement(tenantSubscription, `reports.${reportId}`);
+      }
       return hasPlanEntitlementForReport({
         report: reportDef,
         enabledModules: enabled,
         planCode: tenantSubscription.planCode
       });
+    }
+    const submenuKeys = resolveSubmenuKeysForFrontendModule(norm);
+    if (hasExplicitSubmenus && submenuKeys && submenuKeys.length > 0) {
+      return hasSubmenuEntitlement(tenantSubscription, submenuKeys);
     }
     if (norm === 'my_project' || norm === 'my_documents' || norm === 'my_payments') {
       return hasPlanEntitlement(enabled, 'customer_portal');
@@ -958,7 +982,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             isAdmin,
             isCustomer,
             hasPermission
-          }).length > 0
+          }).filter((r) => hasPlanSubmenuAccess(`reports.${r.id}`)).length > 0
         );
       }
       case 'users':
@@ -994,6 +1018,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         logoutSaasOwner,
         refreshPortalContext,
         hasPlanModuleAccess,
+        hasPlanSubmenuAccess,
         login,
         register,
         logout,

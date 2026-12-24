@@ -96,21 +96,22 @@ const formatINR = (val: number | string | undefined | null): string => {
 
 export const HrmsView: React.FC = () => {
   const { showToast, openImportExportModal, triggerRefresh, refreshTrigger, activeHrmsTab, setActiveHrmsTab } = useApp();
-  const { currentUser, hasPermission, isAuthenticated, loading: authLoading } = useAuth();
+  const { currentUser, hasPermission, hasPlanSubmenuAccess, isAuthenticated, loading: authLoading } = useAuth();
 
   const roleUpper = String(currentUser?.role || '').trim().toUpperCase();
   const currentRoleLower = roleUpper.toLowerCase();
   const isCustomerUser = currentRoleLower === 'customer' || currentRoleLower === 'client';
   const canManageHr = hasPermission('hrms.manage');
-  const canViewDirectory = hasPermission('hrms.view') || canManageHr;
+  const canViewDirectory = (hasPermission('hrms.view') || canManageHr) && hasPlanSubmenuAccess('hrms.employees');
   const canViewAllAttendance = ['ADMIN', 'SUPER ADMIN', 'HR MANAGER'].includes(roleUpper) || canManageHr;
-  const canAccessPersonalAttendance = Boolean(currentUser && !isCustomerUser);
-  const canProcessPayroll = hasPermission('hrms.payroll');
+  const canAccessPersonalAttendance = Boolean(currentUser && !isCustomerUser) && hasPlanSubmenuAccess('hrms.attendance');
+  const canProcessPayroll = hasPermission('hrms.payroll') && hasPlanSubmenuAccess('hrms.payroll');
+  const canShowPayrollTab = (canProcessPayroll || (canManageHr && hasPlanSubmenuAccess('hrms.payroll')));
   const canDeleteHr = hasPermission('hrms.delete');
-  const canPunchAttendance = hasPermission('hrms.attendance_punch') || canManageHr;
-  const canApplyLeave = hasPermission('hrms.leave_apply') || canManageHr || !isCustomerUser;
-  const canReviewLeaves = hasPermission('hrms.leave_review') || canManageHr;
-  const canAccessExpenseClaims = Boolean(currentUser && !isCustomerUser);
+  const canPunchAttendance = (hasPermission('hrms.attendance_punch') || canManageHr) && hasPlanSubmenuAccess('hrms.attendance');
+  const canApplyLeave = (hasPermission('hrms.leave_apply') || canManageHr || !isCustomerUser) && hasPlanSubmenuAccess('hrms.leaves');
+  const canReviewLeaves = (hasPermission('hrms.leave_review') || canManageHr) && hasPlanSubmenuAccess('hrms.leaves');
+  const canAccessExpenseClaims = Boolean(currentUser && !isCustomerUser) && hasPlanSubmenuAccess('hrms.expenses');
   const canReviewExpenseClaims =
     ['ADMIN', 'SUPER ADMIN', 'HR MANAGER', 'ACCOUNTANT'].includes(roleUpper) ||
     hasPermission('finance.approve') ||
@@ -121,11 +122,21 @@ export const HrmsView: React.FC = () => {
     currentRoleLower === 'hr manager' ||
     hasPermission('hrms.fuel_approve');
 
+  const allowedHrmsTabs = useMemo(() => {
+    const tabs: Array<'EMPLOYEES' | 'ATTENDANCE' | 'PAYROLL' | 'LEAVES' | 'EXPENSES'> = [];
+    if (canViewDirectory) tabs.push('EMPLOYEES');
+    if (canAccessPersonalAttendance) tabs.push('ATTENDANCE');
+    if (canShowPayrollTab) tabs.push('PAYROLL');
+    if (canApplyLeave || canReviewLeaves) tabs.push('LEAVES');
+    if (canAccessExpenseClaims) tabs.push('EXPENSES');
+    return tabs;
+  }, [canViewDirectory, canAccessPersonalAttendance, canShowPayrollTab, canApplyLeave, canReviewLeaves, canAccessExpenseClaims]);
+
   const [activeTab, setActiveTabState] = useState<
     'EMPLOYEES' | 'ATTENDANCE' | 'PAYROLL' | 'LEAVES' | 'EXPENSES'
   >(() => {
-    if (activeHrmsTab) return activeHrmsTab;
-    return hasPermission('hrms.view') || hasPermission('hrms.manage') ? 'EMPLOYEES' : 'ATTENDANCE';
+    if (activeHrmsTab && allowedHrmsTabs.includes(activeHrmsTab)) return activeHrmsTab;
+    return allowedHrmsTabs[0] || 'EMPLOYEES';
   });
 
   const moduleCollections = useMemo(() => {
@@ -153,10 +164,15 @@ export const HrmsView: React.FC = () => {
   );
 
   useEffect(() => {
-    if (activeHrmsTab && activeHrmsTab !== activeTab) {
+    if (activeHrmsTab && allowedHrmsTabs.includes(activeHrmsTab) && activeHrmsTab !== activeTab) {
       setActiveTabState(activeHrmsTab);
+      return;
     }
-  }, [activeHrmsTab, activeTab]);
+    if (allowedHrmsTabs.length > 0 && !allowedHrmsTabs.includes(activeTab)) {
+      setActiveTabState(allowedHrmsTabs[0]);
+      setActiveHrmsTab(allowedHrmsTabs[0]);
+    }
+  }, [activeHrmsTab, activeTab, allowedHrmsTabs, setActiveHrmsTab]);
 
   const [searchTerm, setSearchTerm] = useState('');
   const [isPunching, setIsPunching] = useState(false);
@@ -950,7 +966,7 @@ export const HrmsView: React.FC = () => {
               {attendanceSummaryCount !== null ? ` (${attendanceSummaryCount})` : ''}
             </button>
           )}
-          {(canProcessPayroll || canManageHr) && (
+          {canShowPayrollTab && (
             <button
               type="button"
               onClick={() => setActiveTab('PAYROLL')}

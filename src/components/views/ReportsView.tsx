@@ -34,6 +34,7 @@ export const ReportsView: React.FC = () => {
     isAdmin,
     isCustomer,
     hasPermission,
+    hasPlanSubmenuAccess,
     tenantSubscription
   } = useAuth();
 
@@ -49,8 +50,8 @@ export const ReportsView: React.FC = () => {
         isAdmin,
         isCustomer,
         hasPermission
-      }),
-    [enabledModules.join(','), tenantSubscription?.planCode, currentRole, isAdmin, isCustomer, hasPermission]
+      }).filter((r) => hasPlanSubmenuAccess(`reports.${r.id}`)),
+    [enabledModules.join(','), tenantSubscription?.planCode, tenantSubscription?.limits?.enabledMenuPermissions?.join(','), currentRole, isAdmin, isCustomer, hasPermission]
   );
 
   const canExport = useMemo(
@@ -59,8 +60,8 @@ export const ReportsView: React.FC = () => {
         enabledModules,
         isAdmin,
         hasPermission
-      }),
-    [enabledModules.join(','), isAdmin, hasPermission]
+      }) && hasPlanSubmenuAccess('data_export.reports_csv'),
+    [enabledModules.join(','), tenantSubscription?.limits?.enabledMenuPermissions?.join(','), isAdmin, hasPermission]
   );
 
   const allowedCategories = useMemo(

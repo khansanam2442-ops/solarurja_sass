@@ -30,7 +30,7 @@ import {
 
 export const SettingsView: React.FC = () => {
   const { settings, updateSettings, applyServerSettings, showToast, triggerRefresh, activeSettingsTab, setActiveSettingsTab } = useApp();
-  const { hasPermission, isAdmin, tenantBranding, refreshPortalContext } = useAuth();
+  const { hasPermission, isAdmin, tenantBranding, refreshPortalContext, hasPlanSubmenuAccess } = useAuth();
   useModuleData(['settings', 'acl_config']);
   const [form, setForm] = useState<SystemSettings>({ ...settings });
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
@@ -57,9 +57,10 @@ export const SettingsView: React.FC = () => {
   const hasCustomLogo = Boolean(activeLogoUrl) && isCustomLogoUrl(activeLogoUrl);
   const displayPreviewSrc = previewFailed || !activeLogoUrl ? '' : activeLogoUrl;
 
-  const canGeneral = hasPermission('settings.manage');
-  const canAcl = hasPermission('settings.acl_manage');
-  const canEmail = isAdmin;
+  const canGeneral = hasPermission('settings.manage') && hasPlanSubmenuAccess('settings.general');
+  const canAcl = hasPermission('settings.acl_manage') && hasPlanSubmenuAccess('settings.acl');
+  const canEmail = isAdmin && hasPlanSubmenuAccess('settings.email');
+  const canSubscription = isAdmin && hasPlanSubmenuAccess('settings.subscription');
 
   const requestedTab: SettingsTab = activeSettingsTab || 'general';
   const isTabAllowed = (tab: SettingsTab): boolean => {
@@ -67,7 +68,7 @@ export const SettingsView: React.FC = () => {
       case 'general':
         return canGeneral;
       case 'subscription':
-        return isAdmin;
+        return canSubscription;
       case 'acl':
         return canAcl;
       case 'email':
@@ -78,7 +79,7 @@ export const SettingsView: React.FC = () => {
   };
   const fallbackTab: SettingsTab =
     (canGeneral && 'general') ||
-    (isAdmin && 'subscription') ||
+    (canSubscription && 'subscription') ||
     (canAcl && 'acl') ||
     (canEmail && 'email') ||
     'general';
@@ -259,7 +260,7 @@ export const SettingsView: React.FC = () => {
             </span>
           </button>
         )}
-        {isAdmin && (
+        {canSubscription && (
           <button
             type="button"
             onClick={() => setActiveSettingsTab('subscription')}

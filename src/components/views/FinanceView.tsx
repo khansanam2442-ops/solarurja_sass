@@ -50,7 +50,7 @@ export const FinanceView: React.FC = () => {
     setActiveFinanceTab,
     setActiveView
   } = useApp();
-  const { isAdmin, currentRole, hasPermission, canEditFinancials } = useAuth();
+  const { isAdmin, currentRole, hasPermission, canEditFinancials, hasPlanSubmenuAccess } = useAuth();
 
   const [workspace, setWorkspace] = useState<AccountingWorkspace | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -94,8 +94,8 @@ export const FinanceView: React.FC = () => {
       reports: isPrivilegedFinance || hasPermission('finance.reports') || hasPermission('finance.audit'),
       settings: isPrivilegedFinance || hasPermission('finance.settings')
     };
-    return TAB_ITEMS.filter(t => check[t.id]);
-  }, [isPrivilegedFinance, hasPermission]);
+    return TAB_ITEMS.filter(t => check[t.id] && hasPlanSubmenuAccess(`finance.${t.id}`));
+  }, [isPrivilegedFinance, hasPermission, hasPlanSubmenuAccess]);
 
   const effectiveTab: FinanceTab = useMemo(() => {
     if (allowedTabs.some(t => t.id === activeFinanceTab)) return activeFinanceTab;
