@@ -3857,8 +3857,12 @@ class ApiClient {
     this.setSaasToken(null);
   }
 
-  async getSaasDashboard(): Promise<{ data: SaasDashboardSummary; availableModules: string[] }> {
-    const res = await this.saasRequest('/dashboard');
+  async getSaasDashboard(params?: { range?: string; planId?: string }): Promise<{ data: SaasDashboardSummary; availableModules: string[] }> {
+    const qs = new URLSearchParams();
+    if (params?.range) qs.set('range', params.range);
+    if (params?.planId && params.planId !== 'ALL') qs.set('planId', params.planId);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.saasRequest(`/dashboard${suffix}`);
     const json = await this.parseJsonStrict(res, 'Failed to load SaaS dashboard');
     return { data: json.data, availableModules: json.availableModules || [] };
   }

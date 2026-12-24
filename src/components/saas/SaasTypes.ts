@@ -493,24 +493,178 @@ export interface SaasSupportTicket {
   updatedAt: string;
 }
 
+export interface SaasRevenuePoint {
+  monthKey: string;
+  label: string;
+  collected: number;
+  invoiced: number;
+  pending: number;
+}
+
+export interface SaasGrowthPoint {
+  monthKey: string;
+  label: string;
+  newOrgs: number;
+  activated: number;
+  churned: number;
+}
+
+export interface SaasPlanDistributionItem {
+  planId: string;
+  planCode: string;
+  planName: string;
+  count: number;
+  activeCount: number;
+  trialCount: number;
+  expiredCount: number;
+  mrr: number;
+  sortOrder: number;
+}
+
+export interface SaasBillingCycleBreakdown {
+  monthly: { count: number; mrr: number };
+  yearly: { count: number; mrr: number };
+  trial: { count: number; mrr: number };
+  custom: { count: number; mrr: number };
+  other: { count: number; mrr: number };
+}
+
+export interface SaasPaymentHealth {
+  collectedTotal: number;
+  collectedCount: number;
+  pendingInvoiceTotal: number;
+  pendingInvoiceCount: number;
+  failedOrderTotal: number;
+  failedOrderCount: number;
+  pendingOrderTotal: number;
+  pendingOrderCount: number;
+  renewalsCount: number;
+  cancellationsCount: number;
+}
+
+export interface SaasTrialItem {
+  id: string;
+  companyName: string;
+  subdomain: string;
+  ownerEmail: string;
+  planName: string;
+  daysUntilExpiry: number;
+  endDate: string;
+  effectiveStatus: string;
+}
+
+export interface SaasUsageMetric {
+  key: string;
+  label: string;
+  unit: string;
+  used: number;
+  limit: number;
+  pct: number;
+  rawPct: number;
+  overCount: number;
+  nearCount: number;
+}
+
+export interface SaasTenantInsightRow {
+  id: string;
+  companyName: string;
+  subdomain: string;
+  ownerName: string;
+  ownerEmail: string;
+  planName: string;
+  billingCycle: string;
+  effectiveStatus: string;
+  onboardingStatus: string;
+  daysUntilExpiry: number;
+  createdAt: string;
+  approvedAt: string | null;
+  endDate: string;
+}
+
+export interface SaasApproachingLimitRow {
+  id: string;
+  companyName: string;
+  subdomain: string;
+  planName: string;
+  effectiveStatus: string;
+  maxPct: number;
+  isOverLimit: boolean;
+  metrics: Array<{ key: string; label: string; used: number; limit: number; pct: number; unit: string }>;
+}
+
+export interface SaasOperationalAlert {
+  id: string;
+  severity: 'CRITICAL' | 'WARNING' | 'INFO';
+  category: string;
+  title: string;
+  description: string;
+  count: number;
+  actionLabel: string;
+  actionTarget: { tab: string; filter?: string };
+}
+
 export interface SaasDashboardSummary {
+  filters?: {
+    range: '7d' | '30d' | '90d' | '12m' | 'all';
+    planId: string;
+    generatedAt: string;
+  };
   metrics: {
     totalTenants: number;
     activeTenants: number;
+    activeSubscriptions?: number;
     trialTenants: number;
     gracePeriodTenants: number;
     pendingApprovalTenants?: number;
     onboardingTenants?: number;
     rejectedTenants?: number;
     suspendedTenants: number;
+    cancelledTenants?: number;
     expiredTenants: number;
     inactiveTenants: number;
     totalCollectedRevenue: number;
+    monthlyCollectedRevenue?: number;
     pendingReceivables: number;
+    pendingPaymentCount?: number;
+    failedPaymentCount?: number;
+    failedPaymentAmount?: number;
+    pendingOrderCount?: number;
+    pendingOrderAmount?: number;
     estimatedMrr: number;
+    arr?: number;
+    renewalsCount?: number;
+    cancellationsCount?: number;
+    activeTrials?: number;
+    expiringTrials?: number;
+    convertedTrials?: number;
+    expiredTrials?: number;
+    approachingLimitTenants?: number;
+    overLimitTenants?: number;
     openSupportTickets: number;
+    urgentSupportTickets?: number;
     unreadNotifications: number;
   };
+  revenueSeries?: SaasRevenuePoint[];
+  growthSeries?: SaasGrowthPoint[];
+  planDistribution?: SaasPlanDistributionItem[];
+  billingCycleBreakdown?: SaasBillingCycleBreakdown;
+  paymentHealth?: SaasPaymentHealth;
+  trialManagement?: {
+    activeCount: number;
+    expiringSoonCount: number;
+    convertedCount: number;
+    expiredCount: number;
+    expiringList: SaasTrialItem[];
+    activeList: SaasTrialItem[];
+  };
+  usageSummary?: SaasUsageMetric[];
+  tenantInsights?: {
+    recentlyRegistered: SaasTenantInsightRow[];
+    recentlyActivated: SaasTenantInsightRow[];
+    expiringSoon: SaasTenantInsightRow[];
+    approachingLimits: SaasApproachingLimitRow[];
+  };
+  operationalAlerts?: SaasOperationalAlert[];
   upcomingRenewals: TenantRecord[];
   recentInvoices: SaasInvoice[];
   recentNotifications: SaasNotification[];

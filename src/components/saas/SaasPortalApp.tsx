@@ -39,6 +39,7 @@ import {
   Mail
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
+import { DashboardRangeKey, SaasExecutiveOverview } from './SaasExecutiveOverview';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
 import { isValidTenantSlug, normalizeDomainHost, slugifyCompanyName } from '../../../shared/tenantSlugRules';
 import {
@@ -175,6 +176,10 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<string>('ALL');
   const [ticketStatusFilter, setTicketStatusFilter] = useState<string>('ALL');
   const [auditTenantFilter, setAuditTenantFilter] = useState<string>('ALL');
+  const [overviewRange, setOverviewRange] = useState<DashboardRangeKey>('all');
+  const [overviewPlanId, setOverviewPlanId] = useState<string>('ALL');
+  const [dashboardRefreshing, setDashboardRefreshing] = useState(false);
+  const [dashboardError, setDashboardError] = useState<string | null>(null);
 
   // Modals
   const [showCreateTenantModal, setShowCreateTenantModal] = useState(false);
@@ -206,12 +211,48 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
     setTimeout(() => setToast(null), 4500);
   };
 
+  const refreshDashboard = async (
+    nextRange: DashboardRangeKey = overviewRange,
+    nextPlanId: string = overviewPlanId
+  ) => {
+    setDashboardRefreshing(true);
+    setDashboardError(null);
+    try {
+      const dashRes = await apiClient.getSaasDashboard({ range: nextRange, planId: nextPlanId });
+      setDashboard(dashRes.data);
+    } catch (err: any) {
+      setDashboardError(err.message || 'Failed to load dashboard metrics.');
+    } finally {
+      setDashboardRefreshing(false);
+    }
+  };
+
+  const handleOverviewNavigate = (tab: string, filter?: string) => {
+    if (tab === 'TENANTS') {
+      if (filter) setTenantStatusFilter(filter);
+      setActiveTab('TENANTS');
+    } else if (tab === 'BILLING') {
+      if (filter) setInvoiceStatusFilter(filter);
+      setActiveTab('BILLING');
+    } else if (tab === 'PLANS') {
+      setActiveTab('PLANS');
+    } else if (tab === 'OPERATIONS') {
+      if (filter) setTicketStatusFilter(filter);
+      setActiveTab('OPERATIONS');
+    } else if (tab === 'ENQUIRIES') {
+      setActiveTab('ENQUIRIES');
+    } else if (tab === 'EMAIL_SETTINGS') {
+      setActiveTab('EMAIL_SETTINGS');
+    }
+  };
+
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
+    setDashboardError(null);
     try {
       const [dashRes, tenantsList, plansRes, invList, pmtList, notifList, logList, ticketList, quoteList, enqRes] =
         await Promise.all([
-          apiClient.getSaasDashboard(),
+          apiClient.getSaasDashboard({ range: overviewRange, planId: overviewPlanId }),
           apiClient.getSaasTenants(),
           apiClient.getSaasPlans(),
           apiClient.getSaasInvoices(),
@@ -243,7 +284,9 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
         setNewEnquiriesCount(Number(enqRes.counts.NEW || 0));
       }
     } catch (err: any) {
-      notify(err.message || 'Failed to load SaaS Owner portal data.', 'error');
+      const message = err.message || 'Failed to load SaaS Owner portal data.';
+      setDashboardError(message);
+      notify(message, 'error');
     } finally {
       if (!silent) setLoading(false);
     }
@@ -655,195 +698,45 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
           <>
             {/* TAB 1: OVERVIEW */}
             {activeTab === 'OVERVIEW' && dashboard && (
-              <div className="space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <h2 className="text-xl font-black text-slate-900 tracking-tight">SaaS Executive Overview</h2>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      Real-time tenant subscriptions, MRR, receivables, and renewal health across all client subdomains.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveTab('TENANTS');
-                      setShowCreateTenantModal(true);
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold shadow-sm cursor-pointer self-start sm:self-auto"
-                  >
-                    <Plus className="w-4 h-4" />
-                    <span>Provision New Tenant</span>
-                  </button>
-                </div>
+              <SaasExecutiveOverview
+                dashboard={dashboard}
+                plans={plans}
+                mainDomain={cleanMainDomain}
+                range={overviewRange}
+                selectedPlanId={overviewPlanId}
+                refreshing={dashboardRefreshing}
+                error={dashboardError}
+                onRangeChange={(next) => {
+                  setOverviewRange(next);
+                  void refreshDashboard(next, overviewPlanId);
+                }}
+                onPlanChange={(nextPlanId) => {
+                  setOverviewPlanId(nextPlanId);
+                  void refreshDashboard(overviewRange, nextPlanId);
+                }}
+                onRefresh={() => void refreshDashboard(overviewRange, overviewPlanId)}
+                onProvisionTenant={() => {
+                  setActiveTab('TENANTS');
+                  setShowCreateTenantModal(true);
+                }}
+                onNavigate={handleOverviewNavigate}
+                onOpenTenantDetail={(tenantId) => void openTenantDetail(tenantId)}
+                onViewInvoice={(inv) => setViewingInvoice(inv)}
+              />
+            )}
 
-                {/* Pending Organization Approvals Banner */}
-                {(dashboard.metrics.pendingApprovalTenants || pendingApprovalCount) > 0 && (
-                  <div className="bg-amber-50 border border-amber-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-start gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-amber-500 text-slate-950 flex items-center justify-center shrink-0">
-                        <ShieldAlert className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <p className="text-sm font-black text-amber-950">
-                          {dashboard.metrics.pendingApprovalTenants || pendingApprovalCount} Organization
-                          {(dashboard.metrics.pendingApprovalTenants || pendingApprovalCount) === 1 ? '' : 's'} Awaiting Super Admin Approval
-                        </p>
-                        <p className="text-xs text-amber-800 mt-0.5">
-                          Review verified payment details, organization metadata, and approve or reject workspace activation.
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTenantStatusFilter('PENDING_ADMIN_APPROVAL');
-                        setActiveTab('TENANTS');
-                      }}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 cursor-pointer"
-                    >
-                      <span>Review Queue</span>
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                {/* KPI Grid */}
-                <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase">Total Client Tenants</p>
-                    <p className="text-2xl font-black text-slate-900 mt-1">{dashboard.metrics.totalTenants}</p>
-                    <p className="text-[11px] text-emerald-700 font-semibold mt-1">
-                      {dashboard.metrics.activeTenants} Active • {dashboard.metrics.trialTenants} Trial
-                      {(dashboard.metrics.pendingApprovalTenants || 0) > 0
-                        ? ` • ${dashboard.metrics.pendingApprovalTenants} Pending`
-                        : ''}
-                    </p>
-                  </div>
-
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase">Collected Revenue</p>
-                    <p className="text-2xl font-black text-emerald-700 mt-1">
-                      {formatInr(dashboard.metrics.totalCollectedRevenue)}
-                    </p>
-                    <p className="text-[11px] text-slate-500 font-medium mt-1">
-                      Est. MRR: <span className="font-bold text-slate-800">{formatInr(dashboard.metrics.estimatedMrr)}</span>
-                    </p>
-                  </div>
-
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase">Pending Receivables</p>
-                    <p className="text-2xl font-black text-amber-700 mt-1">
-                      {formatInr(dashboard.metrics.pendingReceivables)}
-                    </p>
-                    <p className="text-[11px] text-slate-500 font-medium mt-1">
-                      {dashboard.metrics.gracePeriodTenants} Grace • {dashboard.metrics.inactiveTenants} Suspended/Expired
-                    </p>
-                  </div>
-
-                  <div className="bg-white rounded-2xl p-4 border border-slate-200/80 shadow-2xs">
-                    <p className="text-[11px] font-bold text-slate-500 uppercase">Alerts & Support</p>
-                    <p className="text-2xl font-black text-slate-900 mt-1">{dashboard.metrics.openSupportTickets}</p>
-                    <p className="text-[11px] text-slate-500 font-medium mt-1">
-                      Open Tickets • {dashboard.metrics.unreadNotifications} Unread Alerts
-                    </p>
-                  </div>
-                </div>
-
-                {/* Upcoming Renewals & Recent Invoices */}
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-                    <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <Clock className="w-4 h-4 text-amber-500" />
-                        <span>Upcoming & Recent Renewals</span>
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('TENANTS')}
-                        className="text-xs font-bold text-amber-700 hover:underline cursor-pointer"
-                      >
-                        Manage Tenants
-                      </button>
-                    </div>
-                    <div className="divide-y divide-slate-100">
-                      {dashboard.upcomingRenewals.length === 0 ? (
-                        <p className="p-6 text-xs text-slate-400 text-center">No tenants expiring within 15 days.</p>
-                      ) : (
-                        dashboard.upcomingRenewals.map((t) => (
-                          <div key={t.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 truncate">{t.companyName}</p>
-                              <p className="text-[11px] text-slate-500 font-mono truncate">
-                                {cleanMainDomain}/{t.subdomain} • {t.subscription.planName}
-                              </p>
-                            </div>
-                            <div className="text-right shrink-0">
-                              <span
-                                className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadgeClass(
-                                  t.subscription.effectiveStatus
-                                )}`}
-                              >
-                                {t.subscription.effectiveStatus}
-                              </span>
-                              <p className="text-[10px] text-slate-500 mt-1">
-                                {t.subscription.daysUntilExpiry >= 0
-                                  ? `${t.subscription.daysUntilExpiry}d left`
-                                  : `Expired ${Math.abs(t.subscription.daysUntilExpiry)}d ago`}
-                              </p>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="bg-white rounded-2xl border border-slate-200/80 shadow-2xs overflow-hidden">
-                    <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
-                      <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-                        <FileText className="w-4 h-4 text-emerald-600" />
-                        <span>Recent SaaS Invoices</span>
-                      </h3>
-                      <button
-                        type="button"
-                        onClick={() => setActiveTab('BILLING')}
-                        className="text-xs font-bold text-amber-700 hover:underline cursor-pointer"
-                      >
-                        View All Billing
-                      </button>
-                    </div>
-                    <div className="divide-y divide-slate-100">
-                      {dashboard.recentInvoices.length === 0 ? (
-                        <p className="p-6 text-xs text-slate-400 text-center">No subscription invoices yet.</p>
-                      ) : (
-                        dashboard.recentInvoices.map((inv) => (
-                          <div key={inv.id} className="px-5 py-3 flex items-center justify-between gap-3">
-                            <div className="min-w-0">
-                              <p className="text-xs font-bold text-slate-900 truncate">
-                                {inv.invoiceNumber} — {inv.companyName || inv.tenantId}
-                              </p>
-                              <p className="text-[11px] text-slate-500 truncate">
-                                {inv.planName} • Issued {inv.issuedAt.slice(0, 10)}
-                              </p>
-                            </div>
-                            <div className="flex items-center gap-2 shrink-0">
-                              <span className="text-xs font-black text-slate-900">
-                                {formatInr(inv.totalAmount, inv.currency)}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => setViewingInvoice(inv)}
-                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer"
-                                title="View / Print Invoice"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
+            {activeTab === 'OVERVIEW' && !dashboard && !loading && (
+              <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-3">
+                <p className="text-sm font-semibold text-[#0C1931]">Dashboard data could not be loaded</p>
+                <p className="text-xs text-slate-500">{dashboardError || 'Please verify database connectivity and try again.'}</p>
+                <button
+                  type="button"
+                  onClick={() => void loadAll()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0C1931] hover:bg-[#1a2f52] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>Retry</span>
+                </button>
               </div>
             )}
 

@@ -239,9 +239,11 @@ saasRouter.post('/owners', async (req: RequestWithTenant, res: Response) => {
   }
 });
 
-saasRouter.get('/dashboard', async (_req: Request, res: Response) => {
+saasRouter.get('/dashboard', async (req: Request, res: Response) => {
   try {
-    const summary = await saasService.getDashboardSummary();
+    const range = typeof req.query.range === 'string' ? req.query.range : undefined;
+    const planId = typeof req.query.planId === 'string' ? req.query.planId : undefined;
+    const summary = await saasService.getDashboardSummary({ range, planId });
     res.json({
       success: true,
       data: summary,

@@ -19,6 +19,7 @@ import {
 } from '../utils/tenantRequestContext';
 import { wrapPoolWithTenantIsolation } from '../utils/tenantSqlProxy';
 import { ALL_SOLAR_ERP_TABLES, ensureMultiTenantSchema, ensureOnboardingSchema } from '../migrations/multiTenantMigration';
+import { computeSaasDashboardAnalytics } from './saasDashboardAnalytics';
 import { DEFAULT_SYSTEM_ACL_CONFIG } from '../../src/services/aclDefaults';
 import {
   isValidTenantSlug,
@@ -3058,79 +3059,34 @@ class SaasService {
     return { restoredTables, totalRecords };
   }
 
-  public async getDashboardSummary(): Promise<any> {
-    const [tenants, plans, invoices, payments, notifications, tickets] = await Promise.all([
+  public async getDashboardSummary(filters?: { range?: string | null; planId?: string | null }): Promise<any> {
+    const [tenants, plans, invoices, payments, notifications, tickets, subscriptionHistory, paymentOrders] = await Promise.all([
       this.listTenants(),
       this.listPlans(),
       this.listInvoices(),
       this.listPayments(),
       this.listNotifications(),
-      this.listSupportTickets()
+      this.listSupportTickets(),
+      this.listSubscriptionsHistory().catch(() => []),
+      this.listPaymentOrders().catch(() => [])
     ]);
 
-    const totalRevenue = payments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const pendingReceivables = invoices
-      .filter((i) => i.status !== 'PAID')
-      .reduce((sum, i) => sum + Math.max(0, Number(i.totalAmount || 0) - Number(i.paidAmount || 0)), 0);
-
-    let estimatedMrr = 0;
-    for (const t of tenants) {
-      if (!t.subscription.accessAllowed) continue;
-      const plan = plans.find((p) => p.id === t.currentPlanId);
-      const billingCycle = t.subscription.billingCycle || plan?.billingCycle || 'MONTHLY';
-      let baseForMrr = 0;
-      if (plan && !plan.isCustom) {
-        baseForMrr = resolvePlanBasePrice(plan, billingCycle) ?? Number(plan.price || 0);
-      } else if (t.lastPaymentAmount && t.lastPaymentAmount > 0) {
-        baseForMrr = Number((t.lastPaymentAmount / 1.18).toFixed(2));
-      }
-      if (baseForMrr <= 0) continue;
-      estimatedMrr += computeMrrContribution({
-        amountPaidOrBase: baseForMrr,
-        billingCycle,
-        durationDays: plan?.durationDays
-      });
-    }
-
-    const activeCount = tenants.filter((t) => t.subscription.effectiveStatus === 'ACTIVE').length;
-    const trialCount = tenants.filter((t) => t.subscription.effectiveStatus === 'TRIAL').length;
-    const graceCount = tenants.filter((t) => t.subscription.effectiveStatus === 'GRACE_PERIOD').length;
-    const pendingApprovalCount = tenants.filter((t) =>
-      ['PENDING_ADMIN_APPROVAL', 'PAYMENT_VERIFIED'].includes(t.onboardingStatus)
-    ).length;
-    const onboardingCount = tenants.filter((t) =>
-      ['REGISTERED', 'PACKAGE_SELECTED', 'PAYMENT_PENDING', 'PAYMENT_FAILED'].includes(t.onboardingStatus)
-    ).length;
-    const rejectedCount = tenants.filter((t) => t.onboardingStatus === 'REJECTED' || t.status === 'REJECTED').length;
-    const suspendedCount = tenants.filter((t) => ['SUSPENDED', 'DEACTIVATED', 'CANCELLED'].includes(t.subscription.effectiveStatus)).length;
-    const expiredCount = tenants.filter((t) => t.subscription.effectiveStatus === 'EXPIRED').length;
-    const upcomingRenewals = tenants
-      .filter((t) => t.onboardingStatus === 'APPROVED' && t.subscription.daysUntilExpiry <= 15 && t.subscription.daysUntilExpiry >= -7)
-      .slice(0, 10);
-
-    return {
-      metrics: {
-        totalTenants: tenants.length,
-        activeTenants: activeCount,
-        trialTenants: trialCount,
-        gracePeriodTenants: graceCount,
-        pendingApprovalTenants: pendingApprovalCount,
-        onboardingTenants: onboardingCount,
-        rejectedTenants: rejectedCount,
-        suspendedTenants: suspendedCount,
-        expiredTenants: expiredCount,
-        inactiveTenants: suspendedCount + expiredCount,
-        totalCollectedRevenue: Number(totalRevenue.toFixed(2)),
-        pendingReceivables: Number(pendingReceivables.toFixed(2)),
-        estimatedMrr: Number(estimatedMrr.toFixed(2)),
-        openSupportTickets: tickets.filter((tk) => tk.status !== 'RESOLVED' && tk.status !== 'CLOSED').length,
-        unreadNotifications: notifications.filter((n) => !n.isRead).length
+    return computeSaasDashboardAnalytics(
+      {
+        tenants,
+        plans,
+        invoices,
+        payments,
+        notifications,
+        tickets,
+        subscriptionHistory,
+        paymentOrders
       },
-      upcomingRenewals,
-      recentInvoices: invoices.slice(0, 8),
-      recentNotifications: notifications.slice(0, 10),
-      plansCount: plans.length
-    };
+      {
+        range: filters?.range,
+        planId: filters?.planId
+      }
+    );
   }
 
   public async appendAuditLog(entry: {
