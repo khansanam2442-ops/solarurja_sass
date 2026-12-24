@@ -105,6 +105,7 @@ export const ONBOARDING_TENANT_COLUMNS: Array<{ name: string; definition: string
   { name: 'last_payment_order_id', definition: 'VARCHAR(64) DEFAULT NULL' },
   { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
   { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
+  { name: 'warehouse_limit_override', definition: 'INT DEFAULT NULL' },
   { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' },
   { name: 'enabled_menu_permissions_override_json', definition: 'LONGTEXT DEFAULT NULL' }
 ];
@@ -118,6 +119,7 @@ export const PRICING_PLAN_COLUMNS: Array<{ name: string; definition: string }> =
   { name: 'pricing_version', definition: "VARCHAR(32) NOT NULL DEFAULT 'legacy'" },
   { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 25' },
   { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 500' },
+  { name: 'max_warehouses', definition: 'INT DEFAULT NULL' },
   { name: 'max_branches', definition: 'INT DEFAULT NULL' },
   { name: 'restrictions_json', definition: 'JSON DEFAULT NULL' },
   { name: 'enabled_menu_permissions_json', definition: 'LONGTEXT DEFAULT NULL' }
@@ -133,6 +135,7 @@ export const PAYMENT_ORDER_EXTRA_COLUMNS: Array<{ name: string; definition: stri
 export const CUSTOM_QUOTE_EXTRA_COLUMNS: Array<{ name: string; definition: string }> = [
   { name: 'max_active_projects', definition: 'INT NOT NULL DEFAULT 5000' },
   { name: 'max_leads', definition: 'INT NOT NULL DEFAULT 100000' },
+  { name: 'max_warehouses', definition: 'INT DEFAULT NULL' },
   { name: 'max_branches', definition: 'INT DEFAULT NULL' },
   { name: 'enabled_menu_permissions_json', definition: 'LONGTEXT DEFAULT NULL' }
 ];
@@ -168,6 +171,7 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
   await ensureCols('saas_tenants', [
     { name: 'active_project_limit_override', definition: 'INT DEFAULT NULL' },
     { name: 'lead_limit_override', definition: 'INT DEFAULT NULL' },
+    { name: 'warehouse_limit_override', definition: 'INT DEFAULT NULL' },
     { name: 'branch_limit_override', definition: 'INT DEFAULT NULL' },
     { name: 'enabled_menu_permissions_override_json', definition: 'LONGTEXT DEFAULT NULL' }
   ]);
@@ -184,9 +188,9 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
          (\`id\`, \`code\`, \`name\`, \`description\`, \`billing_cycle\`, \`duration_days\`, \`price\`,
           \`monthly_price\`, \`yearly_price\`, \`annual_saving\`, \`target_customer\`, \`sort_order\`,
           \`pricing_version\`, \`currency\`, \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`,
-          \`max_leads\`, \`max_branches\`, \`grace_period_days\`,
+          \`max_leads\`, \`max_warehouses\`, \`max_branches\`, \`grace_period_days\`,
           \`enabled_modules_json\`, \`features_json\`, \`restrictions_json\`, \`is_active\`, \`is_custom\`)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
          ON DUPLICATE KEY UPDATE
            \`code\` = VALUES(\`code\`),
            \`name\` = VALUES(\`name\`),
@@ -204,6 +208,7 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
            \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
            \`max_active_projects\` = VALUES(\`max_active_projects\`),
            \`max_leads\` = VALUES(\`max_leads\`),
+           \`max_warehouses\` = IF(\`max_warehouses\` IS NULL OR \`max_warehouses\` <= 0, VALUES(\`max_warehouses\`), \`max_warehouses\`),
            \`max_branches\` = VALUES(\`max_branches\`),
            \`grace_period_days\` = VALUES(\`grace_period_days\`),
            \`enabled_modules_json\` = IF(\`enabled_menu_permissions_json\` IS NOT NULL, \`enabled_modules_json\`, VALUES(\`enabled_modules_json\`)),
@@ -230,6 +235,7 @@ export async function ensurePricingCatalogSchema(rawPool: mysql.Pool): Promise<v
           plan.maxStorageMb,
           plan.maxActiveProjects,
           plan.maxLeads,
+          plan.maxWarehouses,
           plan.maxBranches,
           plan.gracePeriodDays,
           JSON.stringify(plan.enabledModules),

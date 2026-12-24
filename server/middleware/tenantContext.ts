@@ -4,6 +4,20 @@ import {
   runWithTenantContext
 } from '../utils/tenantRequestContext';
 import { PortalResolution, SaasOwnerRecord, saasService } from '../services/saasService';
+import {
+  assertActiveSubscriptionInfo,
+  assertQuotaOrThrow,
+  computeNetNewActiveProjects,
+  computeNetNewActiveUsers,
+  computeNetNewRecords,
+  countTenantBranches,
+  evaluateQuotaCheck,
+  getTenantLeadIds,
+  getTenantProjectStatusMap,
+  getTenantUserMap,
+  getTenantWarehouseIds,
+  sendPlanErrorResponse
+} from '../services/planEntitlementService';
 
 export interface RequestWithTenant extends Request {
   portalContext?: PortalResolution;
@@ -308,36 +322,92 @@ export function requireSubmenuAccess(submenuKeys: string | string[]) {
 export async function enforceTenantUserLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
   try {
     const ctx = req.portalContext;
-    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId || !ctx.subscription) {
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId) {
       next();
       return;
     }
-    // Updates to existing users in this tenant do not consume a new seat
-    let isCreate = req.method === 'POST';
-    if (req.method !== 'POST' && req.body?.id) {
-      isCreate = false;
-    } else if (req.body?.id) {
-      const alreadyExists = await saasService.tenantHasUser(ctx.tenantId, String(req.body.id), req.body?.email ? String(req.body.email) : undefined);
-      if (alreadyExists) isCreate = false;
-    }
-    if (!isCreate) {
+    const sub = assertActiveSubscriptionInfo(ctx.subscription);
+    const existingUserMap = await getTenantUserMap(ctx.tenantId);
+    const candidate = req.method === 'PUT' && req.params?.id
+      ? { ...(req.body || {}), id: req.params.id }
+      : (req.body || {});
+    const delta = computeNetNewActiveUsers(existingUserMap, [candidate]);
+    if (delta <= 0) {
       next();
       return;
     }
-    const maxUsers = Math.max(1, Number(ctx.subscription.limits.maxUsers || 15));
     const stats = await saasService.getTenantUsageStats(ctx.tenantId);
-    if (stats.usersCount >= maxUsers) {
-      res.status(403).json({
-        success: false,
-        code: 'PLAN_USER_LIMIT_REACHED',
-        currentUsers: stats.usersCount,
-        maxUsers,
-        message: `User limit reached (${stats.usersCount}/${maxUsers}) on your "${ctx.subscription.planName}" plan. Upgrade your subscription to add more users.`
-      });
+    const check = evaluateQuotaCheck({
+      subscription: sub,
+      resource: 'users',
+      currentUsed: stats.usersCount,
+      additionalCount: delta
+    });
+    if ('payload' in check) {
+      res.status(check.statusCode).json(check.payload);
       return;
     }
     next();
   } catch (err) {
+    if (sendPlanErrorResponse(res, err)) return;
+    next(err);
+  }
+}
+
+export async function enforceTenantWarehouseLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const ctx = req.portalContext;
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId) {
+      next();
+      return;
+    }
+    const sub = assertActiveSubscriptionInfo(ctx.subscription);
+    const existingIds = await getTenantWarehouseIds(ctx.tenantId);
+    const candidate = req.params?.id ? { ...(req.body || {}), id: req.params.id } : (req.body || {});
+    const delta = computeNetNewRecords(existingIds, [candidate]);
+    if (delta <= 0) {
+      next();
+      return;
+    }
+    const check = evaluateQuotaCheck({
+      subscription: sub,
+      resource: 'warehouses',
+      currentUsed: existingIds.size,
+      additionalCount: delta
+    });
+    if ('payload' in check) {
+      res.status(check.statusCode).json(check.payload);
+      return;
+    }
+    next();
+  } catch (err) {
+    if (sendPlanErrorResponse(res, err)) return;
+    next(err);
+  }
+}
+
+export async function enforceTenantBranchLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const ctx = req.portalContext;
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId) {
+      next();
+      return;
+    }
+    const sub = assertActiveSubscriptionInfo(ctx.subscription);
+    const used = await countTenantBranches(ctx.tenantId);
+    const check = evaluateQuotaCheck({
+      subscription: sub,
+      resource: 'branches',
+      currentUsed: used,
+      additionalCount: 1
+    });
+    if ('payload' in check) {
+      res.status(check.statusCode).json(check.payload);
+      return;
+    }
+    next();
+  } catch (err) {
+    if (sendPlanErrorResponse(res, err)) return;
     next(err);
   }
 }
@@ -348,59 +418,50 @@ export async function assertTenantStorageLimit(tenantId: string, additionalBytes
   const plans = await saasService.listPlans();
   const plan = plans.find((p) => p.id === tenant.currentPlanId) || null;
   const sub = saasService.evaluateSubscription(tenant, plan);
-  const maxBytes = Math.max(50, Number(sub.limits.maxStorageMb || 2048)) * 1024 * 1024;
+  assertActiveSubscriptionInfo(sub);
   const usage = await saasService.getTenantUsageStats(tenantId);
-  if (usage.storageUsedBytes + Math.max(0, additionalBytes) > maxBytes) {
-    throw Object.assign(
-      new Error(`Tenant storage quota exceeded (${usage.storageUsedMb} MB / ${sub.limits.maxStorageMb} MB on ${sub.planName}). Upgrade your plan to upload more files.`),
-      { statusCode: 403, code: 'PLAN_STORAGE_LIMIT_REACHED' }
-    );
-  }
+  const addedMb = Math.max(0, additionalBytes) / (1024 * 1024);
+  const currentMb = usage.storageUsedBytes / (1024 * 1024);
+  assertQuotaOrThrow(sub, 'storage', currentMb, addedMb);
 }
 
 export async function enforceTenantProjectLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
   try {
     const ctx = req.portalContext;
-    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId || !ctx.subscription) {
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId) {
       next();
       return;
     }
-    const maxActiveProjects = Math.max(1, Number(ctx.subscription.limits.maxActiveProjects || 25));
+    const sub = assertActiveSubscriptionInfo(ctx.subscription);
+    const existingProjectMap = await getTenantProjectStatusMap(ctx.tenantId);
     const isBatchImport = req.path.toLowerCase().includes('/import');
-    let additionalCount = 1;
+    let candidates: any[];
     if (isBatchImport) {
       const body = req.body || {};
-      const list = Array.isArray(body.projects) ? body.projects : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
-      additionalCount = list.filter((p: any) => {
-        const st = String(p?.status || '').trim().toUpperCase();
-        return !['COMPLETED', 'CANCELLED', 'CLOSED'].includes(st);
-      }).length;
-      if (additionalCount <= 0) {
-        next();
-        return;
-      }
+      candidates = Array.isArray(body.projects) ? body.projects : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
     } else {
-      const reqStatus = String(req.body?.status || '').trim().toUpperCase();
-      if (['COMPLETED', 'CANCELLED', 'CLOSED'].includes(reqStatus)) {
-        next();
-        return;
-      }
+      candidates = [req.params?.id ? { ...(req.body || {}), id: req.params.id } : (req.body || {})];
+    }
+    const delta = computeNetNewActiveProjects(existingProjectMap, candidates);
+    if (delta <= 0) {
+      next();
+      return;
     }
     const stats = await saasService.getTenantUsageStats(ctx.tenantId);
     const currentActive = Number(stats.activeProjectsCount ?? stats.projectsCount ?? 0);
-    if (currentActive + additionalCount > maxActiveProjects) {
-      res.status(403).json({
-        success: false,
-        code: 'PLAN_PROJECT_LIMIT_REACHED',
-        currentActiveProjects: currentActive,
-        requestedCount: additionalCount,
-        maxActiveProjects,
-        message: `Active project limit reached (${currentActive}/${maxActiveProjects}) on your "${ctx.subscription.planName}" plan. Upgrade your subscription to add more active projects.`
-      });
+    const check = evaluateQuotaCheck({
+      subscription: sub,
+      resource: 'projects',
+      currentUsed: currentActive,
+      additionalCount: delta
+    });
+    if ('payload' in check) {
+      res.status(check.statusCode).json(check.payload);
       return;
     }
     next();
   } catch (err) {
+    if (sendPlanErrorResponse(res, err)) return;
     next(err);
   }
 }
@@ -408,36 +469,38 @@ export async function enforceTenantProjectLimit(req: RequestWithTenant, res: Res
 export async function enforceTenantLeadLimit(req: RequestWithTenant, res: Response, next: NextFunction): Promise<void> {
   try {
     const ctx = req.portalContext;
-    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId || !ctx.subscription) {
+    if (!ctx || ctx.portalMode !== 'TENANT' || !ctx.tenantId) {
       next();
       return;
     }
-    const maxLeads = Math.max(1, Number(ctx.subscription.limits.maxLeads || 500));
+    const sub = assertActiveSubscriptionInfo(ctx.subscription);
+    const existingIds = await getTenantLeadIds(ctx.tenantId);
     const isBatchImport = req.path.toLowerCase().includes('/import');
-    let additionalCount = 1;
+    let candidates: any[];
     if (isBatchImport) {
       const body = req.body || {};
-      const list = Array.isArray(body.leads) ? body.leads : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
-      additionalCount = list.length;
-      if (additionalCount <= 0) {
-        next();
-        return;
-      }
+      candidates = Array.isArray(body.leads) ? body.leads : (Array.isArray(body.rows) ? body.rows : (Array.isArray(body) ? body : []));
+    } else {
+      candidates = [req.params?.id ? { ...(req.body || {}), id: req.params.id } : (req.body || {})];
     }
-    const stats = await saasService.getTenantUsageStats(ctx.tenantId);
-    if (stats.leadsCount + additionalCount > maxLeads) {
-      res.status(403).json({
-        success: false,
-        code: 'PLAN_LEAD_LIMIT_REACHED',
-        currentLeads: stats.leadsCount,
-        requestedCount: additionalCount,
-        maxLeads,
-        message: `Lead limit reached (${stats.leadsCount}/${maxLeads}) on your "${ctx.subscription.planName}" plan. Upgrade your subscription to add more leads.`
-      });
+    const delta = computeNetNewRecords(existingIds, candidates);
+    if (delta <= 0) {
+      next();
+      return;
+    }
+    const check = evaluateQuotaCheck({
+      subscription: sub,
+      resource: 'leads',
+      currentUsed: existingIds.size,
+      additionalCount: delta
+    });
+    if ('payload' in check) {
+      res.status(check.statusCode).json(check.payload);
       return;
     }
     next();
   } catch (err) {
+    if (sendPlanErrorResponse(res, err)) return;
     next(err);
   }
 }

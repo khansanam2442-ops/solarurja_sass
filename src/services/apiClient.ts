@@ -213,6 +213,14 @@ class ApiClient {
       category?: ApiErrorCategory;
       url?: string;
       method?: string;
+      resource?: string;
+      planName?: string;
+      planId?: string;
+      used?: number;
+      limit?: number;
+      requested?: number;
+      remaining?: number;
+      upgradeRequired?: boolean;
     } = {}
   ): Error {
     const err = new Error(message);
@@ -225,6 +233,14 @@ class ApiClient {
     (err as any).fieldErrors = opts.fieldErrors;
     (err as any).url = opts.url;
     (err as any).method = opts.method;
+    if (opts.resource !== undefined) (err as any).resource = opts.resource;
+    if (opts.planName !== undefined) (err as any).planName = opts.planName;
+    if (opts.planId !== undefined) (err as any).planId = opts.planId;
+    if (opts.used !== undefined) (err as any).used = opts.used;
+    if (opts.limit !== undefined) (err as any).limit = opts.limit;
+    if (opts.requested !== undefined) (err as any).requested = opts.requested;
+    if (opts.remaining !== undefined) (err as any).remaining = opts.remaining;
+    if (opts.upgradeRequired !== undefined) (err as any).upgradeRequired = opts.upgradeRequired;
     (err as any).category = opts.category || (
       opts.status === 401 || opts.status === 403
         ? 'AUTH'
@@ -642,13 +658,35 @@ class ApiClient {
       });
     }
     if (!res.ok || data.success === false) {
+      const code = String(data?.code || '');
+      const isPlanLimitError =
+        res.status === 403 &&
+        (data?.upgradeRequired === true ||
+          /^PLAN_.*_LIMIT_REACHED$/.test(code) ||
+          code === 'PLAN_BRANCH_NOT_IN_PLAN' ||
+          code === 'MODULE_NOT_IN_PLAN');
       const err = this.buildApiError(data.error || data.message || `Request failed with HTTP ${res.status}`, {
         status: res.status,
         code: data?.code,
         requestId: data?.requestId || respReqId,
-        url: res.url || undefined
+        url: res.url || undefined,
+        resource: data?.resource,
+        planName: data?.planName,
+        planId: data?.planId,
+        used: typeof data?.used === 'number' ? data.used : undefined,
+        limit: typeof data?.limit === 'number' ? data.limit : undefined,
+        requested: typeof data?.requested === 'number' ? data.requested : undefined,
+        remaining: typeof data?.remaining === 'number' ? data.remaining : undefined,
+        upgradeRequired: isPlanLimitError ? true : data?.upgradeRequired
       });
       if (data?.field) (err as any).field = data.field;
+      if (isPlanLimitError && typeof window !== 'undefined') {
+        try {
+          window.dispatchEvent(new CustomEvent('solarurja:plan-limit-reached', { detail: data }));
+        } catch {
+          // ignore event dispatch errors
+        }
+      }
       throw err;
     }
     return data.data !== undefined ? data.data : data;
@@ -3846,6 +3884,7 @@ class ApiClient {
     maxStorageMb?: number;
     maxActiveProjects?: number;
     maxLeads?: number;
+    maxWarehouses?: number;
     maxBranches?: number | null;
     gracePeriodDays?: number;
     enabledModules?: string[];

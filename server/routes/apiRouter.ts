@@ -61,6 +61,21 @@ import {
   resolvePlanModuleForCollection
 } from '../../shared/moduleEntitlements';
 import { resolveSubmenuKeysForApiPath } from '../../shared/erpMenuCatalog';
+import {
+  assertQuotaOrThrow,
+  computeNetNewActiveProjects,
+  computeNetNewActiveUsers,
+  computeNetNewRecords,
+  getTenantLeadIds,
+  getTenantProjectStatusMap,
+  getTenantUserMap,
+  getTenantWarehouseIds,
+  isActiveProjectStatus,
+  isActiveUserStatus,
+  QuotaResource,
+  sendPlanErrorResponse,
+  withTenantQuotaLock
+} from '../services/planEntitlementService';
 
 export const apiRouter = Router();
 
@@ -706,6 +721,7 @@ function requireVendorSalesInvoiceAdmin(req: Request, res: Response, next: () =>
 }
 
 function sendApiError(res: Response, err: any, fallbackMessage: string, extra?: Record<string, any>) {
+  if (sendPlanErrorResponse(res, err)) return;
   const isUnavailable = err?.code === 'DB_UNAVAILABLE' || err?.statusCode === 503 || err?.name === 'DbConnectionError';
   const statusCode = isUnavailable ? 503 : (typeof err?.statusCode === 'number' ? err.statusCode : 500);
   const requestId = res.getHeader('X-Request-Id') || undefined;
@@ -964,80 +980,17 @@ apiRouter.post('/sync/push', async (req: Request, res: Response) => {
       }
     }
 
-    if ((normalizedCollection === 'users' || normalizedCollection === 'solar_users') && action !== 'delete' && !req.body?.isDelete) {
-      const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId;
-      const sub = (req as RequestWithTenant).portalContext?.subscription;
-      if (portalTenantId && sub) {
-        const existingUsers = await dbManager.getUsers().catch(() => []);
-        const existingIds = new Set(existingUsers.map((u: any) => String(u.id || '').trim()).filter(Boolean));
-        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
-        const newCreates = candidates.filter((c: any) => !c?.id || !existingIds.has(String(c.id).trim())).length;
-        if (newCreates > 0) {
-          const maxUsers = Math.max(1, Number(sub.limits.maxUsers || 15));
-          const stats = await saasService.getTenantUsageStats(portalTenantId);
-          if (stats.usersCount + newCreates > maxUsers) {
-            return res.status(403).json({
-              success: false,
-              code: 'PLAN_USER_LIMIT_REACHED',
-              currentUsers: stats.usersCount,
-              maxUsers,
-              error: `User limit reached (${stats.usersCount}/${maxUsers}) on your "${sub.planName}" plan. Upgrade your subscription to add more users.`
-            });
-          }
-        }
-      }
-    }
-
-    if ((normalizedCollection === 'leads' || normalizedCollection === 'solar_leads') && action !== 'delete' && !req.body?.isDelete) {
-      const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId;
-      const sub = (req as RequestWithTenant).portalContext?.subscription;
-      if (portalTenantId && sub) {
-        const existingLeads = await dbManager.getLeads().catch(() => []);
-        const existingIds = new Set(existingLeads.map((l: any) => String(l.id || '').trim()).filter(Boolean));
-        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
-        const newCreates = candidates.filter((c: any) => !c?.id || !existingIds.has(String(c.id).trim())).length;
-        if (newCreates > 0) {
-          const maxLeads = Math.max(1, Number(sub.limits.maxLeads || 500));
-          const stats = await saasService.getTenantUsageStats(portalTenantId);
-          if (stats.leadsCount + newCreates > maxLeads) {
-            return res.status(403).json({
-              success: false,
-              code: 'PLAN_LEAD_LIMIT_REACHED',
-              currentLeads: stats.leadsCount,
-              maxLeads,
-              error: `Lead limit reached (${stats.leadsCount}/${maxLeads}) on your "${sub.planName}" plan. Upgrade your subscription to add more leads.`
-            });
-          }
-        }
-      }
-    }
-
-    if ((normalizedCollection === 'projects' || normalizedCollection === 'solar_projects') && action !== 'delete' && !req.body?.isDelete) {
-      const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId;
-      const sub = (req as RequestWithTenant).portalContext?.subscription;
-      if (portalTenantId && sub) {
-        const existingProjects = await dbManager.getProjects().catch(() => []);
-        const existingIds = new Set(existingProjects.map((p: any) => String(p.id || '').trim()).filter(Boolean));
-        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
-        const newActiveCreates = candidates.filter((c: any) => {
-          if (c?.id && existingIds.has(String(c.id).trim())) return false;
-          const st = String(c?.status || '').trim().toUpperCase();
-          return !['COMPLETED', 'CANCELLED', 'CLOSED'].includes(st);
-        }).length;
-        if (newActiveCreates > 0) {
-          const maxActiveProjects = Math.max(1, Number(sub.limits.maxActiveProjects || 25));
-          const stats = await saasService.getTenantUsageStats(portalTenantId);
-          const currentActive = Number(stats.activeProjectsCount ?? stats.projectsCount ?? 0);
-          if (currentActive + newActiveCreates > maxActiveProjects) {
-            return res.status(403).json({
-              success: false,
-              code: 'PLAN_PROJECT_LIMIT_REACHED',
-              currentActiveProjects: currentActive,
-              maxActiveProjects,
-              error: `Active project limit reached (${currentActive}/${maxActiveProjects}) on your "${sub.planName}" plan. Upgrade your subscription to add more active projects.`
-            });
-          }
-        }
+    const isSyncDelete = action === 'delete' || Boolean(req.body?.isDelete);
+    let syncQuotaResource: QuotaResource | null = null;
+    if (!isSyncDelete) {
+      if (normalizedCollection === 'warehouses' || normalizedCollection === 'solar_warehouses') {
+        syncQuotaResource = 'warehouses';
+      } else if (normalizedCollection === 'users' || normalizedCollection === 'solar_users') {
+        syncQuotaResource = 'users';
+      } else if (normalizedCollection === 'leads' || normalizedCollection === 'solar_leads') {
+        syncQuotaResource = 'leads';
+      } else if (normalizedCollection === 'projects' || normalizedCollection === 'solar_projects') {
+        syncQuotaResource = 'projects';
       }
     }
 
@@ -1453,39 +1406,91 @@ apiRouter.post('/sync/push', async (req: Request, res: Response) => {
       return;
     }
 
-    // Handle single item save
-    if (effectiveItem) {
-      const saved =
-        normalizedCollection === 'service_tickets' || normalizedCollection === 'solar_service_tickets'
-          ? await dbManager.saveServiceTicket(effectiveItem, user)
-          : normalizedCollection === 'vendor_sales_invoices' || normalizedCollection === 'solar_vendor_sales_invoices'
-          ? await dbManager.saveVendorSalesInvoice(effectiveItem, user)
-          : normalizedCollection === 'sales_invoices' || normalizedCollection === 'solar_sales_invoices'
-          ? await dbManager.saveSalesInvoice(effectiveItem, user)
-          : await dbManager.saveItem(collection, effectiveItem, user);
-      console.log(`[MySQL Write Success] Committed record "${effectiveItem.id || 'singleton'}" to collection "${collection}"`);
-      res.json({ success: true, data: saved, message: `Saved to ${collection}` });
-      return;
-    }
+    const portalTenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const portalSub = (req as RequestWithTenant).portalContext?.subscription;
 
-    // Handle array batch save
-    if (items && Array.isArray(items)) {
-      for (const it of items) {
-        if (it && (it.id || collection === 'settings' || collection === 'acl_config')) {
-          if (normalizedCollection === 'service_tickets' || normalizedCollection === 'solar_service_tickets') {
-            await dbManager.saveServiceTicket(it, user);
-          } else {
-            await dbManager.saveItem(collection, it, user);
+    const executeSyncWrite = async () => {
+      if (syncQuotaResource && portalSub) {
+        const candidates = items && Array.isArray(items) ? items : (effectiveItem ? [effectiveItem] : []);
+        if (syncQuotaResource === 'warehouses') {
+          const existingIds = await getTenantWarehouseIds(portalTenantId);
+          const delta = computeNetNewRecords(existingIds, candidates);
+          if (delta > 0) assertQuotaOrThrow(portalSub, 'warehouses', existingIds.size, delta);
+        } else if (syncQuotaResource === 'users') {
+          const existingMap = await getTenantUserMap(portalTenantId);
+          const delta = computeNetNewActiveUsers(existingMap, candidates);
+          if (delta > 0) {
+            const activeIds = new Set<string>();
+            for (const u of existingMap.values()) {
+              if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+            }
+            assertQuotaOrThrow(portalSub, 'users', activeIds.size, delta);
+          }
+        } else if (syncQuotaResource === 'leads') {
+          const existingIds = await getTenantLeadIds(portalTenantId);
+          const delta = computeNetNewRecords(existingIds, candidates);
+          if (delta > 0) assertQuotaOrThrow(portalSub, 'leads', existingIds.size, delta);
+        } else if (syncQuotaResource === 'projects') {
+          const existingMap = await getTenantProjectStatusMap(portalTenantId);
+          const delta = computeNetNewActiveProjects(existingMap, candidates);
+          if (delta > 0) {
+            let activeCount = 0;
+            for (const st of existingMap.values()) {
+              if (isActiveProjectStatus(st)) activeCount += 1;
+            }
+            assertQuotaOrThrow(portalSub, 'projects', activeCount, delta);
           }
         }
       }
-      console.log(`[MySQL Write Success] Committed batch of ${items.length} records to collection "${collection}"`);
-      res.json({ success: true, count: items.length, message: `Synced ${collection} to MySQL` });
+
+      // Handle single item save
+      if (effectiveItem) {
+        const saved =
+          normalizedCollection === 'service_tickets' || normalizedCollection === 'solar_service_tickets'
+            ? await dbManager.saveServiceTicket(effectiveItem, user)
+            : normalizedCollection === 'vendor_sales_invoices' || normalizedCollection === 'solar_vendor_sales_invoices'
+            ? await dbManager.saveVendorSalesInvoice(effectiveItem, user)
+            : normalizedCollection === 'sales_invoices' || normalizedCollection === 'solar_sales_invoices'
+            ? await dbManager.saveSalesInvoice(effectiveItem, user)
+            : await dbManager.saveItem(collection, effectiveItem, user);
+        console.log(`[MySQL Write Success] Committed record "${effectiveItem.id || 'singleton'}" to collection "${collection}"`);
+        return { mode: 'single' as const, saved };
+      }
+
+      // Handle array batch save
+      if (items && Array.isArray(items)) {
+        for (const it of items) {
+          if (it && (it.id || collection === 'settings' || collection === 'acl_config')) {
+            if (normalizedCollection === 'service_tickets' || normalizedCollection === 'solar_service_tickets') {
+              await dbManager.saveServiceTicket(it, user);
+            } else {
+              await dbManager.saveItem(collection, it, user);
+            }
+          }
+        }
+        console.log(`[MySQL Write Success] Committed batch of ${items.length} records to collection "${collection}"`);
+        return { mode: 'batch' as const, count: items.length };
+      }
+
+      return { mode: 'invalid' as const };
+    };
+
+    const writeOutcome = syncQuotaResource
+      ? await withTenantQuotaLock(portalTenantId, syncQuotaResource, executeSyncWrite)
+      : await executeSyncWrite();
+
+    if (writeOutcome.mode === 'single') {
+      res.json({ success: true, data: writeOutcome.saved, message: `Saved to ${collection}` });
+      return;
+    }
+    if (writeOutcome.mode === 'batch') {
+      res.json({ success: true, count: writeOutcome.count, message: `Synced ${collection} to MySQL` });
       return;
     }
 
     res.status(400).json({ success: false, message: 'Invalid sync payload. Expected "item" or "items" array.' });
   } catch (err: any) {
+    if (sendPlanErrorResponse(res, err)) return;
     // Log detailed diagnostics server-side only; never expose SQL/table/stack diagnostics in HTTP responses
     console.error(`[MySQL Write Error] Write failure in collection "${collection}":`, {
       collection: collection || 'unknown',
@@ -1582,31 +1587,29 @@ apiRouter.post(['/auth/register', '/auth/register/'], authRateLimiter, async (re
       }
     }
 
-    // Enforce plan user limit when provisioning additional users via /auth/register
+    // Enforce plan user limit atomically when provisioning additional users via /auth/register
     const sub = portalCtx.subscription;
-    if (sub) {
-      const usage = await saasService.getTenantUsageStats(tenantId);
-      if (usage.usersCount >= sub.limits.maxUsers) {
-        res.status(403).json({
-          success: false,
-          code: 'PLAN_USER_LIMIT_REACHED',
-          message: `User limit reached (${usage.usersCount}/${sub.limits.maxUsers}) on your "${sub.planName}" plan.`
-        });
-        return;
+    const user = await withTenantQuotaLock(tenantId, 'users', async () => {
+      if (sub) {
+        const existingMap = await getTenantUserMap(tenantId);
+        const activeIds = new Set<string>();
+        for (const u of existingMap.values()) {
+          if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+        }
+        assertQuotaOrThrow(sub, 'users', activeIds.size, 1);
       }
-    }
-
-    const user = await dbManager.registerAdmin(
-      {
-        name,
-        email,
-        password,
-        phone,
-        department,
-        designation
-      },
-      isAuthorizedByAdmin
-    );
+      return dbManager.registerAdmin(
+        {
+          name,
+          email,
+          password,
+          phone,
+          department,
+          designation
+        },
+        isAuthorizedByAdmin
+      );
+    });
 
     const pool = dbManager.getPool();
     if (!pool) {
@@ -1632,6 +1635,7 @@ apiRouter.post(['/auth/register', '/auth/register/'], authRateLimiter, async (re
       subscription: portalCtx.subscription
     });
   } catch (err: any) {
+    if (sendPlanErrorResponse(res, err)) return;
     const rawMsg = String(err?.message || 'Registration failed');
     const isUnavailable = isDbUnavailableError(err);
     const isConflict = rawMsg.includes('already exists') || rawMsg.includes('already registered');
@@ -2033,7 +2037,7 @@ apiRouter.get('/users', requireRole(['Admin', 'Super Admin', 'HR Manager']), asy
   }
 });
 
-apiRouter.post('/users', requireRole(['Admin', 'Super Admin']), enforceTenantUserLimit, async (req: Request, res: Response) => {
+apiRouter.post('/users', requireRole(['Admin', 'Super Admin']), async (req: Request, res: Response) => {
   try {
     const payload = req.body || {};
     if (!payload.name || !payload.email) {
@@ -2041,7 +2045,22 @@ apiRouter.post('/users', requireRole(['Admin', 'Super Admin']), enforceTenantUse
       return;
     }
     const id = payload.id || `usr-${Date.now()}`;
-    const saved = await dbManager.saveUser({ ...payload, id });
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const saved = await withTenantQuotaLock(tenantId, 'users', async () => {
+      if (sub) {
+        const existingMap = await getTenantUserMap(tenantId);
+        const delta = computeNetNewActiveUsers(existingMap, [{ ...payload, id }]);
+        if (delta > 0) {
+          const activeIds = new Set<string>();
+          for (const u of existingMap.values()) {
+            if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+          }
+          assertQuotaOrThrow(sub, 'users', activeIds.size, delta);
+        }
+      }
+      return dbManager.saveUser({ ...payload, id });
+    });
     res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to create user');
@@ -2117,7 +2136,22 @@ apiRouter.put('/users/:id', requireRole(['Admin', 'Super Admin']), async (req: R
   try {
     const { id } = req.params;
     const payload = req.body || {};
-    const updated = await dbManager.saveUser({ ...payload, id }, { updateOnly: true });
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const updated = await withTenantQuotaLock(tenantId, 'users', async () => {
+      if (sub) {
+        const existingMap = await getTenantUserMap(tenantId);
+        const delta = computeNetNewActiveUsers(existingMap, [{ ...payload, id }]);
+        if (delta > 0) {
+          const activeIds = new Set<string>();
+          for (const u of existingMap.values()) {
+            if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+          }
+          assertQuotaOrThrow(sub, 'users', activeIds.size, delta);
+        }
+      }
+      return dbManager.saveUser({ ...payload, id }, { updateOnly: true });
+    });
     res.json({ success: true, data: updated });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to update user');
@@ -2418,7 +2452,7 @@ apiRouter.get('/leads', async (req: Request, res: Response) => {
   }
 });
 
-apiRouter.post('/leads', enforceTenantLeadLimit, async (req: Request, res: Response) => {
+apiRouter.post('/leads', async (req: Request, res: Response) => {
   try {
     const actor = (req as any).user;
     if (!actor) {
@@ -2456,7 +2490,16 @@ apiRouter.post('/leads', enforceTenantLeadLimit, async (req: Request, res: Respo
       id: payload.id || `lead-${Date.now()}`,
       createdAt: new Date().toISOString()
     };
-    const saved = await dbManager.saveLead(newLead);
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const saved = await withTenantQuotaLock(tenantId, 'leads', async () => {
+      if (sub) {
+        const existingIds = await getTenantLeadIds(tenantId);
+        const delta = computeNetNewRecords(existingIds, [newLead]);
+        if (delta > 0) assertQuotaOrThrow(sub, 'leads', existingIds.size, delta);
+      }
+      return dbManager.saveLead(newLead);
+    });
     res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to save lead');
@@ -2464,7 +2507,7 @@ apiRouter.post('/leads', enforceTenantLeadLimit, async (req: Request, res: Respo
 });
 
 // Batch Lead Import (Excel / CSV Hub)
-apiRouter.post(['/leads/import', '/leads/import/'], enforceTenantLeadLimit, async (req: Request, res: Response) => {
+apiRouter.post(['/leads/import', '/leads/import/'], async (req: Request, res: Response) => {
   try {
     const actor = (req as any).user;
     if (!actor) {
@@ -2490,7 +2533,16 @@ apiRouter.post(['/leads/import', '/leads/import/'], enforceTenantLeadLimit, asyn
       res.status(400).json({ success: false, message: 'No lead records provided for import.' });
       return;
     }
-    const result = await dbManager.importLeads(list);
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const result = await withTenantQuotaLock(tenantId, 'leads', async () => {
+      if (sub) {
+        const existingIds = await getTenantLeadIds(tenantId);
+        const delta = computeNetNewRecords(existingIds, list);
+        if (delta > 0) assertQuotaOrThrow(sub, 'leads', existingIds.size, delta);
+      }
+      return dbManager.importLeads(list);
+    });
     res.json(result);
   } catch (err: any) {
     console.error('[MySQL Lead Import Error]:', err);
@@ -2664,7 +2716,7 @@ apiRouter.get(['/projects/:id', '/projects/:id/'], async (req: Request, res: Res
   }
 });
 
-apiRouter.post(['/projects', '/projects/'], enforceTenantProjectLimit, async (req: Request, res: Response) => {
+apiRouter.post(['/projects', '/projects/'], async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!user) {
@@ -2695,7 +2747,22 @@ apiRouter.post(['/projects', '/projects/'], enforceTenantProjectLimit, async (re
       projectCode: payload.projectCode || `SOL-2026-${Math.floor(100 + Math.random() * 900)}`,
       createdAt: new Date().toISOString()
     };
-    const saved = await dbManager.saveProject(newProj);
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const saved = await withTenantQuotaLock(tenantId, 'projects', async () => {
+      if (sub) {
+        const existingMap = await getTenantProjectStatusMap(tenantId);
+        const delta = computeNetNewActiveProjects(existingMap, [newProj]);
+        if (delta > 0) {
+          let activeCount = 0;
+          for (const st of existingMap.values()) {
+            if (isActiveProjectStatus(st)) activeCount += 1;
+          }
+          assertQuotaOrThrow(sub, 'projects', activeCount, delta);
+        }
+      }
+      return dbManager.saveProject(newProj);
+    });
     res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to save project');
@@ -2703,7 +2770,7 @@ apiRouter.post(['/projects', '/projects/'], enforceTenantProjectLimit, async (re
 });
 
 // Batch Project Import (Excel / CSV Hub)
-apiRouter.post(['/projects/import', '/projects/import/'], enforceTenantProjectLimit, async (req: Request, res: Response) => {
+apiRouter.post(['/projects/import', '/projects/import/'], async (req: Request, res: Response) => {
   try {
     const user = (req as any).user;
     if (!user) {
@@ -2733,7 +2800,22 @@ apiRouter.post(['/projects/import', '/projects/import/'], enforceTenantProjectLi
       res.status(400).json({ success: false, message: 'No project records provided for import.' });
       return;
     }
-    const result = await dbManager.importProjects(list);
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const result = await withTenantQuotaLock(tenantId, 'projects', async () => {
+      if (sub) {
+        const existingMap = await getTenantProjectStatusMap(tenantId);
+        const delta = computeNetNewActiveProjects(existingMap, list);
+        if (delta > 0) {
+          let activeCount = 0;
+          for (const st of existingMap.values()) {
+            if (isActiveProjectStatus(st)) activeCount += 1;
+          }
+          assertQuotaOrThrow(sub, 'projects', activeCount, delta);
+        }
+      }
+      return dbManager.importProjects(list);
+    });
     res.json(result);
   } catch (err: any) {
     console.error('[MySQL Project Import Error]:', err);
@@ -2773,7 +2855,22 @@ apiRouter.put(['/projects/:id', '/projects/:id/'], async (req: Request, res: Res
     if (payload.totalValue !== undefined && (!Number.isFinite(Number(payload.totalValue)) || Number(payload.totalValue) < 0)) {
       return res.status(400).json({ success: false, error: 'Total project value cannot be negative.' });
     }
-    const updated = await dbManager.saveProject({ ...payload, id });
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const updated = await withTenantQuotaLock(tenantId, 'projects', async () => {
+      if (sub) {
+        const existingMap = await getTenantProjectStatusMap(tenantId);
+        const delta = computeNetNewActiveProjects(existingMap, [{ ...payload, id }]);
+        if (delta > 0) {
+          let activeCount = 0;
+          for (const st of existingMap.values()) {
+            if (isActiveProjectStatus(st)) activeCount += 1;
+          }
+          assertQuotaOrThrow(sub, 'projects', activeCount, delta);
+        }
+      }
+      return dbManager.saveProject({ ...payload, id });
+    });
     res.json({ success: true, data: updated });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to update project');
@@ -5047,8 +5144,19 @@ apiRouter.get('/warehouses', async (req: Request, res: Response) => {
 
 apiRouter.post('/warehouses', requireAdminOnly, async (req: Request, res: Response) => {
   try {
-    const wh = { ...req.body, id: req.body.id || `wh-${Date.now()}` };
-    const saved = await dbManager.saveWarehouse(wh);
+    const wh = { ...req.body, id: req.body?.id || `wh-${Date.now()}` };
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const saved = await withTenantQuotaLock(tenantId, 'warehouses', async () => {
+      if (sub) {
+        const existingIds = await getTenantWarehouseIds(tenantId);
+        const delta = computeNetNewRecords(existingIds, [wh]);
+        if (delta > 0) {
+          assertQuotaOrThrow(sub, 'warehouses', existingIds.size, delta);
+        }
+      }
+      return dbManager.saveWarehouse(wh);
+    });
     res.status(201).json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to save warehouse');
@@ -5058,7 +5166,18 @@ apiRouter.post('/warehouses', requireAdminOnly, async (req: Request, res: Respon
 apiRouter.put('/warehouses/:id', requireAdminOnly, async (req: Request, res: Response) => {
   try {
     const { id } = req.params;
-    const saved = await dbManager.saveWarehouse({ ...req.body, id });
+    const tenantId = (req as RequestWithTenant).portalContext?.tenantId || DEFAULT_TENANT_ID;
+    const sub = (req as RequestWithTenant).portalContext?.subscription;
+    const saved = await withTenantQuotaLock(tenantId, 'warehouses', async () => {
+      if (sub) {
+        const existingIds = await getTenantWarehouseIds(tenantId);
+        const delta = computeNetNewRecords(existingIds, [{ ...(req.body || {}), id }]);
+        if (delta > 0) {
+          assertQuotaOrThrow(sub, 'warehouses', existingIds.size, delta);
+        }
+      }
+      return dbManager.saveWarehouse({ ...req.body, id });
+    });
     res.json({ success: true, data: saved });
   } catch (err: any) {
     sendApiError(res, err, 'Failed to update warehouse');

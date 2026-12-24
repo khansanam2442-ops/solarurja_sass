@@ -119,6 +119,7 @@ export interface SubscriptionPlanRecord {
   maxStorageMb: number;
   maxActiveProjects: number;
   maxLeads: number;
+  maxWarehouses: number;
   maxBranches: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
@@ -173,6 +174,7 @@ export interface TenantRecord {
   storageLimitMbOverride?: number | null;
   activeProjectLimitOverride?: number | null;
   leadLimitOverride?: number | null;
+  warehouseLimitOverride?: number | null;
   branchLimitOverride?: number | null;
   enabledModulesOverride?: string[] | null;
   enabledMenuPermissionsOverride?: string[] | null;
@@ -229,6 +231,7 @@ export interface EffectiveSubscriptionInfo {
     maxStorageMb: number;
     maxActiveProjects: number;
     maxLeads: number;
+    maxWarehouses: number;
     maxBranches: number | null;
     branchesSupported: boolean;
     enabledModules: string[];
@@ -287,6 +290,7 @@ const DEFAULT_PLAN_LIMITS = {
   maxStorageMb: 2048,
   maxActiveProjects: 25,
   maxLeads: 500,
+  maxWarehouses: 1,
   maxBranches: null as number | null,
   gracePeriodDays: 7,
   enabledModules: ['dashboard', 'crm', 'projects', 'survey', 'service', 'reports', 'users', 'settings'],
@@ -381,6 +385,9 @@ class SaasService {
       maxStorageMb: Number(row.max_storage_mb || 2048),
       maxActiveProjects: Number(row.max_active_projects ?? (row.id === 'plan-enterprise' ? 2000 : row.id === 'plan-professional' ? 500 : row.id === 'plan-growth' ? 100 : isCustom ? 5000 : 25)),
       maxLeads: Number(row.max_leads ?? (row.id === 'plan-enterprise' ? 50000 : row.id === 'plan-professional' ? 10000 : row.id === 'plan-growth' ? 2500 : isCustom ? 100000 : 500)),
+      maxWarehouses: row.max_warehouses !== null && row.max_warehouses !== undefined && Number(row.max_warehouses) > 0
+        ? Math.floor(Number(row.max_warehouses))
+        : (row.id === 'plan-enterprise' ? 15 : row.id === 'plan-professional' ? 3 : isCustom ? 50 : 1),
       maxBranches: row.max_branches !== null && row.max_branches !== undefined ? Number(row.max_branches) : null,
       gracePeriodDays: Number(row.grace_period_days ?? 7),
       enabledModules: safeJsonArray(row.enabled_modules_json, [...DEFAULT_PLAN_LIMITS.enabledModules]),
@@ -455,6 +462,7 @@ class SaasService {
       storageLimitMbOverride: row.storage_limit_mb_override !== null && row.storage_limit_mb_override !== undefined ? Number(row.storage_limit_mb_override) : null,
       activeProjectLimitOverride: row.active_project_limit_override !== null && row.active_project_limit_override !== undefined ? Number(row.active_project_limit_override) : null,
       leadLimitOverride: row.lead_limit_override !== null && row.lead_limit_override !== undefined ? Number(row.lead_limit_override) : null,
+      warehouseLimitOverride: row.warehouse_limit_override !== null && row.warehouse_limit_override !== undefined ? Number(row.warehouse_limit_override) : null,
       branchLimitOverride: row.branch_limit_override !== null && row.branch_limit_override !== undefined ? Number(row.branch_limit_override) : null,
       enabledModulesOverride: row.enabled_modules_override_json ? safeJsonArray(row.enabled_modules_override_json) : null,
       enabledMenuPermissionsOverride: row.enabled_menu_permissions_override_json
@@ -487,6 +495,9 @@ class SaasService {
     const maxLeads = tenant.leadLimitOverride !== null && tenant.leadLimitOverride !== undefined
       ? Math.max(1, Number(tenant.leadLimitOverride))
       : Math.max(1, Number((resolvedPlan as any)?.maxLeads || 500));
+    const maxWarehouses = tenant.warehouseLimitOverride !== null && tenant.warehouseLimitOverride !== undefined
+      ? Math.max(1, Math.floor(Number(tenant.warehouseLimitOverride)))
+      : Math.max(1, Math.floor(Number((resolvedPlan as any)?.maxWarehouses || 1)));
     const rawBranchLimit = tenant.branchLimitOverride !== null && tenant.branchLimitOverride !== undefined
       ? Number(tenant.branchLimitOverride)
       : ((resolvedPlan as any)?.maxBranches !== null && (resolvedPlan as any)?.maxBranches !== undefined
@@ -648,6 +659,7 @@ class SaasService {
         maxStorageMb,
         maxActiveProjects,
         maxLeads,
+        maxWarehouses,
         maxBranches,
         branchesSupported: false,
         enabledModules,
@@ -1127,6 +1139,7 @@ class SaasService {
     maxStorageMb: number;
     maxActiveProjects: number;
     maxLeads: number;
+    maxWarehouses: number;
     maxBranches: number | null;
     branchesSupported: boolean;
     gracePeriodDays: number;
@@ -1169,6 +1182,7 @@ class SaasService {
           maxStorageMb: mapped.maxStorageMb,
           maxActiveProjects: mapped.maxActiveProjects,
           maxLeads: mapped.maxLeads,
+          maxWarehouses: mapped.maxWarehouses,
           maxBranches: mapped.maxBranches,
           branchesSupported: false,
           gracePeriodDays: mapped.gracePeriodDays,
@@ -1205,6 +1219,7 @@ class SaasService {
           maxStorageMb: mapped.maxStorageMb,
           maxActiveProjects: mapped.maxActiveProjects,
           maxLeads: mapped.maxLeads,
+          maxWarehouses: mapped.maxWarehouses,
           maxBranches: mapped.maxBranches,
           branchesSupported: false,
           gracePeriodDays: 0,
@@ -1251,6 +1266,7 @@ class SaasService {
         maxStorageMb: mapped.maxStorageMb,
         maxActiveProjects: mapped.maxActiveProjects,
         maxLeads: mapped.maxLeads,
+        maxWarehouses: mapped.maxWarehouses,
         maxBranches: mapped.maxBranches,
         branchesSupported: false,
         gracePeriodDays: mapped.gracePeriodDays,
@@ -1302,6 +1318,7 @@ class SaasService {
     const maxStorageMb = Math.max(50, Number(input.maxStorageMb || 2048));
     const maxActiveProjects = Math.max(1, Number(input.maxActiveProjects || 25));
     const maxLeads = Math.max(1, Number(input.maxLeads || 500));
+    const maxWarehouses = Math.max(1, Math.floor(Number(input.maxWarehouses || 1)));
     const maxBranches = input.maxBranches !== undefined && input.maxBranches !== null && String(input.maxBranches) !== ''
       ? Math.max(1, Math.floor(Number(input.maxBranches)))
       : null;
@@ -1330,9 +1347,9 @@ class SaasService {
       `INSERT INTO \`saas_subscription_plans\`
        (\`id\`, \`code\`, \`name\`, \`description\`, \`target_customer\`, \`billing_cycle\`, \`duration_days\`, \`price\`,
         \`monthly_price\`, \`yearly_price\`, \`annual_saving\`, \`sort_order\`, \`pricing_version\`, \`currency\`,
-        \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`, \`max_leads\`, \`max_branches\`,
+        \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`, \`max_leads\`, \`max_warehouses\`, \`max_branches\`,
         \`grace_period_days\`, \`enabled_modules_json\`, \`enabled_menu_permissions_json\`, \`features_json\`, \`restrictions_json\`, \`is_active\`, \`is_custom\`)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON DUPLICATE KEY UPDATE
          \`code\` = VALUES(\`code\`),
          \`name\` = VALUES(\`name\`),
@@ -1350,6 +1367,7 @@ class SaasService {
          \`max_storage_mb\` = VALUES(\`max_storage_mb\`),
          \`max_active_projects\` = VALUES(\`max_active_projects\`),
          \`max_leads\` = VALUES(\`max_leads\`),
+         \`max_warehouses\` = VALUES(\`max_warehouses\`),
          \`max_branches\` = VALUES(\`max_branches\`),
          \`grace_period_days\` = VALUES(\`grace_period_days\`),
          \`enabled_modules_json\` = VALUES(\`enabled_modules_json\`),
@@ -1361,7 +1379,7 @@ class SaasService {
       [
         id, code, name, String(input.description || ''), targetCustomer, billingCycle, durationDays, price,
         monthlyPrice, yearlyPrice, annualSaving, sortOrder, input.pricingVersion || OFFICIAL_PRICING_VERSION,
-        String(input.currency || 'INR'), maxUsers, maxStorageMb, maxActiveProjects, maxLeads, maxBranches,
+        String(input.currency || 'INR'), maxUsers, maxStorageMb, maxActiveProjects, maxLeads, maxWarehouses, maxBranches,
         gracePeriodDays, JSON.stringify(enabledModules), JSON.stringify(enabledMenuPermissions), JSON.stringify(features), JSON.stringify(restrictions),
         isActive ? 1 : 0, isCustom ? 1 : 0
       ]
@@ -2165,6 +2183,7 @@ class SaasService {
       storageLimitMbOverride: updates.storageLimitMbOverride !== undefined ? updates.storageLimitMbOverride : existing.storageLimitMbOverride,
       activeProjectLimitOverride: updates.activeProjectLimitOverride !== undefined ? updates.activeProjectLimitOverride : existing.activeProjectLimitOverride,
       leadLimitOverride: updates.leadLimitOverride !== undefined ? updates.leadLimitOverride : existing.leadLimitOverride,
+      warehouseLimitOverride: updates.warehouseLimitOverride !== undefined ? updates.warehouseLimitOverride : existing.warehouseLimitOverride,
       branchLimitOverride: updates.branchLimitOverride !== undefined ? updates.branchLimitOverride : existing.branchLimitOverride,
       enabledModulesOverride: updates.enabledModulesOverride !== undefined ? updates.enabledModulesOverride : existing.enabledModulesOverride,
       enabledMenuPermissionsOverride: updates.enabledMenuPermissionsOverride !== undefined
@@ -2181,13 +2200,13 @@ class SaasService {
        SET \`company_name\` = ?, \`subdomain\` = ?, \`custom_domain\` = ?, \`owner_name\` = ?, \`owner_email\` = ?, \`owner_phone\` = ?,
            \`address\` = ?, \`city\` = ?, \`state\` = ?, \`gst_number\` = ?, \`logo_url\` = ?, \`grace_period_days\` = ?,
            \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`active_project_limit_override\` = ?,
-           \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?, \`notes\` = ?
+           \`lead_limit_override\` = ?, \`warehouse_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?, \`notes\` = ?
        WHERE \`id\` = ?`,
       [
         updated.companyName, updated.subdomain, updated.customDomain, updated.ownerName, updated.ownerEmail, updated.ownerPhone,
         updated.address, updated.city, updated.state, updated.gstNumber, updated.logoUrl, updated.gracePeriodDays,
         updated.userLimitOverride, updated.storageLimitMbOverride, updated.activeProjectLimitOverride,
-        updated.leadLimitOverride, updated.branchLimitOverride,
+        updated.leadLimitOverride, updated.warehouseLimitOverride, updated.branchLimitOverride,
         updated.enabledModulesOverride ? JSON.stringify(updated.enabledModulesOverride) : null,
         updated.enabledMenuPermissionsOverride ? JSON.stringify(updated.enabledMenuPermissionsOverride) : null,
         updated.notes, updated.id
@@ -2305,6 +2324,7 @@ class SaasService {
       storageLimitMbOverride?: number | null;
       activeProjectLimitOverride?: number | null;
       leadLimitOverride?: number | null;
+      warehouseLimitOverride?: number | null;
       branchLimitOverride?: number | null;
       enabledModulesOverride?: string[] | null;
       enabledMenuPermissionsOverride?: string[] | null;
@@ -2400,11 +2420,24 @@ class SaasService {
       subscriptionStartDate: nextStart,
       subscriptionEndDate: nextEnd.toISOString(),
       gracePeriodDays: nextGrace,
-      userLimitOverride: params.userLimitOverride !== undefined ? params.userLimitOverride : tenant.userLimitOverride,
-      storageLimitMbOverride: params.storageLimitMbOverride !== undefined ? params.storageLimitMbOverride : tenant.storageLimitMbOverride,
-      activeProjectLimitOverride: params.activeProjectLimitOverride !== undefined ? params.activeProjectLimitOverride : tenant.activeProjectLimitOverride,
-      leadLimitOverride: params.leadLimitOverride !== undefined ? params.leadLimitOverride : tenant.leadLimitOverride,
-      branchLimitOverride: params.branchLimitOverride !== undefined ? params.branchLimitOverride : tenant.branchLimitOverride,
+      userLimitOverride: params.userLimitOverride !== undefined
+        ? params.userLimitOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.userLimitOverride : null),
+      storageLimitMbOverride: params.storageLimitMbOverride !== undefined
+        ? params.storageLimitMbOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.storageLimitMbOverride : null),
+      activeProjectLimitOverride: params.activeProjectLimitOverride !== undefined
+        ? params.activeProjectLimitOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.activeProjectLimitOverride : null),
+      leadLimitOverride: params.leadLimitOverride !== undefined
+        ? params.leadLimitOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.leadLimitOverride : null),
+      warehouseLimitOverride: params.warehouseLimitOverride !== undefined
+        ? params.warehouseLimitOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.warehouseLimitOverride : null),
+      branchLimitOverride: params.branchLimitOverride !== undefined
+        ? params.branchLimitOverride
+        : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.branchLimitOverride : null),
       enabledModulesOverride: params.enabledModulesOverride !== undefined
         ? params.enabledModulesOverride
         : (actionType === 'RENEWAL' && tenant.currentPlanId === plan.id ? tenant.enabledModulesOverride : null),
@@ -2475,7 +2508,7 @@ class SaasService {
              \`pricing_version\` = ?, \`subscription_status\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?, \`grace_period_days\` = ?,
              \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?, \`active_project_limit_override\` = ?,
-             \`lead_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?
+             \`lead_limit_override\` = ?, \`warehouse_limit_override\` = ?, \`branch_limit_override\` = ?, \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?
          WHERE \`id\` = ?`,
         [
           updatedTenant.currentPlanId, updatedTenant.selectedPlanId,
@@ -2483,7 +2516,7 @@ class SaasService {
           updatedTenant.pricingVersion, updatedTenant.subscriptionStatus,
           toMysqlDatetime(updatedTenant.subscriptionStartDate), toMysqlDatetime(updatedTenant.subscriptionEndDate),
           updatedTenant.gracePeriodDays, updatedTenant.userLimitOverride, updatedTenant.storageLimitMbOverride,
-          updatedTenant.activeProjectLimitOverride, updatedTenant.leadLimitOverride, updatedTenant.branchLimitOverride,
+          updatedTenant.activeProjectLimitOverride, updatedTenant.leadLimitOverride, updatedTenant.warehouseLimitOverride, updatedTenant.branchLimitOverride,
           updatedTenant.enabledModulesOverride ? JSON.stringify(updatedTenant.enabledModulesOverride) : null,
           updatedTenant.enabledMenuPermissionsOverride ? JSON.stringify(updatedTenant.enabledMenuPermissionsOverride) : null,
           updatedTenant.id
@@ -2727,6 +2760,8 @@ class SaasService {
     projectsCount: number;
     activeProjectsCount: number;
     leadsCount: number;
+    warehousesCount: number;
+    branchesCount: number;
     invoicesCount: number;
     storageUsedBytes: number;
     storageUsedMb: number;
@@ -2778,17 +2813,19 @@ class SaasService {
       }
     };
 
-    const [usersCount, employeesCount, customersCount, projectsCount, leadsCount, invoicesCount] = await Promise.all([
-      countQuery('solar_users', "AND `status` = 'ACTIVE'"),
+    const [usersCount, employeesCount, customersCount, projectsCount, leadsCount, warehousesCount, branchesCount, invoicesCount] = await Promise.all([
+      countQuery('solar_users', "AND UPPER(COALESCE(`status`, 'ACTIVE')) NOT IN ('DISABLED', 'INACTIVE', 'TERMINATED', 'SUSPENDED', 'ARCHIVED', 'DELETED')"),
       countQuery('solar_employee'),
       countQuery('solar_customers'),
       countQuery('solar_projects'),
       countQuery('solar_leads'),
+      countQuery('solar_warehouses'),
+      countQuery('solar_branches'),
       countQuery('solar_sales_invoices')
     ]);
     const activeProjectsCount = await countActiveProjects(projectsCount);
 
-    const totalRecords = usersCount + employeesCount + customersCount + projectsCount + leadsCount + invoicesCount;
+    const totalRecords = usersCount + employeesCount + customersCount + projectsCount + leadsCount + warehousesCount + invoicesCount;
     const estimatedBytes = uploadBytes + totalRecords * 4096;
     return {
       usersCount,
@@ -2797,6 +2834,8 @@ class SaasService {
       projectsCount,
       activeProjectsCount,
       leadsCount,
+      warehousesCount,
+      branchesCount,
       invoicesCount,
       storageUsedBytes: estimatedBytes,
       storageUsedMb: Number((estimatedBytes / (1024 * 1024)).toFixed(2))
@@ -3380,6 +3419,9 @@ class SaasService {
       maxStorageMb: Number(r.max_storage_mb || 102400),
       maxActiveProjects: Number(r.max_active_projects ?? 5000),
       maxLeads: Number(r.max_leads ?? 100000),
+      maxWarehouses: r.max_warehouses !== null && r.max_warehouses !== undefined && Number(r.max_warehouses) > 0
+        ? Math.floor(Number(r.max_warehouses))
+        : 50,
       maxBranches: r.max_branches !== null && r.max_branches !== undefined ? Number(r.max_branches) : null,
       gracePeriodDays: Number(r.grace_period_days ?? 15),
       enabledModules: safeJsonArray(r.enabled_modules_json, [...ALL_ERP_MODULES]),
@@ -3439,6 +3481,7 @@ class SaasService {
       maxStorageMb?: number;
       maxActiveProjects?: number;
       maxLeads?: number;
+      maxWarehouses?: number;
       maxBranches?: number | null;
       gracePeriodDays?: number;
       enabledModules?: string[];
@@ -3468,6 +3511,7 @@ class SaasService {
     const maxStorageMb = Math.max(100, Number(input.maxStorageMb || 102400));
     const maxActiveProjects = Math.max(1, Number(input.maxActiveProjects || 5000));
     const maxLeads = Math.max(1, Number(input.maxLeads || 100000));
+    const maxWarehouses = Math.max(1, Math.floor(Number(input.maxWarehouses || 50)));
     const maxBranches = input.maxBranches !== undefined && input.maxBranches !== null && String(input.maxBranches) !== ''
       ? Math.max(1, Math.floor(Number(input.maxBranches)))
       : 25;
@@ -3486,14 +3530,14 @@ class SaasService {
       `INSERT INTO \`saas_custom_quotes\`
        (\`id\`, \`quote_number\`, \`tenant_id\`, \`plan_id\`, \`billing_cycle\`, \`duration_days\`,
         \`agreed_price\`, \`gst_rate\`, \`gst_amount\`, \`total_amount\`, \`currency\`,
-        \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`, \`max_leads\`, \`max_branches\`,
+        \`max_users\`, \`max_storage_mb\`, \`max_active_projects\`, \`max_leads\`, \`max_warehouses\`, \`max_branches\`,
         \`grace_period_days\`, \`enabled_modules_json\`,
         \`notes\`, \`status\`, \`valid_until\`, \`created_by\`, \`approved_by\`, \`approved_at\`)
-       VALUES (?, ?, ?, 'plan-custom', ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, 'plan-custom', ?, ?, ?, ?, ?, ?, 'INR', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         id, quoteNumber, tenant.id, billingCycle, durationDays,
         pricing.subtotal, pricing.gstRate, pricing.gstAmount, pricing.totalAmount,
-        maxUsers, maxStorageMb, maxActiveProjects, maxLeads, maxBranches,
+        maxUsers, maxStorageMb, maxActiveProjects, maxLeads, maxWarehouses, maxBranches,
         gracePeriodDays, JSON.stringify(enabledModules),
         String(input.notes || '').trim(),
         approveNow ? 'APPROVED' : 'DRAFT',
@@ -5497,6 +5541,7 @@ class SaasService {
       let effectiveMaxStorageMb = plan.maxStorageMb;
       let effectiveMaxActiveProjects = plan.maxActiveProjects;
       let effectiveMaxLeads = plan.maxLeads;
+      let effectiveMaxWarehouses = plan.maxWarehouses;
       let effectiveMaxBranches = plan.maxBranches;
       let effectiveGraceDays = isTrialApproval ? 0 : plan.gracePeriodDays;
       let effectiveModules = plan.enabledModules;
@@ -5513,6 +5558,9 @@ class SaasService {
           effectiveMaxStorageMb = Number(q.max_storage_mb || effectiveMaxStorageMb);
           effectiveMaxActiveProjects = Number(q.max_active_projects || effectiveMaxActiveProjects);
           effectiveMaxLeads = Number(q.max_leads || effectiveMaxLeads);
+          effectiveMaxWarehouses = q.max_warehouses !== null && q.max_warehouses !== undefined && Number(q.max_warehouses) > 0
+            ? Math.floor(Number(q.max_warehouses))
+            : effectiveMaxWarehouses;
           effectiveMaxBranches = q.max_branches !== null && q.max_branches !== undefined ? Number(q.max_branches) : effectiveMaxBranches;
           effectiveGraceDays = Number(q.grace_period_days ?? effectiveGraceDays);
           effectiveModules = safeJsonArray(q.enabled_modules_json, effectiveModules);
@@ -5536,7 +5584,7 @@ class SaasService {
              \`pricing_version\` = ?,
              \`subscription_start_date\` = ?, \`subscription_end_date\` = ?,
              \`grace_period_days\` = ?, \`user_limit_override\` = ?, \`storage_limit_mb_override\` = ?,
-             \`active_project_limit_override\` = ?, \`lead_limit_override\` = ?, \`branch_limit_override\` = ?,
+             \`active_project_limit_override\` = ?, \`lead_limit_override\` = ?, \`warehouse_limit_override\` = ?, \`branch_limit_override\` = ?,
              \`enabled_modules_override_json\` = ?, \`enabled_menu_permissions_override_json\` = ?, \`approved_by\` = ?, \`approved_at\` = NOW(),
              \`suspension_reason\` = NULL, \`rejection_reason\` = NULL
          WHERE \`id\` = ?`,
@@ -5550,11 +5598,12 @@ class SaasService {
           toMysqlDatetime(startIso),
           toMysqlDatetime(endIso),
           effectiveGraceDays,
-          verifiedOrder?.quote_id ? effectiveMaxUsers : tenant.userLimitOverride,
-          verifiedOrder?.quote_id ? effectiveMaxStorageMb : tenant.storageLimitMbOverride,
-          verifiedOrder?.quote_id ? effectiveMaxActiveProjects : tenant.activeProjectLimitOverride,
-          verifiedOrder?.quote_id ? effectiveMaxLeads : tenant.leadLimitOverride,
-          verifiedOrder?.quote_id ? effectiveMaxBranches : tenant.branchLimitOverride,
+          verifiedOrder?.quote_id ? effectiveMaxUsers : null,
+          verifiedOrder?.quote_id ? effectiveMaxStorageMb : null,
+          verifiedOrder?.quote_id ? effectiveMaxActiveProjects : null,
+          verifiedOrder?.quote_id ? effectiveMaxLeads : null,
+          verifiedOrder?.quote_id ? effectiveMaxWarehouses : null,
+          verifiedOrder?.quote_id ? effectiveMaxBranches : null,
           verifiedOrder?.quote_id ? JSON.stringify(effectiveModules) : null,
           verifiedOrder?.quote_id ? JSON.stringify(effectiveMenuPermissions) : null,
           actor.email,

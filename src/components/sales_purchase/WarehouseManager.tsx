@@ -29,8 +29,8 @@ import {
 } from 'lucide-react';
 
 export const WarehouseManager: React.FC = () => {
-  const { refreshTrigger, triggerRefresh, showToast, setActiveView } = useApp();
-  const { currentUser, isAdmin } = useAuth();
+  const { refreshTrigger, triggerRefresh, showToast, setActiveView, setActiveSettingsTab } = useApp();
+  const { currentUser, isAdmin, portalContext } = useAuth();
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
@@ -75,9 +75,21 @@ export const WarehouseManager: React.FC = () => {
   const products = useMemo(() => storageService.getProducts(), [refreshTrigger, revision]);
   const audits = useMemo(() => storageService.getStockAudits(), [refreshTrigger, revision]);
 
-  // Overall KPIs
+  // Overall KPIs & Plan Limit
   const totalWarehouses = warehouses.length;
   const activeWarehouses = warehouses.filter(w => w.status === 'ACTIVE').length;
+  const subscriptionLimits = portalContext?.subscription?.limits;
+  const maxWarehouses = portalContext?.portalMode === 'TENANT'
+    ? Math.max(1, Number(subscriptionLimits?.maxWarehouses ?? 1))
+    : null;
+  const activePlanName = portalContext?.subscription?.planName || 'Current Plan';
+  const atWarehouseLimit = maxWarehouses !== null && totalWarehouses >= maxWarehouses;
+  const overWarehouseLimit = maxWarehouses !== null && totalWarehouses > maxWarehouses;
+  const handleUpgradeNavigation = () => {
+    setIsModalOpen(false);
+    setActiveView('settings');
+    setActiveSettingsTab('subscription');
+  };
   const totalValuation = useMemo(() => {
     return products.reduce((sum, p) => sum + p.currentStock * (p.unitPrice || 0), 0);
   }, [products]);
@@ -131,6 +143,12 @@ export const WarehouseManager: React.FC = () => {
 
   // Open Create Modal
   const handleOpenCreate = () => {
+    if (atWarehouseLimit && maxWarehouses !== null) {
+      const msg = `Warehouse limit reached on your "${activePlanName}" plan (${totalWarehouses} / ${maxWarehouses} used). Upgrade your subscription to add more warehouses.`;
+      setFormError(msg);
+      showToast(msg, 'error');
+      return;
+    }
     setEditingWarehouse(null);
     setName('');
     setCode(`WH-LOC-0${warehouses.length + 1}`);
@@ -362,6 +380,35 @@ export const WarehouseManager: React.FC = () => {
         </div>
       )}
 
+      {/* Subscription Warehouse Limit Banner */}
+      {atWarehouseLimit && maxWarehouses !== null && (
+        <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <p className="font-bold">
+                {overWarehouseLimit
+                  ? `Warehouse Limit Exceeded (${totalWarehouses} / ${maxWarehouses} used on ${activePlanName})`
+                  : `Warehouse Limit Reached (${totalWarehouses} / ${maxWarehouses} used on ${activePlanName})`}
+              </p>
+              <p className="text-amber-800/90 mt-0.5">
+                {overWarehouseLimit
+                  ? 'Your existing warehouse records remain safe and editable, but creating new warehouses is locked until you upgrade or remove unused locations.'
+                  : 'You can still edit and audit your existing warehouse, or upgrade your plan to add more warehouse locations.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleUpgradeNavigation}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 hover:bg-amber-600 text-white rounded-xl font-bold text-xs shrink-0 transition-colors cursor-pointer"
+          >
+            <span>Upgrade Plan</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="bg-white p-4 rounded-2xl border border-slate-200/80 shadow-xs">
@@ -374,10 +421,16 @@ export const WarehouseManager: React.FC = () => {
             </div>
           </div>
           <div className="text-xl font-bold text-slate-900 mt-2 font-mono">
-            {totalWarehouses} <span className="text-xs font-normal text-slate-400">Warehouses</span>
+            {totalWarehouses}
+            {maxWarehouses !== null && (
+              <span className="text-sm font-semibold text-slate-400"> / {maxWarehouses}</span>
+            )}{' '}
+            <span className="text-xs font-normal text-slate-400">Warehouses</span>
           </div>
-          <span className="text-[11px] text-emerald-600 font-semibold mt-1 block">
-            {activeWarehouses} Active & operational
+          <span className={`text-[11px] font-semibold mt-1 block ${atWarehouseLimit ? 'text-rose-600' : 'text-emerald-600'}`}>
+            {maxWarehouses !== null
+              ? `${activeWarehouses} active • ${activePlanName} limit: ${maxWarehouses}`
+              : `${activeWarehouses} Active & operational`}
           </span>
         </div>
 
@@ -490,10 +543,20 @@ export const WarehouseManager: React.FC = () => {
           {isAdmin && (
             <button
               onClick={handleOpenCreate}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 bg-amber-500 hover:bg-amber-600 text-white rounded-lg text-xs font-bold shadow-xs transition-colors shrink-0"
+              disabled={atWarehouseLimit}
+              title={
+                atWarehouseLimit && maxWarehouses !== null
+                  ? `Plan limit reached (${totalWarehouses}/${maxWarehouses}). Upgrade to add more warehouses.`
+                  : 'Add Warehouse'
+              }
+              className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-bold shadow-xs transition-colors shrink-0 ${
+                atWarehouseLimit
+                  ? 'bg-slate-200 text-slate-500 cursor-not-allowed'
+                  : 'bg-amber-500 hover:bg-amber-600 text-white cursor-pointer'
+              }`}
             >
               <Plus className="w-4 h-4" />
-              <span>Add Warehouse</span>
+              <span>{atWarehouseLimit ? 'Limit Reached' : 'Add Warehouse'}</span>
             </button>
           )}
         </div>
@@ -762,8 +825,17 @@ export const WarehouseManager: React.FC = () => {
 
             <form onSubmit={handleSaveWarehouse} className="flex-1 overflow-y-auto p-6 space-y-4">
               {formError && (
-                <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium">
-                  {formError}
+                <div className="p-3 bg-red-50 border border-red-200 text-red-700 text-xs rounded-xl font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span>{formError}</span>
+                  {/limit reached|upgrade/i.test(formError) && (
+                    <button
+                      type="button"
+                      onClick={handleUpgradeNavigation}
+                      className="px-3 py-1 bg-slate-900 hover:bg-amber-600 text-white rounded-lg text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Upgrade Plan
+                    </button>
+                  )}
                 </div>
               )}
 

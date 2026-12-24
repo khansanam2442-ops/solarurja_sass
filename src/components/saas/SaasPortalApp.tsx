@@ -1107,6 +1107,26 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                                 />
                               </div>
                             </div>
+                            <div className="bg-slate-50 rounded-xl px-3 py-2 border border-slate-100">
+                              <div className="flex items-center justify-between text-[11px] font-semibold text-slate-600">
+                                <span>Warehouses</span>
+                                <span className="font-bold text-slate-900">
+                                  {tenant.usage.warehousesCount ?? 0} / {sub.limits.maxWarehouses ?? 1}
+                                </span>
+                              </div>
+                              <div className="mt-1.5 h-1.5 bg-slate-200 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${
+                                    (tenant.usage.warehousesCount ?? 0) >= (sub.limits.maxWarehouses ?? 1)
+                                      ? 'bg-rose-500'
+                                      : 'bg-teal-500'
+                                  }`}
+                                  style={{
+                                    width: `${Math.min(100, Math.round(((tenant.usage.warehousesCount ?? 0) / Math.max(1, sub.limits.maxWarehouses || 1)) * 100))}%`
+                                  }}
+                                />
+                              </div>
+                            </div>
                           </div>
                         </div>
 
@@ -1254,6 +1274,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                           maxStorageMb: 15360,
                           maxActiveProjects: 500,
                           maxLeads: 10000,
+                          maxWarehouses: 3,
                           maxBranches: 2,
                           gracePeriodDays: 10,
                           enabledModules: [...ALL_MODULES],
@@ -1365,6 +1386,10 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                             <div>
                               <p className="text-slate-400 font-semibold">Leads</p>
                               <p className="font-black text-slate-900">{(plan.maxLeads ?? 500).toLocaleString('en-IN')}</p>
+                            </div>
+                            <div>
+                              <p className="text-slate-400 font-semibold">Warehouses</p>
+                              <p className="font-black text-slate-900">{(plan.maxWarehouses ?? 1).toLocaleString('en-IN')}</p>
                             </div>
                             <div>
                               <p className="text-slate-400 font-semibold">Branches*</p>
@@ -1489,7 +1514,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                               <td className="py-3 px-4 text-slate-600">
                                 {q.billingCycle} • {q.durationDays}d
                                 <p className="text-[10px] text-slate-400">
-                                  {q.maxUsers} users • {(q.maxStorageMb / 1024).toFixed(0)} GB • {(q.maxActiveProjects ?? 5000).toLocaleString('en-IN')} proj • {(q.maxLeads ?? 100000).toLocaleString('en-IN')} leads
+                                  {q.maxUsers} users • {(q.maxStorageMb / 1024).toFixed(0)} GB • {(q.maxActiveProjects ?? 5000).toLocaleString('en-IN')} proj • {(q.maxLeads ?? 100000).toLocaleString('en-IN')} leads • {q.maxWarehouses ?? 50} wh
                                 </p>
                               </td>
                               <td className="py-3 px-4 text-right font-semibold text-slate-800">
@@ -2773,6 +2798,11 @@ const EditTenantModal: React.FC<{
       ? String(tenant.leadLimitOverride)
       : ''
   );
+  const [warehouseLimitOverride, setWarehouseLimitOverride] = useState(
+    tenant.warehouseLimitOverride !== null && tenant.warehouseLimitOverride !== undefined
+      ? String(tenant.warehouseLimitOverride)
+      : ''
+  );
   const [branchLimitOverride, setBranchLimitOverride] = useState(
     tenant.branchLimitOverride !== null && tenant.branchLimitOverride !== undefined
       ? String(tenant.branchLimitOverride)
@@ -2843,6 +2873,7 @@ const EditTenantModal: React.FC<{
         storageLimitMbOverride: storageLimitMbOverride ? Number(storageLimitMbOverride) : null,
         activeProjectLimitOverride: activeProjectLimitOverride ? Number(activeProjectLimitOverride) : null,
         leadLimitOverride: leadLimitOverride ? Number(leadLimitOverride) : null,
+        warehouseLimitOverride: warehouseLimitOverride ? Number(warehouseLimitOverride) : null,
         branchLimitOverride: branchLimitOverride ? Number(branchLimitOverride) : null,
         ...(slugChanged ? { subdomain: normalizedNextSlug, confirmSlugChange: true } : {})
       });
@@ -2996,6 +3027,17 @@ const EditTenantModal: React.FC<{
               min={1}
               value={leadLimitOverride}
               onChange={(e) => setLeadLimitOverride(e.target.value)}
+              placeholder="Inherit from plan"
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Warehouse Limit Override</label>
+            <input
+              type="number"
+              min={1}
+              value={warehouseLimitOverride}
+              onChange={(e) => setWarehouseLimitOverride(e.target.value)}
               placeholder="Inherit from plan"
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
@@ -3312,6 +3354,7 @@ const PlanEditorModal: React.FC<{
   const [maxStorageMb, setMaxStorageMb] = useState(String(initialPlan.maxStorageMb || 2048));
   const [maxActiveProjects, setMaxActiveProjects] = useState(String(initialPlan.maxActiveProjects ?? 25));
   const [maxLeads, setMaxLeads] = useState(String(initialPlan.maxLeads ?? 500));
+  const [maxWarehouses, setMaxWarehouses] = useState(String(initialPlan.maxWarehouses ?? 1));
   const [maxBranches, setMaxBranches] = useState(
     initialPlan.maxBranches !== null && initialPlan.maxBranches !== undefined ? String(initialPlan.maxBranches) : ''
   );
@@ -3364,6 +3407,7 @@ const PlanEditorModal: React.FC<{
         maxStorageMb: Number(maxStorageMb || 2048),
         maxActiveProjects: Number(maxActiveProjects || 25),
         maxLeads: Number(maxLeads || 500),
+        maxWarehouses: Math.max(1, Number(maxWarehouses || 1)),
         maxBranches: maxBranches ? Number(maxBranches) : null,
         gracePeriodDays: Number(gracePeriodDays ?? 7),
         enabledModules: derivedModules,
@@ -3519,6 +3563,16 @@ const PlanEditorModal: React.FC<{
               min={1}
               value={maxLeads}
               onChange={(e) => setMaxLeads(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Warehouses</label>
+            <input
+              type="number"
+              min={1}
+              value={maxWarehouses}
+              onChange={(e) => setMaxWarehouses(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>
@@ -3796,6 +3850,7 @@ const CreateCustomQuoteModal: React.FC<{
   const [maxStorageMb, setMaxStorageMb] = useState('102400');
   const [maxActiveProjects, setMaxActiveProjects] = useState('5000');
   const [maxLeads, setMaxLeads] = useState('100000');
+  const [maxWarehouses, setMaxWarehouses] = useState('50');
   const [maxBranches, setMaxBranches] = useState('25');
   const [gracePeriodDays, setGracePeriodDays] = useState('15');
   const [validUntil, setValidUntil] = useState(() => {
@@ -3830,6 +3885,7 @@ const CreateCustomQuoteModal: React.FC<{
         maxStorageMb: Number(maxStorageMb || 102400),
         maxActiveProjects: Number(maxActiveProjects || 5000),
         maxLeads: Number(maxLeads || 100000),
+        maxWarehouses: Math.max(1, Number(maxWarehouses || 50)),
         maxBranches: maxBranches ? Number(maxBranches) : null,
         gracePeriodDays: Number(gracePeriodDays || 15),
         validUntil: validUntil || null,
@@ -3964,6 +4020,17 @@ const CreateCustomQuoteModal: React.FC<{
               min={1}
               value={maxLeads}
               onChange={(e) => setMaxLeads(e.target.value)}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
+            />
+          </div>
+
+          <div>
+            <label className="block font-bold text-slate-700 mb-1">Max Warehouses</label>
+            <input
+              type="number"
+              min={1}
+              value={maxWarehouses}
+              onChange={(e) => setMaxWarehouses(e.target.value)}
               className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl"
             />
           </div>

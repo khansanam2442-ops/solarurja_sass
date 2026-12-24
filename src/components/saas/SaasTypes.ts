@@ -33,6 +33,7 @@ export interface SubscriptionPlan {
   maxStorageMb: number;
   maxActiveProjects?: number;
   maxLeads?: number;
+  maxWarehouses?: number;
   maxBranches?: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
@@ -64,6 +65,7 @@ export interface CustomQuoteRecord {
   maxStorageMb: number;
   maxActiveProjects?: number;
   maxLeads?: number;
+  maxWarehouses?: number;
   maxBranches?: number | null;
   gracePeriodDays: number;
   enabledModules: string[];
@@ -135,6 +137,7 @@ export interface EffectiveSubscriptionInfo {
     maxStorageMb: number;
     maxActiveProjects?: number;
     maxLeads?: number;
+    maxWarehouses?: number;
     maxBranches?: number | null;
     branchesSupported?: boolean;
     enabledModules: string[];
@@ -179,6 +182,7 @@ export interface PublicSubscriptionPlan {
   maxStorageMb?: number;
   maxActiveProjects?: number;
   maxLeads?: number;
+  maxWarehouses?: number;
   maxBranches?: number | null;
   branchesSupported?: boolean;
   gracePeriodDays?: number;
@@ -345,6 +349,8 @@ export interface TenantUsageStats {
   projectsCount: number;
   activeProjectsCount?: number;
   leadsCount?: number;
+  warehousesCount?: number;
+  branchesCount?: number;
   invoicesCount: number;
 }
 
@@ -393,6 +399,7 @@ export interface TenantRecord {
   storageLimitMbOverride?: number | null;
   activeProjectLimitOverride?: number | null;
   leadLimitOverride?: number | null;
+  warehouseLimitOverride?: number | null;
   branchLimitOverride?: number | null;
   enabledModulesOverride?: string[] | null;
   enabledMenuPermissionsOverride?: string[] | null;

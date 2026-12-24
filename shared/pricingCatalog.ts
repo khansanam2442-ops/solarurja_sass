@@ -23,6 +23,7 @@ export interface OfficialPlanDefinition {
   maxStorageMb: number;
   maxActiveProjects: number;
   maxLeads: number;
+  maxWarehouses: number;
   maxBranches: number | null;
   gracePeriodDays: number;
   sortOrder: number;
@@ -139,6 +140,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     maxStorageMb: 2048,
     maxActiveProjects: 25,
     maxLeads: 500,
+    maxWarehouses: 1,
     maxBranches: null,
     gracePeriodDays: 7,
     sortOrder: 1,
@@ -180,6 +182,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     maxStorageMb: 5120,
     maxActiveProjects: 100,
     maxLeads: 2500,
+    maxWarehouses: 1,
     maxBranches: null,
     gracePeriodDays: 7,
     sortOrder: 2,
@@ -197,6 +200,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
       'Standard reports'
     ],
     restrictions: [
+      'Maximum 1 warehouse',
       'No live tracking',
       'No advanced HRMS or payroll',
       'No multi-branch administration',
@@ -219,6 +223,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     maxStorageMb: 15360,
     maxActiveProjects: 500,
     maxLeads: 10000,
+    maxWarehouses: 3,
     maxBranches: 2,
     gracePeriodDays: 10,
     sortOrder: 3,
@@ -238,6 +243,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
       'Priority support'
     ],
     restrictions: [
+      'Up to 3 warehouses',
       'No custom integrations',
       'No white-label branding',
       'Up to 2 branches only if multi-branch functionality exists'
@@ -259,6 +265,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     maxStorageMb: 51200,
     maxActiveProjects: 2000,
     maxLeads: 50000,
+    maxWarehouses: 15,
     maxBranches: 10,
     gracePeriodDays: 14,
     sortOrder: 4,
@@ -277,6 +284,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
       'Priority support'
     ],
     restrictions: [
+      'Up to 15 warehouses',
       'Custom API and external integrations quoted separately',
       'Up to 10 branches only if multi-branch functionality exists'
     ]
@@ -297,6 +305,7 @@ export const OFFICIAL_PRICING_PLANS: readonly OfficialPlanDefinition[] = [
     maxStorageMb: 102400,
     maxActiveProjects: 5000,
     maxLeads: 100000,
+    maxWarehouses: 50,
     maxBranches: 25,
     gracePeriodDays: 15,
     sortOrder: 5,
@@ -333,6 +342,7 @@ export const FREE_TRIAL_PLAN = {
   maxStorageMb: 512,
   maxActiveProjects: 25,
   maxLeads: 250,
+  maxWarehouses: 1,
   maxBranches: null,
   gracePeriodDays: 0,
   sortOrder: 0,

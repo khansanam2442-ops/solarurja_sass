@@ -10,7 +10,8 @@ import {
   Clock,
   Eye,
   RefreshCw,
-  ShieldCheck
+  ShieldCheck,
+  Building2
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { useAuth } from '../../context/AuthContext';
@@ -45,6 +46,8 @@ export const TenantSubscriptionPanel: React.FC = () => {
     projectsCount: 0,
     activeProjectsCount: 0,
     leadsCount: 0,
+    warehousesCount: 0,
+    branchesCount: 0,
     invoicesCount: 0
   });
   const [availablePlans, setAvailablePlans] = useState<SubscriptionPlan[]>([]);
@@ -68,7 +71,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
       ]);
       setTenant(subData.tenant);
       setSubscription(subData.subscription);
-      setUsage(subData.usage || { usersCount: 0, storageUsedMb: 0, customersCount: 0, projectsCount: 0, activeProjectsCount: 0, leadsCount: 0, invoicesCount: 0 });
+      setUsage(subData.usage || { usersCount: 0, storageUsedMb: 0, customersCount: 0, projectsCount: 0, activeProjectsCount: 0, leadsCount: 0, warehousesCount: 0, branchesCount: 0, invoicesCount: 0 });
       setInvoices(subData.invoices || []);
       setAvailablePlans(subData.availablePlans || []);
       setTickets(ticketList || []);
@@ -131,12 +134,20 @@ export const TenantSubscriptionPanel: React.FC = () => {
   const maxStorageMb = subscription?.limits?.maxStorageMb || 1;
   const maxActiveProjects = subscription?.limits?.maxActiveProjects || 25;
   const maxLeads = subscription?.limits?.maxLeads || 500;
+  const maxWarehouses = Math.max(1, Number(subscription?.limits?.maxWarehouses ?? 1));
+  const maxBranches = subscription?.limits?.maxBranches ?? null;
   const activeProjectsCount = usage.activeProjectsCount ?? usage.projectsCount ?? 0;
   const leadsCount = usage.leadsCount ?? 0;
+  const warehousesCount = usage.warehousesCount ?? 0;
+  const branchesCount = usage.branchesCount ?? 0;
   const userPct = Math.min(100, Math.round((usage.usersCount / Math.max(1, maxUsers)) * 100));
   const storagePct = Math.min(100, Math.round((usage.storageUsedMb / Math.max(1, maxStorageMb)) * 100));
   const projectPct = Math.min(100, Math.round((activeProjectsCount / Math.max(1, maxActiveProjects)) * 100));
   const leadPct = Math.min(100, Math.round((leadsCount / Math.max(1, maxLeads)) * 100));
+  const warehousePct = Math.min(100, Math.round((warehousesCount / Math.max(1, maxWarehouses)) * 100));
+  const branchPct = maxBranches ? Math.min(100, Math.round((branchesCount / Math.max(1, maxBranches)) * 100)) : 0;
+  const barTone = (pct: number, defaultCls: string) =>
+    pct >= 100 ? 'bg-rose-500' : pct >= 80 ? 'bg-amber-500' : defaultCls;
   const upgradeOptions = availablePlans.filter((p) => p.isActive && p.id !== subscription?.planId);
 
   return (
@@ -189,7 +200,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
             <div className="flex items-center justify-between font-bold text-slate-700">
               <span className="flex items-center gap-1.5">
@@ -200,9 +211,32 @@ export const TenantSubscriptionPanel: React.FC = () => {
               </span>
             </div>
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
-              <div className="h-full bg-indigo-600 rounded-full" style={{ width: `${userPct}%` }} />
+              <div className={`h-full rounded-full ${barTone(userPct, 'bg-indigo-600')}`} style={{ width: `${userPct}%` }} />
             </div>
-            <p className="text-[11px] text-slate-500 mt-1.5">{userPct}% of licensed seats used</p>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {usage.usersCount > maxUsers
+                ? 'Over limit after plan change — existing accounts preserved'
+                : `${userPct}% of licensed seats used`}
+            </p>
+          </div>
+
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            <div className="flex items-center justify-between font-bold text-slate-700">
+              <span className="flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-teal-600" /> Warehouses
+              </span>
+              <span>
+                {warehousesCount} / {maxWarehouses}
+              </span>
+            </div>
+            <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div className={`h-full rounded-full ${barTone(warehousePct, 'bg-teal-500')}`} style={{ width: `${warehousePct}%` }} />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {warehousesCount > maxWarehouses
+                ? 'Over limit after plan change — existing warehouses preserved'
+                : `${warehousePct}% of warehouse limit used`}
+            </p>
           </div>
 
           <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
@@ -215,7 +249,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
               </span>
             </div>
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
-              <div className="h-full bg-amber-500 rounded-full" style={{ width: `${storagePct}%` }} />
+              <div className={`h-full rounded-full ${barTone(storagePct, 'bg-amber-500')}`} style={{ width: `${storagePct}%` }} />
             </div>
             <p className="text-[11px] text-slate-500 mt-1.5">{storagePct}% of {(maxStorageMb / 1024).toFixed(0)} GB quota used</p>
           </div>
@@ -230,10 +264,12 @@ export const TenantSubscriptionPanel: React.FC = () => {
               </span>
             </div>
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
-              <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${projectPct}%` }} />
+              <div className={`h-full rounded-full ${barTone(projectPct, 'bg-emerald-500')}`} style={{ width: `${projectPct}%` }} />
             </div>
             <p className="text-[11px] text-slate-500 mt-1.5">
-              {usage.projectsCount} total • {usage.customersCount} customers
+              {activeProjectsCount > maxActiveProjects
+                ? 'Over limit after plan change — existing projects preserved'
+                : `${usage.projectsCount} total • ${usage.customersCount} customers`}
             </p>
           </div>
 
@@ -247,9 +283,32 @@ export const TenantSubscriptionPanel: React.FC = () => {
               </span>
             </div>
             <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
-              <div className="h-full bg-sky-500 rounded-full" style={{ width: `${leadPct}%` }} />
+              <div className={`h-full rounded-full ${barTone(leadPct, 'bg-sky-500')}`} style={{ width: `${leadPct}%` }} />
             </div>
-            <p className="text-[11px] text-slate-500 mt-1.5">{leadPct}% of lead quota used</p>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {leadsCount > maxLeads
+                ? 'Over limit after plan change — existing leads preserved'
+                : `${leadPct}% of lead quota used`}
+            </p>
+          </div>
+
+          <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200/70">
+            <div className="flex items-center justify-between font-bold text-slate-700">
+              <span className="flex items-center gap-1.5">
+                <Building2 className="w-4 h-4 text-violet-600" /> Branches
+              </span>
+              <span>
+                {maxBranches ? `${branchesCount} / ${maxBranches}` : 'Not Included'}
+              </span>
+            </div>
+            <div className="mt-2 h-2 bg-slate-200 rounded-full overflow-hidden">
+              <div className={`h-full rounded-full ${maxBranches ? barTone(branchPct, 'bg-violet-500') : 'bg-slate-300'}`} style={{ width: `${maxBranches ? branchPct : 0}%` }} />
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1.5">
+              {maxBranches
+                ? `${branchPct}% of branch limit used`
+                : 'Upgrade plan to enable multi-branch'}
+            </p>
           </div>
         </div>
 
@@ -321,7 +380,7 @@ export const TenantSubscriptionPanel: React.FC = () => {
                       </p>
                     )}
                     <p className="text-[10px] font-semibold text-slate-600 pt-1">
-                      {plan.maxUsers} users • {(plan.maxStorageMb / 1024).toFixed(0)} GB •{' '}
+                      {plan.maxUsers} users • {plan.maxWarehouses ?? 1} warehouse{(plan.maxWarehouses ?? 1) > 1 ? 's' : ''} • {(plan.maxStorageMb / 1024).toFixed(0)} GB •{' '}
                       {(plan.maxActiveProjects ?? 25).toLocaleString('en-IN')} active projects •{' '}
                       {(plan.maxLeads ?? 500).toLocaleString('en-IN')} leads
                     </p>

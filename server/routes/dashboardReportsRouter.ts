@@ -845,6 +845,16 @@ export function createDashboardReportsRouter(deps: DashboardReportsDeps): Router
           used: usage.leadsCount,
           limit: limits.maxLeads,
           remaining: Math.max(0, limits.maxLeads - usage.leadsCount)
+        },
+        warehouses: {
+          used: usage.warehousesCount ?? 0,
+          limit: (limits as any).maxWarehouses ?? 1,
+          remaining: Math.max(0, ((limits as any).maxWarehouses ?? 1) - (usage.warehousesCount ?? 0))
+        },
+        branches: {
+          used: usage.branchesCount ?? 0,
+          limit: limits.maxBranches ?? null,
+          remaining: limits.maxBranches ? Math.max(0, limits.maxBranches - (usage.branchesCount ?? 0)) : 0
         }
       } : null;
 

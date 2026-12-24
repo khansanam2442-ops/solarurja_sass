@@ -25,6 +25,15 @@ import {
   portalContextMiddleware,
   RequestWithTenant
 } from './middleware/tenantContext';
+import {
+  assertActiveSubscriptionInfo,
+  assertQuotaOrThrow,
+  computeNetNewActiveUsers,
+  getTenantUserMap,
+  isActiveUserStatus,
+  sendPlanErrorResponse,
+  withTenantQuotaLock
+} from './services/planEntitlementService';
 
 let expirySchedulerStarted = false;
 
@@ -1583,10 +1592,26 @@ async function createServerApp(httpServer?: http.Server) {
     ['ADMIN', 'SUPER ADMIN'].includes(String(role || '').trim().toUpperCase());
 
   // Create Employee Login Account endpoint (Persisted to MySQL solar_users and solar_employee)
-  app.post(['/api/admin/create-employee-account', '/api/admin/create-user'], enforceTenantUserLimit as any, async (req, res) => {
+  app.post(['/api/admin/create-employee-account', '/api/admin/create-user'], async (req, res) => {
     try {
       const actor = await verifyAdminOrHrSession(req, res);
       if (!actor) return;
+
+      const portalCtx = (req as RequestWithTenant).portalContext;
+      const tenantId = portalCtx?.tenantId || 'default';
+      const sub = portalCtx?.portalMode === 'TENANT'
+        ? assertActiveSubscriptionInfo(portalCtx.subscription)
+        : portalCtx?.subscription;
+      if (sub && !sub.limits.enabledModules.includes('users')) {
+        res.status(403).json({
+          success: false,
+          code: 'MODULE_NOT_IN_PLAN',
+          module: 'users',
+          upgradeRequired: true,
+          message: `The "users" module is not included in your active "${sub.planName}" subscription plan.`
+        });
+        return;
+      }
 
       const { id, email, password, displayName, systemRole, employeeCode, phone, department, designation, isFieldWorker, is_field_worker } = req.body || {};
 
@@ -1630,20 +1655,33 @@ async function createServerApp(httpServer?: http.Server) {
       const rawFw = isFieldWorker !== undefined ? isFieldWorker : is_field_worker;
       const resolvedFieldWorker = rawFw !== undefined ? Boolean(rawFw === true || rawFw === 1 || rawFw === 'true' || rawFw === '1') : undefined;
 
-      // Save user record to MySQL with bcrypt password hashing
-      const savedUser = await dbManager.saveUser({
-        id: uid,
-        name: cleanName,
-        email: cleanEmail,
-        password: password.trim(),
-        role: cleanRole,
-        employee_id: cleanCode,
-        phone: phone || '',
-        department: department || 'Operations',
-        designation: designation || cleanRole,
-        ...(resolvedFieldWorker !== undefined ? { isFieldWorker: resolvedFieldWorker } : {}),
-        status: 'ACTIVE'
-      }, { actor });
+      // Enforce user seat limit atomically inside per-tenant lock & save user record to MySQL
+      const savedUser = await withTenantQuotaLock(tenantId, 'users', async () => {
+        if (sub) {
+          const existingMap = await getTenantUserMap(tenantId);
+          const delta = computeNetNewActiveUsers(existingMap, [{ id: uid, email: cleanEmail, status: 'ACTIVE' }]);
+          if (delta > 0) {
+            const activeIds = new Set<string>();
+            for (const u of existingMap.values()) {
+              if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+            }
+            assertQuotaOrThrow(sub, 'users', activeIds.size, delta);
+          }
+        }
+        return dbManager.saveUser({
+          id: uid,
+          name: cleanName,
+          email: cleanEmail,
+          password: password.trim(),
+          role: cleanRole,
+          employee_id: cleanCode,
+          phone: phone || '',
+          department: department || 'Operations',
+          designation: designation || cleanRole,
+          ...(resolvedFieldWorker !== undefined ? { isFieldWorker: resolvedFieldWorker } : {}),
+          status: 'ACTIVE'
+        }, { actor });
+      });
 
       // Save corresponding employee record to MySQL
       await dbManager.saveEmployee({
@@ -1671,6 +1709,7 @@ async function createServerApp(httpServer?: http.Server) {
         message: 'Account provisioned and securely saved to MySQL.'
       });
     } catch (err: any) {
+      if (sendPlanErrorResponse(res, err)) return;
       console.error('[Create Employee Account Error]:', err?.message || err);
       const status = typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 400;
       res.status(status).json({
@@ -1685,6 +1724,22 @@ async function createServerApp(httpServer?: http.Server) {
     try {
       const actor = await verifyAdminOrHrSession(req, res);
       if (!actor) return;
+
+      const portalCtx = (req as RequestWithTenant).portalContext;
+      const tenantId = portalCtx?.tenantId || 'default';
+      const sub = portalCtx?.portalMode === 'TENANT'
+        ? assertActiveSubscriptionInfo(portalCtx.subscription)
+        : portalCtx?.subscription;
+      if (sub && !sub.limits.enabledModules.includes('users')) {
+        res.status(403).json({
+          success: false,
+          code: 'MODULE_NOT_IN_PLAN',
+          module: 'users',
+          upgradeRequired: true,
+          message: `The "users" module is not included in your active "${sub.planName}" subscription plan.`
+        });
+        return;
+      }
 
       const { uid, password, disabled, name, displayName, systemRole, role, phone, department, designation, employeeCode, isFieldWorker, is_field_worker } = req.body || {};
 
@@ -1726,7 +1781,20 @@ async function createServerApp(httpServer?: http.Server) {
         userUpdates.isFieldWorker = Boolean(rawFw === true || rawFw === 1 || rawFw === 'true' || rawFw === '1');
       }
 
-      await dbManager.saveUser(userUpdates, { updateOnly: true, actor });
+      await withTenantQuotaLock(tenantId, 'users', async () => {
+        if (sub && statusValue === 'ACTIVE') {
+          const existingMap = await getTenantUserMap(tenantId);
+          const delta = computeNetNewActiveUsers(existingMap, [{ id: uid, status: 'ACTIVE' }]);
+          if (delta > 0) {
+            const activeIds = new Set<string>();
+            for (const u of existingMap.values()) {
+              if (isActiveUserStatus(u.status) && u.id) activeIds.add(u.id);
+            }
+            assertQuotaOrThrow(sub, 'users', activeIds.size, delta);
+          }
+        }
+        await dbManager.saveUser(userUpdates, { updateOnly: true, actor });
+      });
 
       // Update password only after saveUser verifies target existence & authorization
       if (password && typeof password === 'string' && password.trim().length >= 6) {
@@ -1739,6 +1807,7 @@ async function createServerApp(httpServer?: http.Server) {
         message: 'Account updated successfully in MySQL.'
       });
     } catch (err: any) {
+      if (sendPlanErrorResponse(res, err)) return;
       console.error('[Update Employee Account Error]:', err?.message || err);
       const status = typeof err?.statusCode === 'number' ? err.statusCode : 400;
       res.status(status).json({
