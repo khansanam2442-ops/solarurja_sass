@@ -260,7 +260,26 @@ class ApiClient {
     timeoutMs = 15000
   ): Promise<Response> {
     const method = (init.method || 'GET').toUpperCase();
-    const requestId = headers['X-Request-Id'] || headers['x-request-id'] || this.generateRequestId();
+    const mergedHeaders: Record<string, string> = {};
+    if (init.headers) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((value, key) => {
+          mergedHeaders[key] = value;
+        });
+      } else if (Array.isArray(init.headers)) {
+        for (const [key, value] of init.headers) {
+          mergedHeaders[key] = value;
+        }
+      } else {
+        Object.assign(mergedHeaders, init.headers);
+      }
+    }
+    Object.assign(mergedHeaders, headers);
+
+    const requestId =
+      mergedHeaders['X-Request-Id'] ||
+      mergedHeaders['x-request-id'] ||
+      this.generateRequestId();
     const hasCallerSignal = Boolean(init.signal);
     const controller = hasCallerSignal ? null : new AbortController();
     const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
@@ -269,7 +288,7 @@ class ApiClient {
       return await fetch(url, {
         ...init,
         cache: init.cache || 'no-store',
-        headers,
+        headers: mergedHeaders,
         credentials: init.credentials || 'include',
         signal: init.signal || controller?.signal
       });
@@ -4323,15 +4342,20 @@ class ApiClient {
   }
 
   async submitPublicEnquiry(payload: PublicEnquiryPayload): Promise<PublicEnquiryResult> {
+    const requestHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      'X-Request-Id': this.generateRequestId()
+    };
     const res = await this.fetchWithTimeout(
       `${this.getBaseUrl()}/public/enquiries`,
       {
         method: 'POST',
         credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
+        headers: requestHeaders,
         body: JSON.stringify(payload)
       },
-      {}
+      requestHeaders
     );
     return (await this.parseJsonStrict(res, 'Unable to submit enquiry')) as PublicEnquiryResult;
   }

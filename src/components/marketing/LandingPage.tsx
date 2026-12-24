@@ -273,7 +273,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   // Contact form state
   const [formState, setFormState] = useState({
-    name: '',
+    firstName: '',
+    lastName: '',
     organization: '',
     email: '',
     phone: '',
@@ -346,6 +347,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     }
   };
 
+  const mapServerFieldErrors = (rawErrors: Record<string, string>): Record<string, string> => {
+    const mapped: Record<string, string> = {};
+    for (const [key, value] of Object.entries(rawErrors)) {
+      if (key === 'name' && !rawErrors.firstName) {
+        mapped.firstName = value;
+      } else {
+        mapped[key] = value;
+      }
+    }
+    return mapped;
+  };
+
+  const focusFirstErrorField = (errors: Record<string, string>) => {
+    const fieldIdMap: Record<string, string> = {
+      firstName: 'enq-first-name',
+      lastName: 'enq-last-name',
+      name: 'enq-first-name',
+      organization: 'enq-org',
+      email: 'enq-email',
+      phone: 'enq-phone',
+      message: 'enq-message'
+    };
+    const firstKey = Object.keys(errors)[0];
+    const targetEl = firstKey && fieldIdMap[firstKey] ? document.getElementById(fieldIdMap[firstKey]) : null;
+    if (targetEl && typeof targetEl.focus === 'function') {
+      targetEl.focus();
+    }
+  };
+
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submittingRef.current) return;
@@ -353,25 +383,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     setSubmitSuccess(null);
 
     const validation = validateEnquiryInput({
-      ...formState,
+      firstName: formState.firstName,
+      lastName: formState.lastName,
+      organization: formState.organization,
+      email: formState.email,
+      phone: formState.phone,
+      enquiryType: formState.enquiryType,
+      interestedPlan: formState.interestedPlan,
+      message: formState.message,
       sourcePath: window.location.pathname || '/'
     });
 
     if ('fieldErrors' in validation) {
-      setFieldErrors(validation.fieldErrors);
+      const normalizedErrors = mapServerFieldErrors(validation.fieldErrors);
+      setFieldErrors(normalizedErrors);
       setSubmitError('Please fix the highlighted fields before submitting your enquiry.');
-      const firstKey = Object.keys(validation.fieldErrors)[0];
-      const fieldIdMap: Record<string, string> = {
-        name: 'enq-name',
-        organization: 'enq-org',
-        email: 'enq-email',
-        phone: 'enq-phone',
-        message: 'enq-message'
-      };
-      const targetEl = firstKey && fieldIdMap[firstKey] ? document.getElementById(fieldIdMap[firstKey]) : null;
-      if (targetEl && typeof targetEl.focus === 'function') {
-        targetEl.focus();
-      }
+      focusFirstErrorField(normalizedErrors);
       return;
     }
 
@@ -397,7 +424,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         message: result.message || 'Thank you. Your enquiry has been submitted.'
       });
       setFormState({
-        name: '',
+        firstName: '',
+        lastName: '',
         organization: '',
         email: '',
         phone: '',
@@ -408,7 +436,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       });
     } catch (err: any) {
       if (err?.fieldErrors && typeof err.fieldErrors === 'object') {
-        setFieldErrors(err.fieldErrors);
+        const normalizedErrors = mapServerFieldErrors(err.fieldErrors);
+        setFieldErrors(normalizedErrors);
+        focusFirstErrorField(normalizedErrors);
       }
       setSubmitError(
         String(
@@ -1064,57 +1094,83 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                   <div className="grid sm:grid-cols-2 gap-4">
                     <div>
-                      <label htmlFor="enq-name" className="block text-sm font-semibold text-slate-800 mb-1.5">
-                        Full Name *
+                      <label htmlFor="enq-first-name" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        First Name *
                       </label>
                       <input
-                        id="enq-name"
-                        name="name"
+                        id="enq-first-name"
+                        name="firstName"
                         type="text"
                         required
-                        autoComplete="name"
-                        maxLength={120}
-                        value={formState.name}
-                        aria-invalid={Boolean(fieldErrors.name)}
-                        aria-describedby={fieldErrors.name ? 'enq-name-error' : undefined}
-                        onChange={(e) => updateEnquiryField('name', e.target.value)}
-                        placeholder="Your name"
+                        autoComplete="given-name"
+                        maxLength={80}
+                        value={formState.firstName}
+                        aria-invalid={Boolean(fieldErrors.firstName)}
+                        aria-describedby={fieldErrors.firstName ? 'enq-first-name-error' : undefined}
+                        onChange={(e) => updateEnquiryField('firstName', e.target.value)}
+                        placeholder="First name"
                         className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                          fieldErrors.name
+                          fieldErrors.firstName
                             ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
                             : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
                         }`}
                       />
-                      {fieldErrors.name && (
-                        <p id="enq-name-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.name}</p>
+                      {fieldErrors.firstName && (
+                        <p id="enq-first-name-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.firstName}</p>
                       )}
                     </div>
                     <div>
-                      <label htmlFor="enq-org" className="block text-sm font-semibold text-slate-800 mb-1.5">
-                        Organization / Company *
+                      <label htmlFor="enq-last-name" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                        Last Name <span className="font-normal text-slate-400">(optional)</span>
                       </label>
                       <input
-                        id="enq-org"
-                        name="organization"
+                        id="enq-last-name"
+                        name="lastName"
                         type="text"
-                        required
-                        autoComplete="organization"
-                        maxLength={160}
-                        value={formState.organization}
-                        aria-invalid={Boolean(fieldErrors.organization)}
-                        aria-describedby={fieldErrors.organization ? 'enq-org-error' : undefined}
-                        onChange={(e) => updateEnquiryField('organization', e.target.value)}
-                        placeholder="Solar company name"
+                        autoComplete="family-name"
+                        maxLength={80}
+                        value={formState.lastName}
+                        aria-invalid={Boolean(fieldErrors.lastName)}
+                        aria-describedby={fieldErrors.lastName ? 'enq-last-name-error' : undefined}
+                        onChange={(e) => updateEnquiryField('lastName', e.target.value)}
+                        placeholder="Last name"
                         className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
-                          fieldErrors.organization
+                          fieldErrors.lastName
                             ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
                             : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
                         }`}
                       />
-                      {fieldErrors.organization && (
-                        <p id="enq-org-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.organization}</p>
+                      {fieldErrors.lastName && (
+                        <p id="enq-last-name-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.lastName}</p>
                       )}
                     </div>
+                  </div>
+
+                  <div>
+                    <label htmlFor="enq-org" className="block text-sm font-semibold text-slate-800 mb-1.5">
+                      Organization / Company *
+                    </label>
+                    <input
+                      id="enq-org"
+                      name="organization"
+                      type="text"
+                      required
+                      autoComplete="organization"
+                      maxLength={160}
+                      value={formState.organization}
+                      aria-invalid={Boolean(fieldErrors.organization)}
+                      aria-describedby={fieldErrors.organization ? 'enq-org-error' : undefined}
+                      onChange={(e) => updateEnquiryField('organization', e.target.value)}
+                      placeholder="Solar company name"
+                      className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                        fieldErrors.organization
+                          ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                          : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                      }`}
+                    />
+                    {fieldErrors.organization && (
+                      <p id="enq-org-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.organization}</p>
+                    )}
                   </div>
 
                   <div className="grid sm:grid-cols-2 gap-4">

@@ -493,9 +493,17 @@ apiRouter.get('/public/branding/logo/:slug/:filename', async (req: Request, res:
 // Public marketing website Contact / Enquiry endpoint (shared validation, rate-limited, parameterized MySQL persistence, tracked email notification)
 apiRouter.post('/public/enquiries', enquiryRateLimiter, async (req: Request, res: Response) => {
   try {
-    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_REQUEST_BODY',
+        error: 'Invalid request payload. Please submit the enquiry form with Content-Type: application/json.',
+        message: 'Invalid request payload. Please submit the enquiry form with Content-Type: application/json.'
+      });
+    }
+    const body = req.body as Record<string, unknown>;
     // Simple honeypot field — silently accept spam bots without writing to DB
-    const websiteTrap = String(body.website || '').trim();
+    const websiteTrap = typeof body.website === 'string' ? body.website.trim() : '';
     if (websiteTrap.length > 0) {
       return res.status(200).json({
         success: true,
@@ -526,7 +534,12 @@ apiRouter.post('/public/enquiries', enquiryRateLimiter, async (req: Request, res
     if (!duplicate) {
       // Bound email delivery wait so the enquiry form never hangs on slow SMTP servers
       // while still tracking delivery status accurately in MySQL.
-      const emailPromise = enquiryService.sendEnquiryNotificationWithTracking(enquiry);
+      const emailPromise = enquiryService
+        .sendEnquiryNotificationWithTracking(enquiry)
+        .catch((emailErr: any) => {
+          console.warn('[Public Enquiry] Background email notification error:', emailErr?.message || emailErr);
+          return { status: 'FAILED' as const };
+        });
       const outcome = await Promise.race([
         emailPromise,
         new Promise<{ status: 'PENDING' }>((resolve) =>

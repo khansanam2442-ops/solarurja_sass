@@ -70,56 +70,89 @@ export type EnquiryValidationResult =
   | { valid: true; data: NormalizedEnquiryInput }
   | { valid: false; fieldErrors: Record<string, string>; error: string };
 
+function cleanString(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value
+    .replace(/[\u200B-\u200D\uFEFF]/g, '')
+    .replace(/\u00A0/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
 /**
  * Shared frontend + backend validation for the public Solar Urja ERP enquiry form.
- * Supports either a single `name` field (single first name or full name) or separate
- * `firstName` / `lastName` fields cleanly so names are never falsely rejected.
+ * Supports either separate `firstName`/`lastName` (or snake_case aliases) or a single
+ * `name`/`fullName` field consistently across client and server.
  */
 export function validateEnquiryInput(raw: Record<string, unknown> | null | undefined): EnquiryValidationResult {
-  const body = raw && typeof raw === 'object' ? raw : {};
+  const body = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
 
-  const rawFirst = String(body.firstName ?? '').trim().replace(/\s+/g, ' ');
-  const rawLast = String(body.lastName ?? '').trim().replace(/\s+/g, ' ');
-  const rawFull = String(body.name ?? '').trim().replace(/\s+/g, ' ');
+  const rawFirst = cleanString(body.firstName ?? body.first_name);
+  const rawLast = cleanString(body.lastName ?? body.last_name);
+  const rawFull = cleanString(body.name ?? body.fullName ?? body.full_name);
 
-  let name = rawFull;
   let firstName: string | null = rawFirst || null;
   let lastName: string | null = rawLast || null;
+  let name = rawFull;
 
-  if (!name && (rawFirst || rawLast)) {
-    name = [rawFirst, rawLast].filter(Boolean).join(' ').trim();
-  } else if (name && !firstName) {
+  if (firstName || lastName) {
+    name = [firstName, lastName].filter(Boolean).join(' ').trim();
+  } else if (name) {
     const parts = name.split(' ');
     firstName = parts[0] || null;
     lastName = parts.length > 1 ? parts.slice(1).join(' ') : null;
   }
 
-  const organization = String(body.organization ?? '').trim().replace(/\s+/g, ' ');
-  const email = String(body.email ?? '').trim().toLowerCase();
-  const phone = String(body.phone ?? '').trim().replace(/\s+/g, ' ');
-  const message = String(body.message ?? '').trim();
+  const organization = cleanString(body.organization ?? body.company);
+  const email = cleanString(body.email).toLowerCase();
+  const phone = cleanString(body.phone);
+  const message =
+    typeof body.message === 'string'
+      ? body.message.replace(/[\u200B-\u200D\uFEFF]/g, '').replace(/\u00A0/g, ' ').trim()
+      : '';
 
-  const rawType = String(body.enquiryType ?? 'GENERAL').trim().toUpperCase();
+  const rawType = cleanString(body.enquiryType ?? body.enquiry_type ?? 'GENERAL').toUpperCase();
   const enquiryType: EnquiryType = (ALLOWED_ENQUIRY_TYPES as readonly string[]).includes(rawType)
     ? (rawType as EnquiryType)
     : 'GENERAL';
 
-  const rawPlan = String(body.interestedPlan ?? '').trim().toLowerCase();
+  const rawPlan = cleanString(body.interestedPlan ?? body.interested_plan).toLowerCase();
   const interestedPlan = (ALLOWED_ENQUIRY_PLAN_SLUGS as readonly string[]).includes(rawPlan)
     ? rawPlan
     : null;
 
-  const rawSourcePath = String(body.sourcePath ?? '/').trim().slice(0, 190);
+  const rawSourcePath = cleanString(body.sourcePath ?? body.source_path ?? '/').slice(0, 190);
   const sourcePath = rawSourcePath.startsWith('/') ? rawSourcePath : '/';
 
   const fieldErrors: Record<string, string> = {};
 
-  if (!name) {
-    fieldErrors.name = 'Please enter your name.';
-  } else if (name.length < 2) {
-    fieldErrors.name = 'Name must be at least 2 characters.';
-  } else if (name.length > 120) {
-    fieldErrors.name = 'Name must be 120 characters or fewer.';
+  const hasSeparateNameFields =
+    Object.prototype.hasOwnProperty.call(body, 'firstName') ||
+    Object.prototype.hasOwnProperty.call(body, 'first_name') ||
+    Object.prototype.hasOwnProperty.call(body, 'lastName') ||
+    Object.prototype.hasOwnProperty.call(body, 'last_name');
+
+  if (hasSeparateNameFields && !rawFull) {
+    if (!firstName) {
+      fieldErrors.firstName = 'Please enter your first name.';
+    } else if (firstName.length > 80) {
+      fieldErrors.firstName = 'First name must be 80 characters or fewer.';
+    } else if (name.length < 2) {
+      fieldErrors.firstName = 'Please enter a name with at least 2 characters.';
+    } else if (name.length > 120) {
+      fieldErrors.firstName = 'Combined name must be 120 characters or fewer.';
+    }
+    if (lastName && lastName.length > 80) {
+      fieldErrors.lastName = 'Last name must be 80 characters or fewer.';
+    }
+  } else {
+    if (!name) {
+      fieldErrors.name = 'Please enter your name.';
+    } else if (name.length < 2) {
+      fieldErrors.name = 'Name must be at least 2 characters.';
+    } else if (name.length > 120) {
+      fieldErrors.name = 'Name must be 120 characters or fewer.';
+    }
   }
 
   if (!organization) {
