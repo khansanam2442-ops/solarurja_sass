@@ -209,6 +209,7 @@ class ApiClient {
       origin?: string;
       gatewayStatus?: number;
       diagnostics?: Record<string, string>;
+      fieldErrors?: Record<string, string>;
       category?: ApiErrorCategory;
       url?: string;
       method?: string;
@@ -221,6 +222,7 @@ class ApiClient {
     (err as any).origin = opts.origin;
     (err as any).gatewayStatus = opts.gatewayStatus;
     (err as any).diagnostics = opts.diagnostics;
+    (err as any).fieldErrors = opts.fieldErrors;
     (err as any).url = opts.url;
     (err as any).method = opts.method;
     (err as any).category = opts.category || (
@@ -506,6 +508,7 @@ class ApiClient {
         origin: typeof data?.origin === 'string' ? data.origin : undefined,
         gatewayStatus: typeof data?.gatewayStatus === 'number' ? data.gatewayStatus : undefined,
         diagnostics: data?.diagnostics && typeof data.diagnostics === 'object' ? data.diagnostics : undefined,
+        fieldErrors: data?.fieldErrors && typeof data.fieldErrors === 'object' ? data.fieldErrors : undefined,
         url: res.url || undefined
       });
     }
@@ -4293,10 +4296,110 @@ class ApiClient {
     );
     return (await this.parseJsonStrict(res, 'Unable to submit enquiry')) as PublicEnquiryResult;
   }
+
+  // --- Super Admin Platform Gmail SMTP Settings ---
+  async getSaasEmailSettings(): Promise<PlatformEmailSettingsInfo> {
+    const res = await this.request(`${this.getBaseUrl()}/saas/email-settings`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders()
+    });
+    const json = await this.parseJsonStrict(res, 'Failed to load platform email configuration');
+    return json.data as PlatformEmailSettingsInfo;
+  }
+
+  async saveSaasEmailSettings(
+    payload: PlatformEmailConfigSavePayload
+  ): Promise<{ data: PlatformEmailSettingsInfo; message: string }> {
+    const res = await this.request(`${this.getBaseUrl()}/saas/email-settings`, {
+      method: 'PUT',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to save platform email configuration');
+  }
+
+  async deleteSaasEmailSettings(): Promise<{ data: PlatformEmailSettingsInfo; message: string }> {
+    const res = await this.request(`${this.getBaseUrl()}/saas/email-settings`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders()
+    });
+    return await this.parseJsonStrict(res, 'Failed to remove platform email configuration');
+  }
+
+  async testSaasEmailSettings(
+    payload: Partial<PlatformEmailConfigSavePayload> & { testRecipient?: string }
+  ): Promise<{ success: boolean; message: string; data: PlatformEmailSettingsInfo | null }> {
+    const res = await this.request(`${this.getBaseUrl()}/saas/email-settings/test`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to send test email');
+  }
+
+  // --- Super Admin Enquiries Management ---
+  async getSaasEnquiries(params: {
+    status?: string;
+    type?: string;
+    q?: string;
+    page?: number;
+    limit?: number;
+  } = {}): Promise<SaasEnquiriesListResponse> {
+    const qs = new URLSearchParams();
+    if (params.status && params.status !== 'ALL') qs.set('status', params.status);
+    if (params.type && params.type !== 'ALL') qs.set('type', params.type);
+    if (params.q?.trim()) qs.set('q', params.q.trim());
+    if (params.page) qs.set('page', String(params.page));
+    if (params.limit) qs.set('limit', String(params.limit));
+    const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+    const res = await this.request(`${this.getBaseUrl()}/saas/enquiries${queryStr}`, {
+      method: 'GET',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders()
+    });
+    return (await this.parseJsonStrict(res, 'Failed to load enquiries')) as SaasEnquiriesListResponse;
+  }
+
+  async updateSaasEnquiry(
+    id: string,
+    payload: { status?: string; internalNotes?: string }
+  ): Promise<{ data: SaasEnquiryRecord; message: string }> {
+    const res = await this.request(`${this.getBaseUrl()}/saas/enquiries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: this.getSaasAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(payload)
+    });
+    return await this.parseJsonStrict(res, 'Failed to update enquiry');
+  }
+
+  async resendSaasEnquiryEmail(
+    id: string
+  ): Promise<{
+    data: SaasEnquiryRecord;
+    emailResult: { status: string; error?: string | null; messageId?: string | null };
+    message: string;
+  }> {
+    const res = await this.request(
+      `${this.getBaseUrl()}/saas/enquiries/${encodeURIComponent(id)}/resend-email`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers: this.getSaasAuthHeaders()
+      }
+    );
+    return await this.parseJsonStrict(res, 'Failed to resend enquiry notification email');
+  }
 }
 
 export interface PublicEnquiryPayload {
   name: string;
+  firstName?: string;
+  lastName?: string;
   organization: string;
   email: string;
   phone: string;
@@ -4310,6 +4413,8 @@ export interface PublicEnquiryPayload {
 export interface PublicEnquiryResult {
   success: boolean;
   referenceCode?: string;
+  duplicate?: boolean;
+  emailStatus?: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED';
   message: string;
   fieldErrors?: Record<string, string>;
 }
@@ -4338,6 +4443,60 @@ export interface EmailConfigSavePayload {
   smtpSecurity: 'TLS' | 'SSL';
   senderName: string;
   enabled: boolean;
+}
+
+export interface PlatformEmailSettingsInfo extends EmailSettingsInfo {
+  senderEmail: string;
+  notificationEmail: string;
+  encryptionKeyConfigured: boolean;
+}
+
+export interface PlatformEmailConfigSavePayload extends EmailConfigSavePayload {
+  senderEmail: string;
+  notificationEmail: string;
+}
+
+export interface SaasEnquiryRecord {
+  id: string;
+  referenceCode: string;
+  name: string;
+  firstName: string | null;
+  lastName: string | null;
+  organization: string;
+  email: string;
+  phone: string;
+  enquiryType: 'GENERAL' | 'DEMO' | 'CUSTOM_ENTERPRISE' | 'SUPPORT' | 'PARTNERSHIP';
+  interestedPlan: string | null;
+  message: string;
+  sourcePath: string;
+  status: 'NEW' | 'CONTACTED' | 'CONVERTED' | 'CLOSED';
+  internalNotes: string;
+  handledBy: string | null;
+  handledAt: string | null;
+  emailStatus: 'PENDING' | 'SENT' | 'FAILED' | 'SKIPPED';
+  emailSentAt: string | null;
+  emailError: string | null;
+  emailMessageId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SaasEnquiriesListResponse {
+  success: boolean;
+  data: SaasEnquiryRecord[];
+  counts: {
+    ALL: number;
+    NEW: number;
+    CONTACTED: number;
+    CONVERTED: number;
+    CLOSED: number;
+  };
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }
 
 export const apiClient = new ApiClient();

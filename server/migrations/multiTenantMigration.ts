@@ -437,6 +437,17 @@ export async function ensureOnboardingSchema(rawPool: mysql.Pool): Promise<void>
 
   await ensurePricingCatalogSchema(rawPool);
 
+  try {
+    const { ensureEnquiryAndPlatformEmailSchema } = await import('../services/enquiryService');
+    await ensureEnquiryAndPlatformEmailSchema(rawPool);
+  } catch (err: any) {
+    console.warn(
+      '[Enquiry/Email Schema Migration] Notice ensuring enquiries & platform email tables:',
+      err?.code || 'ERR',
+      err?.sqlMessage || err?.message || err
+    );
+  }
+
   if (failures.length > 0) {
     const error = new Error(`Onboarding schema migration incomplete: ${failures.join(', ')}`) as any;
     error.code = 'ONBOARDING_SCHEMA_INCOMPLETE';

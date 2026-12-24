@@ -34,7 +34,9 @@ import {
   Share2,
   Lock,
   Unlock,
-  Link2
+  Link2,
+  Inbox,
+  Mail
 } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { PLATFORM_BRAND_NAME, PLATFORM_LOGO_HEIGHT, PLATFORM_LOGO_URL, PLATFORM_LOGO_WIDTH } from '../../utils/platformBranding';
@@ -68,6 +70,8 @@ import {
 } from '../../../shared/pricingCatalog';
 import { SaasInvoiceModal } from './SaasInvoiceModal';
 import { ModuleAccessConfig } from './ModuleAccessConfig';
+import { SaasEnquiriesTab } from './SaasEnquiriesTab';
+import { SaasEmailSettingsTab } from './SaasEmailSettingsTab';
 import {
   buildDynamicErpMenuCatalog,
   deriveDefaultMenuKeysFromModules,
@@ -82,7 +86,7 @@ interface SaasPortalAppProps {
   onLogout: () => Promise<void>;
 }
 
-type SaasTab = 'OVERVIEW' | 'TENANTS' | 'PLANS' | 'BILLING' | 'OPERATIONS';
+type SaasTab = 'OVERVIEW' | 'TENANTS' | 'PLANS' | 'BILLING' | 'ENQUIRIES' | 'OPERATIONS' | 'EMAIL_SETTINGS';
 
 const ALL_MODULES = Object.keys(MODULE_LABELS);
 
@@ -164,6 +168,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const [notifications, setNotifications] = useState<SaasNotification[]>([]);
   const [auditLogs, setAuditLogs] = useState<SaasAuditLog[]>([]);
   const [tickets, setTickets] = useState<SaasSupportTicket[]>([]);
+  const [newEnquiriesCount, setNewEnquiriesCount] = useState(0);
 
   const [tenantSearch, setTenantSearch] = useState('');
   const [tenantStatusFilter, setTenantStatusFilter] = useState<string>('ALL');
@@ -204,7 +209,7 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
   const loadAll = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const [dashRes, tenantsList, plansRes, invList, pmtList, notifList, logList, ticketList, quoteList] =
+      const [dashRes, tenantsList, plansRes, invList, pmtList, notifList, logList, ticketList, quoteList, enqRes] =
         await Promise.all([
           apiClient.getSaasDashboard(),
           apiClient.getSaasTenants(),
@@ -214,7 +219,8 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
           apiClient.getSaasNotifications(),
           apiClient.getSaasAuditLogs(undefined, 150),
           apiClient.getSaasSupportTickets(),
-          apiClient.getSaasCustomQuotes().catch(() => [])
+          apiClient.getSaasCustomQuotes().catch(() => []),
+          apiClient.getSaasEnquiries({ limit: 1 }).catch(() => null)
         ]);
       setDashboard(dashRes.data);
       setTenants(tenantsList);
@@ -233,6 +239,9 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
       setAuditLogs(logList);
       setTickets(ticketList);
       setCustomQuotes(Array.isArray(quoteList) ? quoteList : []);
+      if (enqRes?.counts) {
+        setNewEnquiriesCount(Number(enqRes.counts.NEW || 0));
+      }
     } catch (err: any) {
       notify(err.message || 'Failed to load SaaS Owner portal data.', 'error');
     } finally {
@@ -590,10 +599,16 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
               { id: 'PLANS', label: `Plans (${plans.length})`, icon: Layers },
               { id: 'BILLING', label: `Billing & Invoices (${invoices.length})`, icon: CreditCard },
               {
+                id: 'ENQUIRIES',
+                label: newEnquiriesCount > 0 ? `Enquiries (${newEnquiriesCount} new)` : 'Enquiries',
+                icon: Inbox
+              },
+              {
                 id: 'OPERATIONS',
                 label: `Alerts, Audit & Support (${unreadAlertsCount + openTicketsCount})`,
                 icon: LifeBuoy
-              }
+              },
+              { id: 'EMAIL_SETTINGS', label: 'Email Settings', icon: Mail }
             ] as const
           ).map((tab) => {
             const Icon = tab.icon;
@@ -1861,6 +1876,14 @@ export const SaasPortalApp: React.FC<SaasPortalAppProps> = ({ owner, mainDomain,
                   </div>
                 </div>
               </div>
+            )}
+
+            {activeTab === 'ENQUIRIES' && (
+              <SaasEnquiriesTab notify={notify} onCountsChange={setNewEnquiriesCount} />
+            )}
+
+            {activeTab === 'EMAIL_SETTINGS' && (
+              <SaasEmailSettingsTab ownerEmail={owner.email} notify={notify} />
             )}
           </>
         )}

@@ -34,6 +34,7 @@ function getEnvSmtpConfig() {
 
 export async function sendPlatformNotificationEmail(params: {
   to: string;
+  replyTo?: string;
   subject: string;
   text: string;
   html: string;
@@ -41,6 +42,24 @@ export async function sendPlatformNotificationEmail(params: {
   const recipient = String(params.to || '').trim();
   if (!isValidEmailAddress(recipient)) {
     return { sent: false, skipped: true, channel: 'NONE', reason: 'Invalid recipient email address.' };
+  }
+
+  // Priority 1: Super Admin configured platform Gmail SMTP settings
+  try {
+    const { enquiryService } = await import('./enquiryService');
+    const platformRes = await enquiryService.sendViaPlatformSettings({
+      to: recipient,
+      replyTo: params.replyTo,
+      subject: params.subject,
+      text: params.text,
+      html: params.html
+    });
+    if (platformRes.sent) {
+      return { sent: true, skipped: false, channel: 'DB_SMTP', messageId: platformRes.messageId };
+    }
+  } catch (err: any) {
+    // Continue to env/fallback channels only if platform settings failed before env fallback
+    console.warn('[Platform Email] Saved platform SMTP failed, checking fallback:', err?.message);
   }
 
   const envCfg = getEnvSmtpConfig();
@@ -59,6 +78,7 @@ export async function sendPlatformNotificationEmail(params: {
       const info = await transporter.sendMail({
         from: envCfg.from,
         to: recipient,
+        ...(params.replyTo && isValidEmailAddress(params.replyTo) ? { replyTo: params.replyTo.trim() } : {}),
         subject: params.subject,
         text: params.text,
         html: params.html
@@ -89,6 +109,7 @@ export async function sendPlatformNotificationEmail(params: {
     }
     const result = await sendConfiguredEmail(row, {
       to: recipient,
+      ...(params.replyTo && isValidEmailAddress(params.replyTo) ? { replyTo: params.replyTo.trim() } : {}),
       subject: params.subject,
       text: params.text,
       html: params.html

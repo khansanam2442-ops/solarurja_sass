@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authRateLimiter, scrubClientErrorMessage } from '../middleware/security';
 import { authService } from '../services/authService';
 import { ALL_ERP_MODULES, saasService } from '../services/saasService';
+import { enquiryService } from '../services/enquiryService';
 import { buildDynamicErpMenuCatalog } from '../../shared/erpMenuCatalog';
 import { extractSaasOwnerToken, extractSaasOwnerTokens, RequestWithTenant, requireSaasOwner } from '../middleware/tenantContext';
 
@@ -705,3 +706,117 @@ saasRouter.patch('/support-tickets/:id', async (req: RequestWithTenant, res: Res
     sendSaasError(res, err, 'Failed to update support ticket.');
   }
 });
+
+// ==========================================================
+// PLATFORM GMAIL SMTP SETTINGS (SUPER ADMIN ONLY)
+// ==========================================================
+
+saasRouter.get('/email-settings', async (_req: Request, res: Response) => {
+  try {
+    const data = await enquiryService.getSanitizedPlatformEmailSettings();
+    res.json({ success: true, data });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to load platform email configuration.');
+  }
+});
+
+const handleSavePlatformEmailSettings = async (req: RequestWithTenant, res: Response) => {
+  try {
+    const updatedBy = String(req.saasOwner?.email || req.saasOwner?.name || 'Super Admin');
+    const data = await enquiryService.savePlatformEmailSettings(req.body || {}, updatedBy);
+    res.json({
+      success: true,
+      data,
+      message: 'Gmail SMTP configuration saved securely.'
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to save platform email configuration.');
+  }
+};
+
+saasRouter.post('/email-settings', handleSavePlatformEmailSettings);
+saasRouter.put('/email-settings', handleSavePlatformEmailSettings);
+
+saasRouter.delete('/email-settings', async (_req: Request, res: Response) => {
+  try {
+    const data = await enquiryService.deletePlatformEmailSettings();
+    res.json({
+      success: true,
+      data,
+      message: 'Platform Gmail SMTP credentials removed.'
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to remove platform email configuration.');
+  }
+});
+
+saasRouter.post('/email-settings/test', async (req: RequestWithTenant, res: Response) => {
+  try {
+    const requestedBy = String(req.saasOwner?.name || req.saasOwner?.email || 'Super Admin');
+    const result = await enquiryService.testPlatformEmailSettings(req.body || {}, requestedBy);
+    res.json({
+      success: true,
+      message: `Test email sent successfully to ${result.recipientEmail}.`,
+      data: result.settings,
+      messageId: result.messageId,
+      sentAt: result.sentAt
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to send test email.');
+  }
+});
+
+// ==========================================================
+// LANDING PAGE ENQUIRIES MANAGEMENT (SUPER ADMIN ONLY)
+// ==========================================================
+
+saasRouter.get('/enquiries', async (req: Request, res: Response) => {
+  try {
+    const result = await enquiryService.listEnquiries({
+      status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      type: typeof req.query.type === 'string' ? req.query.type : undefined,
+      q: typeof req.query.q === 'string' ? req.query.q : undefined,
+      page: req.query.page ? Number(req.query.page) : 1,
+      limit: req.query.limit ? Number(req.query.limit) : 50
+    });
+    res.json({ success: true, ...result });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to load enquiries.');
+  }
+});
+
+saasRouter.get('/enquiries/:id', async (req: Request, res: Response) => {
+  try {
+    const data = await enquiryService.getEnquiryById(req.params.id);
+    res.json({ success: true, data });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to load enquiry details.');
+  }
+});
+
+saasRouter.patch('/enquiries/:id', async (req: RequestWithTenant, res: Response) => {
+  try {
+    const data = await enquiryService.updateEnquiry(req.params.id, req.body || {}, req.saasOwner);
+    res.json({ success: true, data, message: 'Enquiry updated.' });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to update enquiry.');
+  }
+});
+
+saasRouter.post('/enquiries/:id/resend-email', async (req: Request, res: Response) => {
+  try {
+    const result = await enquiryService.resendEnquiryEmail(req.params.id);
+    const ok = result.emailResult.status === 'SENT';
+    res.status(ok ? 200 : 200).json({
+      success: true,
+      data: result.enquiry,
+      emailResult: result.emailResult,
+      message: ok
+        ? 'Enquiry notification email sent successfully.'
+        : result.emailResult.error || 'Email notification could not be sent.'
+    });
+  } catch (err: any) {
+    sendSaasError(res, err, 'Failed to resend enquiry notification email.');
+  }
+});
+

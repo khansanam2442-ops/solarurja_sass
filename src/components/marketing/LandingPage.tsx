@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -33,6 +33,7 @@ import {
   OFFICIAL_PRICING_PLANS,
   OfficialPlanDefinition
 } from '../../../shared/pricingCatalog';
+import { validateEnquiryInput } from '../../../shared/enquiryValidation';
 import aboutSolarImage from '../../assets/images/about_solar_epc_site_1797871054335.jpg';
 import { apiClient, PublicEnquiryPayload } from '../../services/apiClient';
 import { MarketingHeader } from './MarketingHeader';
@@ -282,9 +283,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     website: '' // honeypot
   });
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [submitSuccess, setSubmitSuccess] = useState<{ referenceCode?: string; message: string } | null>(null);
+
+  const updateEnquiryField = <K extends keyof typeof formState>(field: K, value: (typeof formState)[K]) => {
+    setFormState((prev) => ({ ...prev, [field]: value }));
+    if (fieldErrors[field]) {
+      setFieldErrors((prev) => {
+        const next = { ...prev };
+        delete next[field];
+        return next;
+      });
+    }
+    if (submitError) setSubmitError(null);
+  };
 
   useEffect(() => {
     document.title = 'SOLAR URJA ERP — Manage Your Entire Solar EPC Business';
@@ -334,42 +348,48 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
   const handleEnquirySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setSubmitError(null);
     setSubmitSuccess(null);
 
-    const localErrors: Record<string, string> = {};
-    if (formState.name.trim().length < 2) {
-      localErrors.name = 'Please enter your full name.';
-    }
-    if (formState.organization.trim().length < 2) {
-      localErrors.organization = 'Please enter your organization name.';
-    }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(formState.email.trim())) {
-      localErrors.email = 'Please enter a valid email address.';
-    }
-    if (formState.phone.replace(/[^\d]/g, '').length < 7) {
-      localErrors.phone = 'Please enter a valid phone number.';
-    }
-    if (formState.message.trim().length < 10) {
-      localErrors.message = 'Please enter at least 10 characters describing your requirement.';
-    }
-    if (Object.keys(localErrors).length > 0) {
-      setFieldErrors(localErrors);
+    const validation = validateEnquiryInput({
+      ...formState,
+      sourcePath: window.location.pathname || '/'
+    });
+
+    if ('fieldErrors' in validation) {
+      setFieldErrors(validation.fieldErrors);
+      setSubmitError('Please fix the highlighted fields before submitting your enquiry.');
+      const firstKey = Object.keys(validation.fieldErrors)[0];
+      const fieldIdMap: Record<string, string> = {
+        name: 'enq-name',
+        organization: 'enq-org',
+        email: 'enq-email',
+        phone: 'enq-phone',
+        message: 'enq-message'
+      };
+      const targetEl = firstKey && fieldIdMap[firstKey] ? document.getElementById(fieldIdMap[firstKey]) : null;
+      if (targetEl && typeof targetEl.focus === 'function') {
+        targetEl.focus();
+      }
       return;
     }
 
     setFieldErrors({});
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const result = await apiClient.submitPublicEnquiry({
-        name: formState.name.trim(),
-        organization: formState.organization.trim(),
-        email: formState.email.trim(),
-        phone: formState.phone.trim(),
-        enquiryType: formState.enquiryType,
-        interestedPlan: formState.interestedPlan || undefined,
-        message: formState.message.trim(),
-        sourcePath: window.location.pathname || '/',
+        name: validation.data.name,
+        firstName: validation.data.firstName || undefined,
+        lastName: validation.data.lastName || undefined,
+        organization: validation.data.organization,
+        email: validation.data.email,
+        phone: validation.data.phone,
+        enquiryType: validation.data.enquiryType,
+        interestedPlan: validation.data.interestedPlan || undefined,
+        message: validation.data.message,
+        sourcePath: validation.data.sourcePath,
         website: formState.website
       });
       setSubmitSuccess({
@@ -393,10 +413,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       setSubmitError(
         String(
           err?.message ||
-            'Unable to submit your enquiry right now. Please try again shortly.'
+            'Unable to submit your enquiry right now. Please check your connection and try again.'
         )
       );
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
@@ -1048,16 +1069,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <input
                         id="enq-name"
+                        name="name"
                         type="text"
                         required
+                        autoComplete="name"
                         maxLength={120}
                         value={formState.name}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, name: e.target.value }))}
-                        placeholder="Your full name"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
+                        aria-invalid={Boolean(fieldErrors.name)}
+                        aria-describedby={fieldErrors.name ? 'enq-name-error' : undefined}
+                        onChange={(e) => updateEnquiryField('name', e.target.value)}
+                        placeholder="Your name"
+                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                          fieldErrors.name
+                            ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                            : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                        }`}
                       />
                       {fieldErrors.name && (
-                        <p className="mt-1 text-xs text-rose-700">{fieldErrors.name}</p>
+                        <p id="enq-name-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.name}</p>
                       )}
                     </div>
                     <div>
@@ -1066,16 +1095,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <input
                         id="enq-org"
+                        name="organization"
                         type="text"
                         required
+                        autoComplete="organization"
                         maxLength={160}
                         value={formState.organization}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, organization: e.target.value }))}
+                        aria-invalid={Boolean(fieldErrors.organization)}
+                        aria-describedby={fieldErrors.organization ? 'enq-org-error' : undefined}
+                        onChange={(e) => updateEnquiryField('organization', e.target.value)}
                         placeholder="Solar company name"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
+                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                          fieldErrors.organization
+                            ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                            : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                        }`}
                       />
                       {fieldErrors.organization && (
-                        <p className="mt-1 text-xs text-rose-700">{fieldErrors.organization}</p>
+                        <p id="enq-org-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.organization}</p>
                       )}
                     </div>
                   </div>
@@ -1087,16 +1124,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <input
                         id="enq-email"
+                        name="email"
                         type="email"
                         required
+                        autoComplete="email"
                         maxLength={190}
                         value={formState.email}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, email: e.target.value }))}
+                        aria-invalid={Boolean(fieldErrors.email)}
+                        aria-describedby={fieldErrors.email ? 'enq-email-error' : undefined}
+                        onChange={(e) => updateEnquiryField('email', e.target.value)}
                         placeholder="you@company.com"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
+                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                          fieldErrors.email
+                            ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                            : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                        }`}
                       />
                       {fieldErrors.email && (
-                        <p className="mt-1 text-xs text-rose-700">{fieldErrors.email}</p>
+                        <p id="enq-email-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.email}</p>
                       )}
                     </div>
                     <div>
@@ -1105,16 +1150,24 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <input
                         id="enq-phone"
+                        name="phone"
                         type="tel"
                         required
+                        autoComplete="tel"
                         maxLength={32}
                         value={formState.phone}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, phone: e.target.value }))}
+                        aria-invalid={Boolean(fieldErrors.phone)}
+                        aria-describedby={fieldErrors.phone ? 'enq-phone-error' : undefined}
+                        onChange={(e) => updateEnquiryField('phone', e.target.value)}
                         placeholder="+91 98XXXXXXXX"
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
+                        className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 ${
+                          fieldErrors.phone
+                            ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                            : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                        }`}
                       />
                       {fieldErrors.phone && (
-                        <p className="mt-1 text-xs text-rose-700">{fieldErrors.phone}</p>
+                        <p id="enq-phone-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.phone}</p>
                       )}
                     </div>
                   </div>
@@ -1126,12 +1179,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <select
                         id="enq-type"
+                        name="enquiryType"
                         value={formState.enquiryType}
                         onChange={(e) =>
-                          setFormState((prev) => ({
-                            ...prev,
-                            enquiryType: e.target.value as NonNullable<PublicEnquiryPayload['enquiryType']>
-                          }))
+                          updateEnquiryField(
+                            'enquiryType',
+                            e.target.value as NonNullable<PublicEnquiryPayload['enquiryType']>
+                          )
                         }
                         className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
                       >
@@ -1148,11 +1202,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </label>
                       <select
                         id="enq-plan"
+                        name="interestedPlan"
                         value={formState.interestedPlan}
-                        onChange={(e) => setFormState((prev) => ({ ...prev, interestedPlan: e.target.value }))}
+                        onChange={(e) => updateEnquiryField('interestedPlan', e.target.value)}
                         className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20"
                       >
                         <option value="">Not sure yet</option>
+                        <option value="plan-trial">7-Day Free Trial</option>
                         <option value="plan-starter">Starter (₹999/mo)</option>
                         <option value="plan-growth">Growth (₹1,999/mo)</option>
                         <option value="plan-professional">Professional (₹3,999/mo)</option>
@@ -1163,21 +1219,33 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   </div>
 
                   <div>
-                    <label htmlFor="enq-message" className="block text-sm font-semibold text-slate-800 mb-1.5">
-                      Message *
-                    </label>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label htmlFor="enq-message" className="block text-sm font-semibold text-slate-800">
+                        Message *
+                      </label>
+                      <span className="text-[11px] text-slate-400 tabular-nums">
+                        {formState.message.trim().length} / 3000
+                      </span>
+                    </div>
                     <textarea
                       id="enq-message"
+                      name="message"
                       rows={4}
                       required
                       maxLength={3000}
                       value={formState.message}
-                      onChange={(e) => setFormState((prev) => ({ ...prev, message: e.target.value }))}
-                      placeholder="Tell us about your team size, project volume, or questions..."
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:border-orange-600 focus:outline-none focus:ring-2 focus:ring-orange-600/20 resize-y"
+                      aria-invalid={Boolean(fieldErrors.message)}
+                      aria-describedby={fieldErrors.message ? 'enq-message-error' : undefined}
+                      onChange={(e) => updateEnquiryField('message', e.target.value)}
+                      placeholder="Tell us about your team size, project volume, or questions (minimum 10 characters)..."
+                      className={`w-full rounded-lg border bg-white px-3.5 py-2.5 text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 resize-y ${
+                        fieldErrors.message
+                          ? 'border-rose-500 focus:border-rose-600 focus:ring-rose-500/20'
+                          : 'border-slate-300 focus:border-orange-600 focus:ring-orange-600/20'
+                      }`}
                     />
                     {fieldErrors.message && (
-                      <p className="mt-1 text-xs text-rose-700">{fieldErrors.message}</p>
+                      <p id="enq-message-error" role="alert" className="mt-1 text-xs font-medium text-rose-700">{fieldErrors.message}</p>
                     )}
                   </div>
 
